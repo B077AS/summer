@@ -2,9 +2,12 @@ package io.github.b077as.summer.http;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.net.StandardSocketOptions;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -15,6 +18,7 @@ import java.util.concurrent.atomic.LongAdder;
 /**
  * The HTTP/1.1 server: selector loops do the I/O and the parsing, the {@link Handler} runs on a virtual thread
  * (a virtual thread per connection instead cost more CPU per request and about ten times the memory of an idle connection).
+ * With {@link ServerConfig.Builder#tls} the same port also serves HTTPS: the first byte of a connection decides.
  *
  * <pre>{@code
  * try (HttpServer s = HttpServer.start(ServerConfig.builder().port(8080).build(), x -> x.response().text("hi"))) { ... }
@@ -25,12 +29,16 @@ public final class HttpServer implements AutoCloseable {
 
     final Handler handler;
     final Executor executor;
+    final ResponseSender sender;
+    final TlsContexts tls;                                   // null without TLS
+    final Set<TlsConnection> tlsRegistry = ConcurrentHashMap.newKeySet();
     private final ServerConfig cfg;
     private final ExecutorService ownedExecutor;
     private final ServerSocketChannel serverChannel;
     private final EventLoop[] loops;
     private final Thread[] loopThreads;
     private final Thread acceptor;
+    private final Thread sweeper;
     private final AtomicInteger connections = new AtomicInteger();
     private volatile boolean draining;
     private volatile boolean closed;
@@ -38,13 +46,20 @@ public final class HttpServer implements AutoCloseable {
     final LongAdder requests = new LongAdder();
     final LongAdder parseErrors = new LongAdder();
     final LongAdder timeouts = new LongAdder();
+    final LongAdder tlsHandshakes = new LongAdder();
+    final LongAdder tlsHandshakeFailures = new LongAdder();
     private final LongAdder rejectedConnections = new LongAdder();
 
     private HttpServer(ServerConfig cfg, Handler handler) throws IOException {
         this.cfg = cfg;
         this.handler = handler;
+        this.sender = new ResponseSender(this, cfg);
         if (cfg.executor == null) { ownedExecutor = Executors.newVirtualThreadPerTaskExecutor(); executor = ownedExecutor; }
         else { ownedExecutor = null; executor = cfg.executor; }
+        this.tls = cfg.tls == null ? null : new TlsContexts(cfg.tls);
+        if (tls != null && System.getProperty("jdk.tls.rejectClientInitiatedRenegotiation") == null) {
+            System.setProperty("jdk.tls.rejectClientInitiatedRenegotiation", "true");      // TLS 1.2 renegotiation is a DoS lever; TLS 1.3 has none
+        }
 
         serverChannel = ServerSocketChannel.open();
         try {
@@ -60,8 +75,9 @@ public final class HttpServer implements AutoCloseable {
             loops[i] = new EventLoop(cfg, this);
             loopThreads[i] = Thread.ofPlatform().name("summer-http-loop-" + i).daemon(true).start(loops[i]);
         }
+        sweeper = tls == null ? null : Thread.ofPlatform().name("summer-http-tls-sweeper").daemon(true).start(this::sweepLoop);
         acceptor = Thread.ofPlatform().name("summer-http-accept").daemon(true).start(this::acceptLoop);
-        LOG.log(System.Logger.Level.INFO, "summer-http listening on port {0} ({1} loops)", port(), loops.length);
+        LOG.log(System.Logger.Level.INFO, "summer-http listening on port {0} ({1} loops{2})", port(), loops.length, tls != null ? ", TLS enabled, plaintext " + cfg.plaintext : "");
     }
 
     public static HttpServer start(ServerConfig config, Handler handler) throws IOException {
@@ -72,7 +88,7 @@ public final class HttpServer implements AutoCloseable {
     /** The bound port (useful when configured with port 0). */
     public int port() { return ((InetSocketAddress) serverLocalAddress()).getPort(); }
 
-    private java.net.SocketAddress serverLocalAddress() {
+    private SocketAddress serverLocalAddress() {
         try { return serverChannel.getLocalAddress(); } catch (IOException e) { throw new IllegalStateException(e); }
     }
 
@@ -81,9 +97,18 @@ public final class HttpServer implements AutoCloseable {
     public long rejectedRequests() { return parseErrors.sum(); }
     public long timeouts() { return timeouts.sum(); }
     public long refusedConnections() { return rejectedConnections.sum(); }
+    public long tlsHandshakes() { return tlsHandshakes.sum(); }
+    public long tlsHandshakeFailures() { return tlsHandshakeFailures.sum(); }
+    /** Checks the TLS files now instead of waiting for the reload interval. @return true if a new certificate was loaded */
+    public boolean reloadTls() { return tls != null && tls.reloadIfChanged(); }
 
     boolean isDraining() { return draining; }
     void connectionClosed() { connections.decrementAndGet(); }
+
+    /** A plaintext request on a TLS-enabled server that must not be served as is. */
+    boolean tlsRequiredFor(Request r) { return tls != null && r.tls() == null && cfg.plaintext != PlaintextPolicy.ALLOW; }
+
+    // ---- accepting
 
     private void acceptLoop() {
         int next = 0;
@@ -96,14 +121,82 @@ public final class HttpServer implements AutoCloseable {
                     ch.close();
                     continue;
                 }
-                ch.configureBlocking(false);
-                ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
-                loops[next++ % loops.length].add(ch);
+                if (tls == null) {
+                    ch.configureBlocking(false);
+                    ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
+                    loops[next++ % loops.length].add(ch);
+                } else {
+                    Thread.startVirtualThread(() -> route(ch, next0()));
+                }
             } catch (IOException e) {
                 if (closed || draining) return;
                 LOG.log(System.Logger.Level.WARNING, "accept failed: {0}", e.toString());
             }
         }
+    }
+
+    private final AtomicInteger roundRobin = new AtomicInteger();
+    private int next0() { return roundRobin.getAndIncrement(); }
+
+    /** Protocol sniffing: the first byte of a TLS connection is 0x16 (handshake record); anything else is treated as plaintext HTTP. */
+    private void route(SocketChannel ch, int n) {
+        try {
+            ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
+            ch.configureBlocking(true);
+            ch.socket().setSoTimeout((int) Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(cfg.headerTimeoutNanos)));
+            int first = ch.socket().getInputStream().read();
+            if (first < 0) { closeQuietly(ch); connectionClosed(); return; }
+            ch.socket().setSoTimeout(0);
+            if (first == 0x16) {
+                new TlsConnection(this, cfg, ch, new byte[]{(byte) first}, ch.getRemoteAddress()).run();
+            } else {
+                ch.configureBlocking(false);
+                loops[Math.floorMod(n, loops.length)].add(ch, new byte[]{(byte) first});
+            }
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(ch);
+            connectionClosed();
+        }
+    }
+
+    private static void closeQuietly(SocketChannel ch) { try { ch.close(); } catch (IOException ignored) { } }
+
+    // ---- TLS sweeper: absolute deadlines for blocking connections, certificate reload
+
+    private void sweepLoop() {
+        long lastReload = System.nanoTime();
+        long reloadNanos = tls.config().reloadInterval.toNanos();
+        while (!closed) {
+            try { Thread.sleep(250); } catch (InterruptedException e) { return; }
+            long now = System.nanoTime();
+            for (TlsConnection c : tlsRegistry) c.sweep(now);
+            if (reloadNanos > 0 && now - lastReload >= reloadNanos) { lastReload = now; tls.reloadIfChanged(); }
+        }
+    }
+
+    // ---- listener helpers: an observer can never break the server
+
+    void notifyOpened(SocketAddress remote) {
+        if (cfg.listener == null) return;
+        try { cfg.listener.connectionOpened(remote); } catch (RuntimeException e) { listenerFailed(e); }
+    }
+    void notifyClosed(SocketAddress remote) {
+        if (cfg.listener == null) return;
+        try { cfg.listener.connectionClosed(remote); } catch (RuntimeException e) { listenerFailed(e); }
+    }
+    void notifyCompleted(Request r, int status, long nanos) {
+        try { cfg.listener.requestCompleted(r, status, nanos); } catch (RuntimeException e) { listenerFailed(e); }
+    }
+    void notifyRejected(SocketAddress remote, ParseException e) {
+        if (cfg.listener == null) return;
+        try { cfg.listener.requestRejected(remote, e.status, e.getMessage()); } catch (RuntimeException x) { listenerFailed(x); }
+    }
+    void notifyTimedOut(SocketAddress remote, String phase) {
+        if (cfg.listener == null) return;
+        try { cfg.listener.timedOut(remote, phase); } catch (RuntimeException e) { listenerFailed(e); }
+    }
+    private static void listenerFailed(RuntimeException e) {
+        LOG.log(System.Logger.Level.WARNING, "ServerListener threw (ignored): " + e, e);
     }
 
     /**
@@ -120,8 +213,10 @@ public final class HttpServer implements AutoCloseable {
             try { Thread.sleep(20); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
         closed = true;
+        for (TlsConnection c : tlsRegistry) c.abort();
         for (EventLoop l : loops) l.stop();
         for (Thread t : loopThreads) { try { t.join(2000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+        if (sweeper != null) sweeper.interrupt();
         if (ownedExecutor != null) {
             ownedExecutor.shutdownNow();
             try { ownedExecutor.awaitTermination(2, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }

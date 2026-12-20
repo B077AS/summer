@@ -22,6 +22,9 @@ public final class ServerConfig {
     final long idleTimeoutNanos;
     final long writeTimeoutNanos;
     final Duration shutdownGrace;
+    final ServerListener listener;   // null = none
+    final TlsConfig tls;             // null = plaintext only
+    final PlaintextPolicy plaintext;
     final Executor executor;   // null = the server creates (and owns) a virtual-thread-per-request executor
 
     private ServerConfig(Builder b) {
@@ -37,6 +40,9 @@ public final class ServerConfig {
         idleTimeoutNanos = b.idleTimeout.toNanos(); writeTimeoutNanos = b.writeTimeout.toNanos();
         shutdownGrace = b.shutdownGrace;
         executor = b.executor;
+        listener = b.listener;
+        tls = b.tls;
+        plaintext = b.plaintext;
     }
 
     public static Builder builder() { return new Builder(); }
@@ -60,6 +66,9 @@ public final class ServerConfig {
         private Duration writeTimeout = Duration.ofSeconds(30);    // a response that cannot be written (client not reading)
         private Duration shutdownGrace = Duration.ofSeconds(10);
         private Executor executor;                         // null = one virtual thread per request
+        private ServerListener listener;
+        private TlsConfig tls;
+        private PlaintextPolicy plaintext = PlaintextPolicy.REDIRECT;
 
         public Builder host(String host) { this.host = host; return this; }
         /** 0 picks a free port; read it back with {@link HttpServer#port()}. */
@@ -83,6 +92,17 @@ public final class ServerConfig {
          * thread: fastest for handlers that never block, and a disaster for ones that do.
          */
         public Builder executor(Executor e) { this.executor = e; return this; }
+
+        /**
+         * Serve TLS (HTTPS) on the same port. The first byte of each connection decides: a TLS handshake or plain HTTP. Plain HTTP is then
+         * handled according to {@link #plaintext}. TLS requests always run on the connection's own virtual thread, whatever {@link #executor} says.
+         */
+        public Builder tls(TlsConfig tls) { this.tls = tls; return this; }
+        /** What to do with plaintext requests on a TLS-enabled server (default: redirect to https). Ignored without {@link #tls}. */
+        public Builder plaintext(PlaintextPolicy p) { this.plaintext = java.util.Objects.requireNonNull(p); return this; }
+
+        /** Observability hook (metrics, access log, tracing). */
+        public Builder listener(ServerListener l) { this.listener = l; return this; }
 
         public ServerConfig build() {
             if (maxHeaderBytes < maxRequestLine) throw new IllegalArgumentException("maxHeaderBytes must be >= maxRequestLine");

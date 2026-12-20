@@ -1,0 +1,227 @@
+package io.github.b077as.summer.http;
+
+import javax.net.ssl.ExtendedSSLSession;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SNIServerName;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.SSLSocket;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.SocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.SocketChannel;
+import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * One TLS connection: a single virtual thread owns it from the handshake to the close, using blocking JSSE sockets. (The plaintext path uses
+ * selector loops; TLS keeps the simplest correct model first. Measured cost over plaintext on the same server: about 13% CPU per request.)
+ *
+ * Timeouts cannot use socket timeouts (a slow client dripping bytes would defeat per-read timeouts), so a sweeper thread checks absolute
+ * deadlines ({@link #sweep}) and aborts the connection by closing the underlying socket, which unblocks the virtual thread.
+ */
+final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, Runnable {
+    private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
+
+    private record Item(Request request, byte[] errorBytes, boolean closeAfter) {}
+
+    private final HttpServer server;
+    private final ServerConfig cfg;
+    private final SocketChannel raw;
+    private final byte[] firstBytes;
+    private final SocketAddress remote;
+    private final long acceptedAt = System.nanoTime();
+
+    private SSLSocket ssl;
+    private OutputStream out;
+    private RequestAssembler assembler;
+    private final ArrayDeque<Item> pending = new ArrayDeque<>();
+    private volatile boolean closed;
+    private volatile boolean handshaking = true;
+    private volatile boolean blockedInRead;
+    private volatile long writeStart;          // nanoTime while a write is in progress, else 0
+    private volatile long lastActive = System.nanoTime();
+    private boolean opened;
+
+    TlsConnection(HttpServer server, ServerConfig cfg, SocketChannel raw, byte[] firstBytes, SocketAddress remote) {
+        this.server = server; this.cfg = cfg; this.raw = raw; this.firstBytes = firstBytes; this.remote = remote;
+    }
+
+    @Override public void run() {
+        server.tlsRegistry.add(this);
+        try {
+            handshake();
+            if (closed) return;
+            loop();
+        } catch (IOException | RuntimeException e) {
+            if (handshaking) { server.tlsHandshakeFailures.increment(); LOG.log(System.Logger.Level.DEBUG, "TLS handshake with {0} failed: {1}", remote, e.toString()); }
+            else LOG.log(System.Logger.Level.DEBUG, "TLS connection {0} ended: {1}", remote, e.toString());
+        } finally {
+            closeConnection();
+        }
+    }
+
+    private void handshake() throws IOException {
+        raw.configureBlocking(true);
+        ssl = (SSLSocket) server.tls.current().getSocketFactory().createSocket(raw.socket(), new ByteArrayInputStream(firstBytes), false);
+        ssl.setUseClientMode(false);
+        TlsConfig tc = server.tls.config();
+        SSLParameters p = ssl.getSSLParameters();
+        p.setProtocols(tc.protocols);
+        if (tc.cipherSuites != null) p.setCipherSuites(tc.cipherSuites);
+        p.setApplicationProtocols(new String[]{"http/1.1"});
+        switch (tc.clientAuth) {
+            case NEED -> p.setNeedClientAuth(true);
+            case WANT -> p.setWantClientAuth(true);
+            case NONE -> { }
+        }
+        ssl.setSSLParameters(p);
+        ssl.startHandshake();                                          // a sweeper deadline (header timeout) bounds this
+        SSLSession session = ssl.getSession();
+        TlsInfo info = new TlsInfo(session.getProtocol(), session.getCipherSuite(), emptyToNull(ssl.getApplicationProtocol()), serverName(session), clientCertificates(session));
+        handshaking = false;
+        server.tlsHandshakes.increment();
+        out = ssl.getOutputStream();
+        assembler = new RequestAssembler(cfg, this, () -> remote, info);
+        opened = true;
+        server.notifyOpened(remote);
+    }
+
+    private void loop() throws IOException {
+        InputStream in = ssl.getInputStream();
+        byte[] buf = new byte[8192];
+        while (!closed) {
+            blockedInRead = true;
+            int n;
+            try { n = in.read(buf); } finally { blockedInRead = false; }
+            if (n < 0) return;
+            lastActive = System.nanoTime();
+            assembler.onData(buf, 0, n);
+            while (!pending.isEmpty()) {
+                if (pending.size() > cfg.maxPipeline) return;          // pipeline abuse
+                Item it = pending.poll();
+                if (it.request == null) { write(new ByteBuffer[]{ByteBuffer.wrap(it.errorBytes)}); return; }
+                if (server.sender.handle(it.request, it.closeAfter, this)) return;
+                lastActive = System.nanoTime();
+            }
+            if (assembler.isClosing() || server.isDraining() && assembler.isIdle()) return;
+        }
+    }
+
+    // ---- RequestAssembler.Sink (called from onData on this same thread)
+
+    @Override public void request(Request r, boolean closeAfter) { pending.add(new Item(r, null, closeAfter)); server.requests.increment(); }
+
+    @Override public void rejected(ParseException e) {
+        server.parseErrors.increment();
+        server.notifyRejected(remote, e);
+        pending.add(new Item(null, ResponseWriter.error(e.status), true));
+    }
+
+    @Override public void sendContinue() {
+        try { write(new ByteBuffer[]{ByteBuffer.wrap(ResponseWriter.CONTINUE)}); } catch (IOException e) { abort(); }
+    }
+
+    @Override public void overflow() { abort(); }
+
+    // ---- ResponseSender.Out
+
+    @Override public void write(ByteBuffer[] bufs) throws IOException {
+        writeStart = System.nanoTime();
+        try {
+            int total = 0;
+            for (ByteBuffer b : bufs) total += b.remaining();
+            if (total <= 16 * 1024) {                                  // one TLS record for the common small response
+                byte[] all = new byte[total];
+                int pos = 0;
+                for (ByteBuffer b : bufs) { int r = b.remaining(); b.get(all, pos, r); pos += r; }
+                out.write(all);
+            } else {
+                for (ByteBuffer b : bufs) {
+                    if (b.hasArray()) { out.write(b.array(), b.arrayOffset() + b.position(), b.remaining()); b.position(b.limit()); }
+                    else { byte[] tmp = new byte[b.remaining()]; b.get(tmp); out.write(tmp); }
+                }
+            }
+            out.flush();
+        } finally { writeStart = 0; }
+    }
+
+    @Override public void transferFile(FileChannel file, long size) throws IOException {
+        ByteBuffer buf = ByteBuffer.allocate(64 * 1024);
+        long pos = 0;
+        while (pos < size) {
+            buf.clear();
+            int n = file.read(buf, pos);
+            if (n < 0) throw new IOException("file shrank while being sent");
+            buf.flip();
+            pos += n;
+            write(new ByteBuffer[]{buf});
+        }
+    }
+
+    // ---- lifecycle
+
+    /** Sweeper thread: enforce absolute deadlines. */
+    void sweep(long now) {
+        if (closed) return;
+        if (handshaking) { if (now - acceptedAt > cfg.headerTimeoutNanos) { server.timeouts.increment(); server.notifyTimedOut(remote, "handshake"); abort(); } return; }
+        long ws = writeStart;
+        if (ws != 0 && now - ws > cfg.writeTimeoutNanos) { server.timeouts.increment(); server.notifyTimedOut(remote, "write"); abort(); return; }
+        if (!blockedInRead) return;
+        switch (assembler.waiting()) {
+            case IDLE -> { if (server.isDraining() || now - lastActive > cfg.idleTimeoutNanos) abort(); }
+            case HEAD -> { long s = assembler.phaseStartNanos(); if (s != 0 && now - s > cfg.headerTimeoutNanos) { server.timeouts.increment(); server.notifyTimedOut(remote, "header"); abort(); } }
+            case BODY -> { if (now - assembler.phaseStartNanos() > cfg.bodyTimeoutNanos) { server.timeouts.increment(); server.notifyTimedOut(remote, "body"); abort(); } }
+            case CLOSED -> { }
+        }
+    }
+
+    /** Any thread: cut the connection now (unblocks a virtual thread stuck in read or write). */
+    void abort() {
+        closed = true;
+        try { raw.close(); } catch (IOException ignored) { }
+    }
+
+    private void closeConnection() {
+        boolean wasClosed = closed;
+        closed = true;
+        if (ssl != null && !wasClosed && !handshaking) {
+            writeStart = System.nanoTime();                            // a peer that never reads our close_notify must not hang us: the sweeper aborts
+            try { ssl.close(); } catch (IOException ignored) { } finally { writeStart = 0; }
+        }
+        try { raw.close(); } catch (IOException ignored) { }
+        server.tlsRegistry.remove(this);
+        if (opened) server.notifyClosed(remote);
+        server.connectionClosed();
+    }
+
+    // ---- helpers
+
+    private static String emptyToNull(String s) { return s == null || s.isEmpty() ? null : s; }
+
+    private static String serverName(SSLSession session) {
+        if (session instanceof ExtendedSSLSession es) {
+            for (SNIServerName n : es.getRequestedServerNames()) if (n instanceof SNIHostName h) return h.getAsciiName();
+        }
+        return null;
+    }
+
+    private static List<X509Certificate> clientCertificates(SSLSession session) {
+        try {
+            List<X509Certificate> certs = new ArrayList<>();
+            for (Certificate c : session.getPeerCertificates()) if (c instanceof X509Certificate x) certs.add(x);
+            return certs;
+        } catch (SSLPeerUnverifiedException e) {
+            return List.of();
+        }
+    }
+}

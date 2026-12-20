@@ -12,6 +12,7 @@
 
     <modules>
         <module>summer-http</module>
+        <module>summer-http-differential</module>
     </modules>
 
     <properties>

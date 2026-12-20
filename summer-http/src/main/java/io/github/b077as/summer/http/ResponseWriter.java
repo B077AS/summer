@@ -8,15 +8,25 @@ import java.util.Arrays;
 final class ResponseWriter {
     private ResponseWriter() {}
 
+    /** How the body of this response is delimited on the wire. */
+    enum Framing { FIXED, CHUNKED, CLOSE_DELIMITED, NONE }
+
     /** @return {head, body} buffers ready for a gathering write (body omitted for HEAD, 204, 304) */
     static ByteBuffer[] serialize(Response r, Method requestMethod, boolean keepAlive, boolean requestHttp10) {
         int status = r.status();
         boolean noBody = status == 204 || status == 304 || requestMethod == Method.HEAD;
         byte[] body = r.body();
+        ByteBuffer head = head(r, (status == 204 || status == 304) ? Framing.NONE : Framing.FIXED, body.length, keepAlive, requestHttp10);
+        if (noBody || body.length == 0) return new ByteBuffer[]{head};
+        return new ByteBuffer[]{head, ByteBuffer.wrap(body)};
+    }
+
+    /** Builds the status line and header block. {@code length} is used for FIXED framing only. */
+    static ByteBuffer head(Response r, Framing framing, long length, boolean keepAlive, boolean requestHttp10) {
+        int status = r.status();
         Headers h = r.headers();
         byte[] head = new byte[256 + h.size() * 48];
-        int n = 0;
-        n = put(head, n, statusLine(status));
+        int n = put(head, 0, statusLine(status));
         boolean hasDate = false;
         for (int i = 0; i < h.size(); i++) {
             String name = h.nameAt(i);
@@ -27,20 +37,24 @@ final class ResponseWriter {
             n = putLatin1(head, n, h.valueAt(i));
             head[n++] = '\r'; head[n++] = '\n';
         }
-        head = ensure(head, n, 128);
+        head = ensure(head, n, 160);
         if (!hasDate) n = put(head, n, HttpDate.headerLine());
-        if (status != 204 && !(status == 304)) {
-            n = put(head, n, "content-length: ".getBytes(StandardCharsets.US_ASCII));
-            n = putAscii(head, n, Integer.toString(body.length));
-            head[n++] = '\r'; head[n++] = '\n';
+        switch (framing) {
+            case FIXED -> {
+                n = put(head, n, CONTENT_LENGTH);
+                n = putAscii(head, n, Long.toString(length));
+                head[n++] = '\r'; head[n++] = '\n';
+            }
+            case CHUNKED -> n = put(head, n, "transfer-encoding: chunked\r\n".getBytes(StandardCharsets.US_ASCII));
+            case CLOSE_DELIMITED, NONE -> { }
         }
         if (!keepAlive) n = put(head, n, "connection: close\r\n".getBytes(StandardCharsets.US_ASCII));
         else if (requestHttp10) n = put(head, n, "connection: keep-alive\r\n".getBytes(StandardCharsets.US_ASCII));
         head[n++] = '\r'; head[n++] = '\n';
-        ByteBuffer headBuf = ByteBuffer.wrap(head, 0, n);
-        if (noBody || body.length == 0) return new ByteBuffer[]{headBuf};
-        return new ByteBuffer[]{headBuf, ByteBuffer.wrap(body)};
+        return ByteBuffer.wrap(head, 0, n);
     }
+
+    private static final byte[] CONTENT_LENGTH = "content-length: ".getBytes(StandardCharsets.US_ASCII);
 
     /** A bodiless error answer that closes the connection. */
     static byte[] error(int status) {

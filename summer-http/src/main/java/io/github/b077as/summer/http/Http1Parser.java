@@ -69,10 +69,7 @@ final class Http1Parser {
                 case "host" -> {
                     if (sawHost) throw new ParseException(400, "duplicate Host");
                     sawHost = true; hostValue = value;
-                    for (int i = 0; i < value.length(); i++) {
-                        char c = value.charAt(i);
-                        if (c <= ' ' || c == '@' || c == '/' || c == '\\' || c == '?' || c == '#' || c == ',') throw new ParseException(400, "invalid Host");
-                    }
+                    if (!validHost(value)) throw new ParseException(400, "invalid Host");
                 }
                 case "content-length" -> {
                     if (sawCl) throw new ParseException(400, "duplicate Content-Length");
@@ -109,6 +106,52 @@ final class Http1Parser {
         return out.length;
     }
 
+    /**
+     * Host = host [ ":" port ] per RFC 3986, deliberately narrower: a reg-name may only use letters, digits and {@code - . _ ~}
+     * (plus percent-escapes), an IP literal is bracketed hex/colon/dot, the port is 1 to 5 digits up to 65535. The Host value feeds
+     * virtual-host routing, redirects and cache keys, so every other byte (non-ASCII, quotes, backticks, a trailing colon, a comma list) is refused.
+     * Differential testing against Jetty found the loose check that this replaces.
+     */
+    static boolean validHost(String v) {
+        int n = v.length();
+        if (n == 0) return true;
+        int i = 0;
+        if (v.charAt(0) == '[') {
+            int close = v.indexOf(']');
+            if (close < 2) return false;
+            for (int k = 1; k < close; k++) {
+                char c = v.charAt(k);
+                if (!(Character.digit(c, 16) >= 0 && c < 128) && c != ':' && c != '.') return false;
+            }
+            i = close + 1;
+        } else {
+            while (i < n && v.charAt(i) != ':') {
+                char c = v.charAt(i);
+                boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
+                if (c == '%') {
+                    if (i + 2 >= n) return false;
+                    if (Character.digit(v.charAt(i + 1), 16) < 0 || Character.digit(v.charAt(i + 2), 16) < 0) return false;
+                    i += 3;
+                    continue;
+                }
+                if (!ok) return false;
+                i++;
+            }
+            if (i == 0) return false;
+        }
+        if (i == n) return true;
+        if (v.charAt(i) != ':') return false;
+        int len = n - i - 1;
+        if (len < 1 || len > 5) return false;
+        int port = 0;
+        for (int k = i + 1; k < n; k++) {
+            char c = v.charAt(k);
+            if (c < '0' || c > '9') return false;
+            port = port * 10 + (c - '0');
+        }
+        return port <= 65535;
+    }
+
     private static void applyConnection(String value, ParsedHead out) {
         for (String t : value.split(",")) {
             String tok = t.trim();
@@ -119,6 +162,7 @@ final class Http1Parser {
 
     private static long parseContentLength(String v, ServerConfig cfg) throws ParseException {
         if (v.isEmpty() || v.length() > 18) throw new ParseException(400, "invalid Content-Length");
+        if (v.length() > 1 && v.charAt(0) == '0') throw new ParseException(400, "Content-Length with leading zeros");   // parsers that read '010' as octal disagree with ours
         long n = 0;
         for (int i = 0; i < v.length(); i++) {
             char c = v.charAt(i);

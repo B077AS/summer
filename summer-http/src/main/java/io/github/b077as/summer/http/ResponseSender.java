@@ -1,0 +1,151 @@
+package io.github.b077as.summer.http;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.StandardOpenOption;
+
+/**
+ * Runs the handler for one request and writes whatever response it built (buffered, streamed or a file). Shared by the non-blocking
+ * plaintext connections and the blocking TLS connections: they only differ in how bytes reach the socket ({@link Out}).
+ */
+final class ResponseSender {
+    private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
+    private static final byte[] CRLF = {'\r', '\n'};
+    private static final byte[] LAST_CHUNK = "0\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+
+    /** How bytes get to the client. Both methods return only when everything was written (blocking or parking the caller). */
+    interface Out {
+        void write(ByteBuffer[] bufs) throws IOException;
+        /** Sends {@code size} bytes of the file from position 0. */
+        void transferFile(FileChannel file, long size) throws IOException;
+    }
+
+    private final HttpServer server;
+    private final ServerConfig cfg;
+
+    ResponseSender(HttpServer server, ServerConfig cfg) { this.server = server; this.cfg = cfg; }
+
+    /** @return true if the connection must be closed after this response */
+    boolean handle(Request req, boolean closeAfter, Out out) throws IOException {
+        long t0 = cfg.listener != null ? System.nanoTime() : 0;
+        Response res;
+        boolean forceClose = false;
+        if (server.tlsRequiredFor(req)) {
+            res = plaintextAnswer(req);
+            forceClose = cfg.plaintext == PlaintextPolicy.REJECT || res.status() != 308;
+        } else {
+            Exchange ex = new Exchange(req);
+            res = ex.response();
+            try {
+                server.handler.handle(ex);
+            } catch (Throwable t) {
+                LOG.log(System.Logger.Level.WARNING, "handler failed for " + req + ": " + t, t);
+                res = new Response().status(500).text("Internal Server Error");   // never leaks details
+            }
+        }
+        boolean close = closeAfter || forceClose || server.isDraining();
+        try {
+            close |= send(req, res, close, out);
+        } finally {
+            if (cfg.listener != null) server.notifyCompleted(req, res.status(), System.nanoTime() - t0);
+        }
+        return close;
+    }
+
+    private Response plaintextAnswer(Request req) {
+        String host = req.headers().first("host");
+        if (cfg.plaintext == PlaintextPolicy.REDIRECT && host != null && !host.isEmpty() && req.rawPath().startsWith("/")) {
+            return new Response().status(Status.PERMANENT_REDIRECT).header("Location", "https://" + host + req.target()).header("Cache-Control", "no-store");
+        }
+        return new Response().status(Status.FORBIDDEN).text("TLS is required");
+    }
+
+    /** Writes the response in whatever form the handler chose. @return true if the connection must be closed afterwards */
+    private boolean send(Request req, Response res, boolean closeAfter, Out out) throws IOException {
+        int status = res.status();
+        boolean head = req.method() == Method.HEAD;
+        boolean bodiless = status == 204 || status == 304;
+        if (res.streamWriter() != null && !bodiless) return sendStream(req, res, closeAfter, head, out);
+        if (res.file() != null && !bodiless) return sendFile(req, res, closeAfter, head, out);
+        out.write(ResponseWriter.serialize(res, req.method(), !closeAfter, req.isHttp10()));
+        return false;
+    }
+
+    private boolean sendStream(Request req, Response res, boolean closeAfter, boolean head, Out out) throws IOException {
+        long len = res.streamLength();
+        ResponseWriter.Framing framing = len >= 0 ? ResponseWriter.Framing.FIXED : (req.isHttp10() ? ResponseWriter.Framing.CLOSE_DELIMITED : ResponseWriter.Framing.CHUNKED);
+        boolean mustClose = closeAfter || framing == ResponseWriter.Framing.CLOSE_DELIMITED;
+        out.write(new ByteBuffer[]{ResponseWriter.head(res, framing, len, !mustClose, req.isHttp10())});
+        if (head) return mustClose;
+        BodyOut body = new BodyOut(out, framing, len);
+        try {
+            res.streamWriter().writeTo(body);
+            body.finish();
+        } catch (IOException | RuntimeException e) {
+            LOG.log(System.Logger.Level.WARNING, "streaming response for " + req + " failed after the head was sent: " + e);
+            return true;                                              // cannot undo the status line: the only honest signal is closing
+        }
+        return mustClose;
+    }
+
+    private boolean sendFile(Request req, Response res, boolean closeAfter, boolean head, Out out) throws IOException {
+        long size = res.fileLength();
+        out.write(new ByteBuffer[]{ResponseWriter.head(res, ResponseWriter.Framing.FIXED, size, !closeAfter, req.isHttp10())});
+        if (head || size == 0) return closeAfter;
+        try (FileChannel fc = FileChannel.open(res.file(), StandardOpenOption.READ)) {
+            if (fc.size() != size) { LOG.log(System.Logger.Level.WARNING, "file changed size before it was sent: {0}", res.file()); return true; }
+            out.transferFile(fc, size);
+        }
+        return closeAfter;
+    }
+
+    /** The OutputStream a {@link BodyWriter} sees: frames bytes as chunks, or enforces an exact length. Buffers 8 KB; {@code flush()} pushes. */
+    private static final class BodyOut extends OutputStream {
+        private final Out out;
+        private final ResponseWriter.Framing framing;
+        private final long limit;
+        private long written;
+        private final byte[] buf = new byte[8192];
+        private int n;
+
+        BodyOut(Out out, ResponseWriter.Framing framing, long limit) { this.out = out; this.framing = framing; this.limit = limit; }
+
+        @Override public void write(int b) throws IOException { if (n == buf.length) flushBuffer(); buf[n++] = (byte) b; written++; check(); }
+
+        @Override public void write(byte[] b, int off, int len) throws IOException {
+            written += len;
+            check();
+            if (len >= buf.length) { flushBuffer(); emit(b, off, len); return; }
+            if (n + len > buf.length) flushBuffer();
+            System.arraycopy(b, off, buf, n, len);
+            n += len;
+        }
+
+        @Override public void flush() throws IOException { flushBuffer(); }
+
+        void finish() throws IOException {
+            flushBuffer();
+            if (framing == ResponseWriter.Framing.CHUNKED) out.write(new ByteBuffer[]{ByteBuffer.wrap(LAST_CHUNK)});
+            else if (framing == ResponseWriter.Framing.FIXED && written != limit) throw new IOException("declared " + limit + " bytes but wrote " + written);
+        }
+
+        private void check() throws IOException {
+            if (framing == ResponseWriter.Framing.FIXED && written > limit) throw new IOException("more than the declared " + limit + " bytes written");
+        }
+
+        private void flushBuffer() throws IOException { if (n > 0) { emit(buf, 0, n); n = 0; } }
+
+        private void emit(byte[] b, int off, int len) throws IOException {
+            if (len == 0) return;
+            if (framing == ResponseWriter.Framing.CHUNKED) {
+                byte[] size = (Integer.toHexString(len) + "\r\n").getBytes(StandardCharsets.US_ASCII);
+                out.write(new ByteBuffer[]{ByteBuffer.wrap(size), ByteBuffer.wrap(b, off, len), ByteBuffer.wrap(CRLF)});
+            } else {
+                out.write(new ByteBuffer[]{ByteBuffer.wrap(b, off, len)});
+            }
+        }
+    }
+}

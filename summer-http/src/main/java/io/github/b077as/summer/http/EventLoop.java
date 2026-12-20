@@ -15,7 +15,9 @@ final class EventLoop implements Runnable {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
     private final Selector selector;
-    private final Queue<SocketChannel> inbox = new ConcurrentLinkedQueue<>();
+    private record Incoming(SocketChannel channel, byte[] firstBytes) { }
+
+    private final Queue<Incoming> inbox = new ConcurrentLinkedQueue<>();
     private final byte[] readArray = new byte[32 * 1024];
     private final ByteBuffer readBuf = ByteBuffer.wrap(readArray);
     private final ServerConfig cfg;
@@ -28,7 +30,10 @@ final class EventLoop implements Runnable {
         this.selector = Selector.open();
     }
 
-    void add(SocketChannel ch) { inbox.add(ch); selector.wakeup(); }
+    void add(SocketChannel ch) { add(ch, null); }
+
+    /** {@code firstBytes} were already read from the socket (protocol sniffing) and are fed to the connection first. */
+    void add(SocketChannel ch, byte[] firstBytes) { inbox.add(new Incoming(ch, firstBytes)); selector.wakeup(); }
     void wakeup() { selector.wakeup(); }
     void stop() { stopped = true; selector.wakeup(); }
 
@@ -36,8 +41,8 @@ final class EventLoop implements Runnable {
         try {
             while (!stopped) {
                 selector.select(server.isDraining() ? 100 : 1000);
-                SocketChannel ch;
-                while ((ch = inbox.poll()) != null) register(ch);
+                Incoming in;
+                while ((in = inbox.poll()) != null) register(in);
                 Iterator<SelectionKey> it = selector.selectedKeys().iterator();
                 while (it.hasNext()) {
                     SelectionKey k = it.next();
@@ -51,7 +56,7 @@ final class EventLoop implements Runnable {
                     } catch (IOException e) {
                         c.close();
                     } catch (RuntimeException e) {                      // a bug must cost one connection, never the loop
-                        LOG.log(System.Logger.Level.ERROR, "unexpected error on " + c.remote, e);
+                        LOG.log(System.Logger.Level.ERROR, "unexpected error on " + c.remote(), e);
                         c.close();
                     }
                 }
@@ -66,10 +71,13 @@ final class EventLoop implements Runnable {
         }
     }
 
-    private void register(SocketChannel ch) {
+    private void register(Incoming in) {
+        SocketChannel ch = in.channel();
         try {
-            Connection c = new Connection(this, ch, ch.getRemoteAddress(), cfg, server);
+            Connection c = new Connection(this, ch, cfg, server);
             c.key = ch.register(selector, SelectionKey.OP_READ, c);
+            if (cfg.listener != null) server.notifyOpened(c.remote());
+            if (in.firstBytes() != null) c.onData(in.firstBytes(), 0, in.firstBytes().length);
         } catch (IOException | RuntimeException e) {
             try { ch.close(); } catch (IOException ignored) { }
             server.connectionClosed();

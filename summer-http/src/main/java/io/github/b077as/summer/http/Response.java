@@ -1,6 +1,9 @@
 package io.github.b077as.summer.http;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * The response a handler builds. It is buffered and written by the engine when the handler returns, so the engine can set
@@ -16,6 +19,10 @@ public final class Response {
     private int status = 200;
     private final Headers headers = new Headers();
     private byte[] body = EMPTY;
+    private BodyWriter streamWriter;
+    private long streamLength = -1;
+    private Path file;
+    private long fileLength;
 
     public int status() { return status; }
 
@@ -44,7 +51,32 @@ public final class Response {
 
     public Response contentType(String value) { return setHeader("Content-Type", value); }
 
-    public Response body(byte[] body) { this.body = body == null ? EMPTY : body; return this; }
+    public Response body(byte[] body) { this.body = body == null ? EMPTY : body; streamWriter = null; file = null; return this; }
+
+    /**
+     * Streams the body with {@code Transfer-Encoding: chunked} (HTTP/1.1) or until the connection closes (HTTP/1.0).
+     * The writer runs after the handler returns; it may block and may call {@code flush()}. If it throws, the connection is closed
+     * (the status line is already on the wire).
+     */
+    public Response stream(BodyWriter writer) { return stream(-1, writer); }
+
+    /** Streams a body of exactly {@code contentLength} bytes (Content-Length framing, no chunking); writing more or fewer closes the connection. */
+    public Response stream(long contentLength, BodyWriter writer) {
+        if (writer == null) throw new NullPointerException("writer");
+        this.streamWriter = writer; this.streamLength = contentLength; this.body = EMPTY; this.file = null;
+        return this;
+    }
+
+    /**
+     * Sends a file with Content-Length framing using {@code FileChannel.transferTo} (zero-copy where the OS supports it).
+     * The caller must have validated the path (path traversal is the static-file handler's job, not the engine's).
+     * The file must not change size while it is being sent.
+     */
+    public Response file(Path path) throws IOException {
+        if (!Files.isRegularFile(path)) throw new IOException("not a regular file: " + path);
+        this.fileLength = Files.size(path); this.file = path; this.body = EMPTY; this.streamWriter = null;
+        return this;
+    }
 
     public Response body(String text) { return body(text.getBytes(StandardCharsets.UTF_8)); }
 
@@ -52,6 +84,11 @@ public final class Response {
     public Response text(String text) { contentType("text/plain; charset=utf-8"); return body(text); }
 
     public byte[] body() { return body; }
+
+    BodyWriter streamWriter() { return streamWriter; }
+    long streamLength() { return streamLength; }
+    Path file() { return file; }
+    long fileLength() { return fileLength; }
 
     static void validate(String name, String value) {
         if (name == null || name.isEmpty()) throw new IllegalArgumentException("empty header name");

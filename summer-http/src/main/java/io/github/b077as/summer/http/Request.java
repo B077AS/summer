@@ -18,12 +18,12 @@ public final class Request {
     private final Headers headers;
     private final byte[] body;
     private final SocketAddress remote;
-    private final boolean secure;
+    private final TlsInfo tls;
 
     Request(Method method, String target, String rawPath, String rawQuery, boolean http10, Headers headers, byte[] body,
-            SocketAddress remote, boolean secure) {
+            SocketAddress remote, TlsInfo tls) {
         this.method = method; this.target = target; this.rawPath = rawPath; this.rawQuery = rawQuery;
-        this.http10 = http10; this.headers = headers; this.body = body; this.remote = remote; this.secure = secure;
+        this.http10 = http10; this.headers = headers; this.body = body; this.remote = remote; this.tls = tls;
     }
 
     public Method method() { return method; }
@@ -42,7 +42,9 @@ public final class Request {
     /** Peer address, or null for in-process requests. */
     public SocketAddress remoteAddress() { return remote; }
     /** True when the connection is TLS. */
-    public boolean isSecure() { return secure; }
+    public boolean isSecure() { return tls != null; }
+    /** What the TLS handshake established (protocol, cipher, SNI name, verified client certificate); null for plaintext and in-process requests. */
+    public TlsInfo tls() { return tls; }
 
     @Override public String toString() { return method + " " + target; }
 }

@@ -1,0 +1,156 @@
+package io.github.b077as.summer.http;
+
+import java.net.SocketAddress;
+import java.util.Arrays;
+import java.util.function.Supplier;
+
+/**
+ * Turns a stream of bytes into requests: framing, limits and the strict parser, with no knowledge of sockets. Both transports use it
+ * (non-blocking plaintext connections and blocking TLS connections), and tests can drive it with plain byte arrays. Fragmentation is invisible:
+ * the same bytes in any slicing give the same requests.
+ *
+ * Not thread safe except for the {@code volatile} progress fields a timeout sweeper may read.
+ */
+final class RequestAssembler {
+    /** Receiver of what the assembler finds. Called synchronously from {@link #onData}. */
+    interface Sink {
+        void request(Request request, boolean closeAfter);
+        void rejected(ParseException error);
+        /** The client sent {@code Expect: 100-continue} and a body is coming. */
+        void sendContinue();
+        /** The input is too large to buffer: give up on the connection. */
+        void overflow();
+    }
+
+    /** What the assembler is currently waiting for (drives timeouts). */
+    enum Waiting { IDLE, HEAD, BODY, CLOSED }
+
+    private static final byte[] NO_BODY = new byte[0];
+
+    private enum State { HEAD, BODY_FIXED, BODY_CHUNKED, CLOSING }
+
+    private final ServerConfig cfg;
+    private final Sink sink;
+    private final Supplier<SocketAddress> remote;
+    private final TlsInfo tls;
+
+    private byte[] in;                 // spill buffer, only while a request is incomplete
+    private int inLen;
+    private volatile State state = State.HEAD;
+    private ParsedHead head;
+    private BodyBuffer body;
+    private ChunkedDecoder chunked;
+    private long bodyRemaining;
+    private volatile long phaseStart;  // nanoTime when the current head/body started arriving; 0 = idle
+
+    RequestAssembler(ServerConfig cfg, Sink sink, Supplier<SocketAddress> remote, TlsInfo tls) {
+        this.cfg = cfg; this.sink = sink; this.remote = remote; this.tls = tls;
+    }
+
+    /** True when nothing is buffered and no request is half-received. */
+    boolean isIdle() { return state == State.HEAD && inLen == 0 && phaseStart == 0; }
+
+    boolean isClosing() { return state == State.CLOSING; }
+
+    Waiting waiting() {
+        State s = state;
+        if (s == State.CLOSING) return Waiting.CLOSED;
+        if (s == State.BODY_FIXED || s == State.BODY_CHUNKED) return Waiting.BODY;
+        return phaseStart == 0 && inLen == 0 ? Waiting.IDLE : Waiting.HEAD;
+    }
+
+    long phaseStartNanos() { return phaseStart; }
+
+    /** Stop accepting input (after an error or a final request). */
+    void stop() { state = State.CLOSING; head = null; body = null; chunked = null; inLen = 0; in = null; phaseStart = 0; }
+
+    /** New bytes arrived. Only valid for the duration of the call. */
+    void onData(byte[] data, int off, int end) {
+        if (state == State.CLOSING) return;
+        try {
+            if (inLen == 0) {
+                int consumed = process(data, off, end, true);
+                if (consumed < end && state != State.CLOSING) stash(data, off + consumed, end);
+            } else {
+                boolean lf = false;
+                for (int i = off; i < end; i++) if (data[i] == '\n') { lf = true; break; }
+                if (!stash(data, off, end)) return;
+                int consumed = process(in, 0, inLen, lf);
+                compact(consumed);
+            }
+        } catch (ParseException e) {
+            stop();
+            sink.rejected(e);
+        }
+    }
+
+    /** @return bytes consumed from {@code b[off..end)} */
+    private int process(byte[] b, int off, int end, boolean mayCompleteHead) throws ParseException {
+        int pos = off;
+        while (pos < end && state != State.CLOSING) {
+            switch (state) {
+                case HEAD -> {
+                    if (phaseStart == 0) phaseStart = System.nanoTime();
+                    if (!mayCompleteHead) return pos - off;
+                    ParsedHead h = new ParsedHead();
+                    int n = Http1Parser.parseHead(b, pos, end, cfg, h);
+                    if (n == 0) {
+                        if (end - pos > cfg.maxHeaderBytes + 4) throw new ParseException(431, "request header fields too large");
+                        return pos - off;
+                    }
+                    pos += n;
+                    head = h;
+                    boolean hasBody = h.chunked || h.contentLength > 0;
+                    if (hasBody && h.expectContinue) sink.sendContinue();
+                    if (h.chunked) {
+                        state = State.BODY_CHUNKED; chunked = new ChunkedDecoder(); body = new BodyBuffer(cfg.maxBodyBytes);
+                        phaseStart = System.nanoTime();
+                    } else if (h.contentLength > 0) {
+                        state = State.BODY_FIXED; bodyRemaining = h.contentLength; body = new BodyBuffer(cfg.maxBodyBytes);
+                        phaseStart = System.nanoTime();
+                    } else {
+                        complete(NO_BODY);
+                    }
+                }
+                case BODY_FIXED -> {
+                    int take = (int) Math.min(bodyRemaining, end - pos);
+                    body.append(b, pos, take);
+                    pos += take;
+                    bodyRemaining -= take;
+                    if (bodyRemaining == 0) complete(body.toArray());
+                }
+                case BODY_CHUNKED -> {
+                    pos = chunked.decode(b, pos, end, body);
+                    if (chunked.done()) complete(body.toArray());
+                }
+                case CLOSING -> { }
+            }
+        }
+        return pos - off;
+    }
+
+    private void complete(byte[] bodyBytes) {
+        ParsedHead h = head;
+        Request r = new Request(h.method, h.target, h.rawPath, h.rawQuery, h.http10, h.headers, bodyBytes, remote.get(), tls);
+        head = null; body = null; chunked = null; phaseStart = 0;
+        boolean closeAfter = !h.keepAlive;
+        state = closeAfter ? State.CLOSING : State.HEAD;
+        sink.request(r, closeAfter);
+    }
+
+    private boolean stash(byte[] src, int off, int end) {
+        int n = end - off;
+        if (n == 0) return true;
+        if (inLen + n > cfg.maxHeaderBytes + cfg.maxBodyBytes + 8192) { stop(); sink.overflow(); return false; }
+        if (in == null) in = new byte[Math.max(512, n * 2)];
+        else if (inLen + n > in.length) in = Arrays.copyOf(in, Math.max(in.length * 2, inLen + n));
+        System.arraycopy(src, off, in, inLen, n);
+        inLen += n;
+        return true;
+    }
+
+    private void compact(int consumed) {
+        if (consumed >= inLen) { inLen = 0; in = null; return; }
+        if (consumed > 0) { System.arraycopy(in, consumed, in, 0, inLen - consumed); inLen -= consumed; }
+    }
+}

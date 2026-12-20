@@ -147,6 +147,7 @@ class Http1ParserTest {
             "TE and CL together (TE.CL)   | POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: chunked\\r\\nContent-Length: 4\\r\\n\\r\\n",
             "duplicate TE                 | POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: chunked\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n",
             "TE in HTTP/1.0               | POST / HTTP/1.0\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n",
+            "Content-Length leading zeros     | POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 007\\r\\n\\r\\n",
             "double space in request line | GET  / HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
             "tab in request line          | GET\\t/ HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
             "no target                    | GET HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
@@ -185,6 +186,26 @@ class Http1ParserTest {
     })
     void rejectedWithSpecificStatus(int status, String why, String escaped) {
         assertEquals(status, statusOf(unescape(escaped)), why);
+    }
+
+    @ParameterizedTest(name = "[{index}] Host: {0}")
+    @CsvSource(delimiter = '|', value = {"example.com", "EXAMPLE.com", "example.com:8080", "localhost", "127.0.0.1:80", "a-b.c_d", "xn--bcher-kva.example",
+            "%41.com", "[::1]", "[::1]:8080", "[2001:db8::1]:443", "a:65535"})
+    void validHosts(String host) throws Exception {
+        assertNotNull(parse("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n"), host);
+    }
+
+    @ParameterizedTest(name = "[{index}] Host: {0}")
+    @CsvSource(delimiter = '|', value = {"exam`le.com", "exa\"mple", "ex}mple.com", "example.com:", ":example.com", "example.com:port", "example.com:123456", "example.com:65536",
+            "a:1:2", "::1", "[::1", "[]", "[g::1]", "a%zz.com", "a%4", "a%", "a;b", "a=b", "a!b", "a(b)", "a*b", "a+b", "a'b", "a$b", "a&b", "a{b}", "a[b]", "a<b>", "a^b"})
+    void invalidHosts(String host) {
+        assertEquals(400, statusOf("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n"), host);
+    }
+
+    @Test void pipeInHostIsRejected() { assertEquals(400, statusOf("GET / HTTP/1.1\r\nHost: a|b\r\n\r\n")); }
+
+    @Test void nonAsciiHostIsRejected() {
+        assertEquals(400, statusOf("GET / HTTP/1.1\r\nHost: b\u00fccher.example\r\n\r\n"));
     }
 
     @Test void limits() {
