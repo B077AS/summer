@@ -15,7 +15,7 @@ final class EventLoop implements Runnable {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
     private final Selector selector;
-    private record Incoming(SocketChannel channel, byte[] firstBytes) { }
+    private record Incoming(SocketChannel channel, byte[] firstBytes, java.net.SocketAddress remote) { }
 
     private final Queue<Incoming> inbox = new ConcurrentLinkedQueue<>();
     private final byte[] readArray = new byte[32 * 1024];
@@ -30,10 +30,10 @@ final class EventLoop implements Runnable {
         this.selector = Selector.open();
     }
 
-    void add(SocketChannel ch) { add(ch, null); }
+    void add(SocketChannel ch) { add(ch, null, null); }
 
     /** {@code firstBytes} were already read from the socket (protocol sniffing) and are fed to the connection first. */
-    void add(SocketChannel ch, byte[] firstBytes) { inbox.add(new Incoming(ch, firstBytes)); selector.wakeup(); }
+    void add(SocketChannel ch, byte[] firstBytes, java.net.SocketAddress remote) { inbox.add(new Incoming(ch, firstBytes, remote)); selector.wakeup(); }
     void wakeup() { selector.wakeup(); }
     void stop() { stopped = true; selector.wakeup(); }
 
@@ -74,10 +74,10 @@ final class EventLoop implements Runnable {
     private void register(Incoming in) {
         SocketChannel ch = in.channel();
         try {
-            Connection c = new Connection(this, ch, cfg, server);
+            Connection c = new Connection(this, ch, cfg, server, in.remote());
             c.key = ch.register(selector, SelectionKey.OP_READ, c);
             if (cfg.listener != null) server.notifyOpened(c.remote());
-            if (in.firstBytes() != null) c.onData(in.firstBytes(), 0, in.firstBytes().length);
+            if (in.firstBytes() != null && in.firstBytes().length > 0) c.onData(in.firstBytes(), 0, in.firstBytes().length);
         } catch (IOException | RuntimeException e) {
             try { ch.close(); } catch (IOException ignored) { }
             server.connectionClosed();

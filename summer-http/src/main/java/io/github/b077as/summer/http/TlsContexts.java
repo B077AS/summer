@@ -113,6 +113,7 @@ final class TlsContexts {
             TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
             tmf.init(trust);
             tms = tmf.getTrustManagers();
+            for (int i = 0; i < tms.length; i++) if (tms[i] instanceof javax.net.ssl.X509ExtendedTrustManager x) tms[i] = new ValidityTrustManager(x);   // see its javadoc: pinned certificates skip date checks in the JDK
         }
         SSLContext ctx = SSLContext.getInstance("TLS");
         ctx.init(kms, tms, null);

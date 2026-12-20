@@ -25,6 +25,7 @@ public final class ServerConfig {
     final ServerListener listener;   // null = none
     final TlsConfig tls;             // null = plaintext only
     final PlaintextPolicy plaintext;
+    final CidrSet proxyTrusted;      // null = PROXY protocol off
     final Executor executor;   // null = the server creates (and owns) a virtual-thread-per-request executor
 
     private ServerConfig(Builder b) {
@@ -43,6 +44,7 @@ public final class ServerConfig {
         listener = b.listener;
         tls = b.tls;
         plaintext = b.plaintext;
+        proxyTrusted = b.proxyTrusted;
     }
 
     public static Builder builder() { return new Builder(); }
@@ -69,6 +71,7 @@ public final class ServerConfig {
         private ServerListener listener;
         private TlsConfig tls;
         private PlaintextPolicy plaintext = PlaintextPolicy.REDIRECT;
+        private CidrSet proxyTrusted;
 
         public Builder host(String host) { this.host = host; return this; }
         /** 0 picks a free port; read it back with {@link HttpServer#port()}. */
@@ -100,6 +103,17 @@ public final class ServerConfig {
         public Builder tls(TlsConfig tls) { this.tls = tls; return this; }
         /** What to do with plaintext requests on a TLS-enabled server (default: redirect to https). Ignored without {@link #tls}. */
         public Builder plaintext(PlaintextPolicy p) { this.plaintext = java.util.Objects.requireNonNull(p); return this; }
+
+        /**
+         * Accept the HAProxy PROXY protocol (v1 and v2) from these proxies, so {@code Request.remoteAddress()} is the real client.
+         * Strict by design: EVERY connection must come from one of these addresses and start with a valid header, otherwise it is dropped
+         * (a "treat as direct" fallback would let any client spoof its address). Entries are IP literals or CIDR ranges ("10.0.0.0/8", "127.0.0.1", "fd00::/8").
+         */
+        public Builder proxyProtocol(String... trustedProxies) {
+            if (trustedProxies.length == 0) throw new IllegalArgumentException("PROXY protocol needs at least one trusted proxy address");
+            this.proxyTrusted = CidrSet.of(trustedProxies);
+            return this;
+        }
 
         /** Observability hook (metrics, access log, tracing). */
         public Builder listener(ServerListener l) { this.listener = l; return this; }

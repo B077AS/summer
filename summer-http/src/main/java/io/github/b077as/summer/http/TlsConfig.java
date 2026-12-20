@@ -25,6 +25,16 @@ public final class TlsConfig {
     /** One source of key material: a keystore file, or a PEM certificate chain plus a PKCS#8 private key. */
     record KeySource(Path keyStore, char[] keyStorePassword, Path pemCertChain, Path pemKey) { }
 
+    /**
+     * The cipher suites offered when {@link Builder#cipherSuites} is not called: authenticated encryption only (AES-GCM and ChaCha20-Poly1305)
+     * with forward secrecy. The JDK's own default list still includes CBC suites in TLS 1.2, which scanners (testssl.sh) flag as Lucky13-prone; every
+     * client from the last decade speaks the suites below. Call {@code cipherSuites(...)} to widen it for old clients.
+     */
+    static final String[] DEFAULT_SUITES = {
+            "TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"};
+
     final List<KeySource> keys;
     final Path trustStore;
     final char[] trustStorePassword;
@@ -71,7 +81,7 @@ public final class TlsConfig {
 
         public Builder protocols(String... protocols) { if (protocols.length == 0) throw new IllegalArgumentException("no protocols"); this.protocols = protocols.clone(); return this; }
 
-        /** Restrict cipher suites (default: the JDK's, which already excludes the broken ones). */
+        /** Replace the cipher suites (default: authenticated encryption with forward secrecy only, see {@link TlsConfig#DEFAULT_SUITES}). */
         public Builder cipherSuites(String... suites) { this.cipherSuites = suites.length == 0 ? null : suites.clone(); return this; }
 
         /** How often key and trust files are checked for changes; {@link Duration#ZERO} turns hot reload off. */

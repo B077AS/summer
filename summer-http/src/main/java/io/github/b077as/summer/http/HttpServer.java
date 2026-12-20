@@ -48,6 +48,7 @@ public final class HttpServer implements AutoCloseable {
     final LongAdder timeouts = new LongAdder();
     final LongAdder tlsHandshakes = new LongAdder();
     final LongAdder tlsHandshakeFailures = new LongAdder();
+    final LongAdder proxyRefused = new LongAdder();
     private final LongAdder rejectedConnections = new LongAdder();
 
     private HttpServer(ServerConfig cfg, Handler handler) throws IOException {
@@ -77,7 +78,7 @@ public final class HttpServer implements AutoCloseable {
         }
         sweeper = tls == null ? null : Thread.ofPlatform().name("summer-http-tls-sweeper").daemon(true).start(this::sweepLoop);
         acceptor = Thread.ofPlatform().name("summer-http-accept").daemon(true).start(this::acceptLoop);
-        LOG.log(System.Logger.Level.INFO, "summer-http listening on port {0} ({1} loops{2})", port(), loops.length, tls != null ? ", TLS enabled, plaintext " + cfg.plaintext : "");
+        LOG.log(System.Logger.Level.INFO, "summer-http listening on port {0} ({1} loops{2}{3})", port(), loops.length, tls != null ? ", TLS enabled, plaintext " + cfg.plaintext : "", cfg.proxyTrusted != null ? ", PROXY protocol required" : "");
     }
 
     public static HttpServer start(ServerConfig config, Handler handler) throws IOException {
@@ -99,6 +100,8 @@ public final class HttpServer implements AutoCloseable {
     public long refusedConnections() { return rejectedConnections.sum(); }
     public long tlsHandshakes() { return tlsHandshakes.sum(); }
     public long tlsHandshakeFailures() { return tlsHandshakeFailures.sum(); }
+    /** Connections dropped because PROXY protocol is enabled and the peer was not a trusted proxy or sent no valid header. */
+    public long proxyRefused() { return proxyRefused.sum(); }
     /** Checks the TLS files now instead of waiting for the reload interval. @return true if a new certificate was loaded */
     public boolean reloadTls() { return tls != null && tls.reloadIfChanged(); }
 
@@ -121,7 +124,7 @@ public final class HttpServer implements AutoCloseable {
                     ch.close();
                     continue;
                 }
-                if (tls == null) {
+                if (tls == null && cfg.proxyTrusted == null) {                   // the fast path: no sniffing, no header
                     ch.configureBlocking(false);
                     ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
                     loops[next++ % loops.length].add(ch);
@@ -138,25 +141,70 @@ public final class HttpServer implements AutoCloseable {
     private final AtomicInteger roundRobin = new AtomicInteger();
     private int next0() { return roundRobin.getAndIncrement(); }
 
-    /** Protocol sniffing: the first byte of a TLS connection is 0x16 (handshake record); anything else is treated as plaintext HTTP. */
+    /**
+     * Connections that need a look at their first bytes before they can be served: the PROXY header (if enabled), then protocol sniffing
+     * (TLS handshake records start with 0x16, anything else is treated as plaintext HTTP). Runs on a virtual thread, with ONE absolute deadline
+     * (the header timeout) for everything read here, so a client cannot keep the connection busy by dripping bytes.
+     */
     private void route(SocketChannel ch, int n) {
         try {
             ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
             ch.configureBlocking(true);
-            ch.socket().setSoTimeout((int) Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(cfg.headerTimeoutNanos)));
-            int first = ch.socket().getInputStream().read();
+            long deadline = System.nanoTime() + cfg.headerTimeoutNanos;
+            java.io.InputStream in = new DeadlineInputStream(ch.socket(), deadline);
+            SocketAddress peer = ch.getRemoteAddress();
+            SocketAddress remote = peer;
+            if (cfg.proxyTrusted != null) {
+                if (!cfg.proxyTrusted.contains(peer)) {
+                    proxyRefused.increment();
+                    LOG.log(System.Logger.Level.WARNING, "refusing {0}: PROXY protocol is enabled and this peer is not a trusted proxy", peer);
+                    closeQuietly(ch); connectionClosed(); return;
+                }
+                SocketAddress claimed;
+                try { claimed = ProxyHeader.read(in); }
+                catch (IOException e) {
+                    proxyRefused.increment();
+                    LOG.log(System.Logger.Level.WARNING, "refusing {0}: invalid PROXY header: {1}", peer, e.getMessage());
+                    closeQuietly(ch); connectionClosed(); return;
+                }
+                if (claimed != null) remote = claimed;
+            }
+            if (tls == null) {                                                  // PROXY protocol only: plaintext straight to a loop
+                ch.socket().setSoTimeout(0);
+                ch.configureBlocking(false);
+                loops[Math.floorMod(n, loops.length)].add(ch, null, remote);
+                return;
+            }
+            int first = in.read();
             if (first < 0) { closeQuietly(ch); connectionClosed(); return; }
             ch.socket().setSoTimeout(0);
             if (first == 0x16) {
-                new TlsConnection(this, cfg, ch, new byte[]{(byte) first}, ch.getRemoteAddress()).run();
+                new TlsConnection(this, cfg, ch, new byte[]{(byte) first}, remote).run();
             } else {
                 ch.configureBlocking(false);
-                loops[Math.floorMod(n, loops.length)].add(ch, new byte[]{(byte) first});
+                loops[Math.floorMod(n, loops.length)].add(ch, new byte[]{(byte) first}, remote);
             }
         } catch (IOException | RuntimeException e) {
             closeQuietly(ch);
             connectionClosed();
         }
+    }
+
+    /** Every read gets only the time that is left until one absolute deadline. */
+    private static final class DeadlineInputStream extends java.io.InputStream {
+        private final java.net.Socket socket;
+        private final long deadline;
+        private final java.io.InputStream in;
+
+        DeadlineInputStream(java.net.Socket socket, long deadline) throws IOException { this.socket = socket; this.deadline = deadline; this.in = socket.getInputStream(); }
+
+        private void arm() throws IOException {
+            long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (left <= 0) throw new java.net.SocketTimeoutException("header deadline passed");
+            socket.setSoTimeout((int) Math.min(Integer.MAX_VALUE, left));
+        }
+        @Override public int read() throws IOException { arm(); return in.read(); }
+        @Override public int read(byte[] b, int off, int len) throws IOException { arm(); return in.read(b, off, len); }
     }
 
     private static void closeQuietly(SocketChannel ch) { try { ch.close(); } catch (IOException ignored) { } }

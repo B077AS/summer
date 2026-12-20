@@ -77,7 +77,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         TlsConfig tc = server.tls.config();
         SSLParameters p = ssl.getSSLParameters();
         p.setProtocols(tc.protocols);
-        if (tc.cipherSuites != null) p.setCipherSuites(tc.cipherSuites);
+        p.setCipherSuites(tc.cipherSuites != null ? tc.cipherSuites : supportedDefaults(ssl));
         p.setApplicationProtocols(new String[]{"http/1.1"});
         switch (tc.clientAuth) {
             case NEED -> p.setNeedClientAuth(true);
@@ -205,6 +205,18 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     }
 
     // ---- helpers
+
+    private static volatile String[] defaults;
+
+    /** The secure default suites that this JDK supports (cached: the supported list does not change at runtime). */
+    private static String[] supportedDefaults(SSLSocket s) {
+        String[] d = defaults;
+        if (d == null) {
+            java.util.Set<String> supported = java.util.Set.of(s.getSupportedCipherSuites());
+            defaults = d = java.util.Arrays.stream(TlsConfig.DEFAULT_SUITES).filter(supported::contains).toArray(String[]::new);
+        }
+        return d;
+    }
 
     private static String emptyToNull(String s) { return s == null || s.isEmpty() ? null : s; }
 

@@ -252,6 +252,17 @@ class TlsTest {
         try (Raw polite = Raw.tls(s.port(), certs.client("mallory"), "localhost")) { assertEquals("TLSv1.3|null|localhost|null|false", polite.send(Raw.get("/")).read().text(), "a polite client simply stays anonymous"); }
     }
 
+    @Test void expiredAndNotYetValidClientCertificatesAreRefusedEvenWhenTheirIssuerIsTrusted() throws Exception {
+        TlsConfig cfg = certs.serverKeystore("server").clientAuth(TlsConfig.ClientAuth.NEED).trustStore(certs.file("validity-trust.p12"), TestCerts.PW).build();
+        HttpServer s = start(WHO, cfg);
+        try (Raw c = Raw.tls(s.port(), certs.client("alice"), "localhost")) { assertTrue(c.send(Raw.get("/")).read().text().endsWith("|alice|true"), "the valid one still works"); }
+        assertTrue(failsToTalk(s.port(), certs.clientForced("expired")), "expired");
+        assertTrue(failsToTalk(s.port(), certs.clientForced("future")), "not yet valid");
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (s.tlsHandshakeFailures() < 2 && System.nanoTime() < end) Thread.sleep(20);
+        assertTrue(s.tlsHandshakeFailures() >= 2);
+    }
+
     @Test void trustAnchorsCanBeGivenAsPem() throws Exception {
         TlsConfig cfg = certs.serverKeystore("server").clientAuth(TlsConfig.ClientAuth.NEED).trustPem(certs.file("alice-ca.pem")).build();
         HttpServer s = start(WHO, cfg);
@@ -266,6 +277,32 @@ class TlsTest {
         assertThrows(IOException.class, () -> Raw.tls(only13.port(), certs.client(null), "localhost", "TLSv1.2").close());
         HttpServer defaults = start(WHO, basic());
         try (Raw c = Raw.tls(defaults.port(), certs.client(null), "localhost", "TLSv1.2")) { assertTrue(c.send(Raw.get("/")).read().text().startsWith("TLSv1.2")); }
+    }
+
+    @Test void defaultCipherSuitesAreAuthenticatedEncryptionOnlyAndCanBeWidenedOnPurpose() throws Exception {
+        String cbc = "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256", gcm = "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256";
+        HttpServer secure = start(WHO, basic());
+        assertTrue(handshakeWith(secure.port(), "TLSv1.2", cbc) == null, "a client that only knows CBC is refused by default");
+        assertEquals(gcm, handshakeWith(secure.port(), "TLSv1.2", cbc, gcm), "offered both, the server picks the AEAD suite");
+        assertNotNull(handshakeWith(secure.port(), "TLSv1.3"), "TLS 1.3 is unaffected");
+        HttpServer legacy = start(WHO, certs.serverKeystore("server").cipherSuites(cbc, gcm).build());
+        assertEquals(cbc, handshakeWith(legacy.port(), "TLSv1.2", cbc), "widening the list is an explicit decision");
+    }
+
+    /** @return the negotiated suite, or null if the handshake was refused */
+    private String handshakeWith(int port, String protocol, String... suites) throws Exception {
+        try (SSLSocket s = (SSLSocket) certs.client(null).getSocketFactory().createSocket(java.net.InetAddress.getByName("127.0.0.1"), port)) {
+            javax.net.ssl.SSLParameters p = s.getSSLParameters();
+            p.setProtocols(new String[]{protocol});
+            if (suites.length > 0) p.setCipherSuites(suites);
+            p.setServerNames(List.of(new javax.net.ssl.SNIHostName("localhost")));
+            s.setSSLParameters(p);
+            s.setSoTimeout(5000);
+            s.startHandshake();
+            return s.getSession().getCipherSuite();
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     @Test void theCertificateFollowsTheSniName() throws Exception {

@@ -44,8 +44,9 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     private volatile Thread writer;
     volatile long lastActive = System.nanoTime();
 
-    Connection(EventLoop loop, SocketChannel channel, ServerConfig cfg, HttpServer server) {
-        this.loop = loop; this.channel = channel; this.cfg = cfg; this.server = server;
+    /** {@code remoteOverride}: the client address announced by a PROXY header, or null to use the TCP peer. */
+    Connection(EventLoop loop, SocketChannel channel, ServerConfig cfg, HttpServer server, SocketAddress remoteOverride) {
+        this.loop = loop; this.channel = channel; this.cfg = cfg; this.server = server; this.remote = remoteOverride;
         this.assembler = new RequestAssembler(cfg, this, this::remote, null);
     }
 

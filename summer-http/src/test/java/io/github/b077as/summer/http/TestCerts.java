@@ -30,6 +30,9 @@ final class TestCerts {
         c.keypair("wild", "CN=wild.test", "dns:*.wild.test");
         c.keypair("alice", "CN=alice,O=Acme", null);
         c.keypair("mallory", "CN=mallory", null);            // a client certificate nobody trusts
+        c.dated("expired", "CN=expired", "2020/01/01 00:00:00");   // valid for 30 days from 2020: long expired
+        c.dated("future", "CN=future", "+1y");                     // not valid until a year from now
+        c.trust("validity-trust", "alice", "expired", "future");   // the server TRUSTS all three: only the validity dates can decide
         c.trust("client-trust", "server", "other", "wild");   // what clients trust: our server certificates
         c.trust("server-trust", "alice");                     // what the server trusts for client certificates: alice only
         c.writePem("alice", "alice-ca.pem");                  // the same trust anchor as a PEM file
@@ -43,6 +46,12 @@ final class TestCerts {
                 "-keystore", alias + ".p12", "-storepass", PW, "-storetype", "PKCS12"));
         if (san != null) { a.add("-ext"); a.add("SAN=" + san); }
         keytool(a.toArray(new String[0]));
+    }
+
+    /** A client certificate with an explicit start date (keytool syntax: "yyyy/MM/dd HH:mm:ss" or "+1y"). */
+    void dated(String alias, String dn, String startDate) throws Exception {
+        keytool("-genkeypair", "-alias", alias, "-keyalg", "EC", "-groupname", "secp256r1", "-dname", dn, "-validity", "30", "-startdate", startDate,
+                "-keystore", alias + ".p12", "-storepass", PW, "-storetype", "PKCS12");
     }
 
     private void trust(String store, String... aliases) throws Exception {
