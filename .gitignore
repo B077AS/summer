@@ -1,0 +1,10 @@
+target/
+*.class
+*.aot
+.idea/
+*.iml
+experiments/
+/docs/
+/bench/
+/results/
+/CLAUDE.md
