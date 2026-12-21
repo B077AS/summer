@@ -119,6 +119,7 @@ final class Graph {
             else configNode(t);
             return;
         }
+        if (!component && Routes.hasCatch(t)) error(t, "@Catch methods belong in a @Controller or a @Component");
         if (!component && !module) return;
         if (component && module) {
             error(t, "use @Component or @Module, not both");
@@ -381,11 +382,18 @@ final class Graph {
             for (ExecutableElement stray : Routes.routesOutsideControllers(n.typeElement)) {
                 error(stray, "route annotations only work in a @Controller");
             }
-            if (!Routes.isController(n.typeElement)) continue;
-            if (n.scope != Node.Scope.SINGLETON) error(n.element, "a @Controller is a singleton: take Provider<T> for per-request state");
+            boolean controller = Routes.isController(n.typeElement);
+            if (!controller && !Routes.hasCatch(n.typeElement)) continue;
+            if (n.scope != Node.Scope.SINGLETON) {
+                error(n.element, (controller ? "a @Controller" : "a component with @Catch methods") + " is a singleton: take Provider<T> for per-request state");
+            }
             controllers.add(n);
         }
         if (controllers.isEmpty()) return;
+        if (controllers.stream().noneMatch(n -> Routes.isController(n.typeElement))) {
+            error(controllers.getFirst().element, "@Catch handles the errors of routes, and the application has no @Controller");
+            return;
+        }
         TypeElement type = elements.getTypeElement(Routes.ROUTER);
         TypeElement codec = elements.getTypeElement(Routes.WEB + "JsonCodec");
         TypeElement mapper = elements.getTypeElement("io.github.b077as.json.Json77");
@@ -413,7 +421,43 @@ final class Graph {
             if (!found.isEmpty()) dep.resolved.add(found.getFirst());
             router.deps.add(dep);
         }
+        for (String wanted : List.of("Filter", "BodyCodec")) {
+            TypeElement element = elements.getTypeElement(Routes.WEB + wanted);
+            Node.Dep dep = new Node.Dep(Node.Need.LIST, element.asType(), null);
+            dep.resolved.addAll(candidates(element.asType()));
+            dep.resolved.sort(Comparator.<Node>comparingInt(x -> x.order).thenComparing(x -> x.name));
+            for (Node x : dep.resolved) {
+                if (x.scope != Node.Scope.SINGLETON) error(x.element, "a " + wanted + " is a singleton");
+            }
+            router.deps.add(dep);
+        }
+        resolvers(router);
         components.add(router);
+    }
+
+    private void resolvers(Node router) {
+        TypeElement resolver = elements.getTypeElement(Routes.WEB + "Resolver");
+        for (Node n : components) {
+            TypeMirror supplies = supplied(n.type, resolver);
+            if (supplies == null) continue;
+            if (n.scope != Node.Scope.SINGLETON || !n.conditions.isEmpty()) error(n.element, "a Resolver is an unconditional singleton");
+            String type = types.erasure(supplies).toString();
+            if (type.startsWith("java.lang.") || type.startsWith(Routes.HTTP)) error(n.element, "a Resolver cannot supply " + simple(supplies));
+            Node previous = router.resolvers.put(type, n);
+            if (previous != null) error(n.element, "two resolvers for " + simple(supplies) + ": " + previous.describe() + " and " + n.describe());
+        }
+    }
+
+    /** The {@code T} of the {@code Resolver<T>} that {@code type} is, or null. */
+    private TypeMirror supplied(TypeMirror type, TypeElement resolver) {
+        if (type instanceof DeclaredType d && d.asElement().equals(resolver)) {
+            return d.getTypeArguments().isEmpty() ? null : d.getTypeArguments().getFirst();
+        }
+        for (TypeMirror parent : types.directSupertypes(type)) {
+            TypeMirror found = supplied(parent, resolver);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------ resolution
@@ -558,6 +602,7 @@ final class Graph {
         path.addLast(b);
         if (b.module != null) visit(b.module, state, path);
         for (Node c : b.controllers) visit(c, state, path);
+        for (Node c : b.resolvers.values()) visit(c, state, path);
         for (Node.Dep d : b.deps) {
             for (Node x : d.resolved) {
                 // a Provider is only called later, so where it closes a loop it does not constrain the order

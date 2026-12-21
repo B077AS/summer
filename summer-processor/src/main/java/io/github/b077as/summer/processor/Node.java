@@ -70,6 +70,8 @@ final class Node {
     final List<ExecutableElement> listeners = new ArrayList<>();
     /** For the router: the controllers whose routes it serves. */
     final List<Node> controllers = new ArrayList<>();
+    /** For the router: resolvers by the erased name of the type they supply. */
+    final java.util.Map<String, Node> resolvers = new java.util.TreeMap<>();
     String field;
 
     /** True if the wiring holds a {@code Provider} for this component rather than the instance. */

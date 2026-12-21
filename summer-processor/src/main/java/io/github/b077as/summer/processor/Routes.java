@@ -27,7 +27,7 @@ final class Routes {
     static final String WEB = "io.github.b077as.summer.web.";
     static final String CONTROLLER = WEB + "Controller";
     static final String ROUTER = WEB + "Router";
-    private static final String HTTP = "io.github.b077as.summer.http.";
+    static final String HTTP = "io.github.b077as.summer.http.";
     private static final List<String> VERBS = List.of("Get", "Post", "Put", "Patch", "Delete");
     private static final Pattern VARIABLE = Pattern.compile("\\{([A-Za-z_$][A-Za-z0-9_$]*)}");
 
@@ -35,11 +35,15 @@ final class Routes {
     private final WiringWriter writer;
     private final NativeHints hints;
     private final Map<String, String> taken = new HashMap<>();
+    /** Parameter types a {@code Resolver} component supplies, by erased name, and that component. */
+    final Map<String, Node> resolvers = new HashMap<>();
+    final Validators validators;
 
     Routes(Graph graph, WiringWriter writer, NativeHints hints) {
         this.graph = graph;
         this.writer = writer;
         this.hints = hints;
+        this.validators = new Validators(graph, writer);
     }
 
     private static AnnotationMirror annotation(Element e, String qualifiedName) {
@@ -55,6 +59,12 @@ final class Routes {
         return m.getElementValues().values().stream().findFirst().map(v -> String.valueOf(v.getValue())).orElse("");
     }
 
+    static boolean isCatch(ExecutableElement method) { return annotation(method, WEB + "Catch") != null; }
+
+    static boolean hasCatch(TypeElement type) {
+        return ElementFilter.methodsIn(type.getEnclosedElements()).stream().anyMatch(Routes::isCatch);
+    }
+
     static boolean isRoute(ExecutableElement method) {
         return VERBS.stream().anyMatch(v -> annotation(method, WEB + v) != null);
     }
@@ -62,10 +72,16 @@ final class Routes {
     /** The registrations for one controller, as statements on {@code router}. */
     String register(Node controller) {
         TypeElement type = controller.typeElement;
-        String prefix = value(annotation(type, CONTROLLER));
+        String prefix = isController(type) ? value(annotation(type, CONTROLLER)) : "";   // a component with only @Catch methods
         StringBuilder out = new StringBuilder();
         int found = 0;
         for (ExecutableElement method : ElementFilter.methodsIn(type.getEnclosedElements())) {
+            if (isCatch(method)) {
+                found++;
+                if (isRoute(method)) graph.error(method, "a method is either a route or a @Catch, not both");
+                else catches(controller, method, out);
+                continue;
+            }
             for (String verb : VERBS) {
                 AnnotationMirror mapping = annotation(method, WEB + verb);
                 if (mapping == null) continue;
@@ -73,7 +89,7 @@ final class Routes {
                 route(controller, method, verb.toUpperCase(java.util.Locale.ROOT), join(prefix, value(mapping)), out);
             }
         }
-        if (found == 0) graph.error(type, "@Controller " + type.getSimpleName() + " has no @Get, @Post, @Put, @Patch or @Delete method");
+        if (found == 0 && isController(type)) graph.error(type, "@Controller " + type.getSimpleName() + " has no @Get, @Post, @Put, @Patch or @Delete method");
         return out.toString();
     }
 
@@ -87,12 +103,76 @@ final class Routes {
         return out.isEmpty() ? "/" : out.toString();
     }
 
-    private void route(Node controller, ExecutableElement method, String verb, String path, StringBuilder out) {
+    private boolean callable(ExecutableElement method, String what) {
         if (method.getModifiers().contains(Modifier.PRIVATE) || method.getModifiers().contains(Modifier.STATIC)
                 || (!method.getModifiers().contains(Modifier.PUBLIC) && !graph.samePackage(method))) {
-            graph.error(method, "a route method must be a visible instance method: not private or static, and public outside the application's package");
+            graph.error(method, what + " method must be a visible instance method: not private or static, and public outside the application's package");
+            return false;
+        }
+        return true;
+    }
+
+    /** A {@code @Catch} method as a registration on {@code router}. */
+    private void catches(Node holder, ExecutableElement method, StringBuilder out) {
+        if (!callable(method, "a @Catch")) return;
+        StringJoiner arguments = new StringJoiner(", ", "(", ")");
+        TypeElement thrown = null;
+        boolean takesResponse = false;
+        for (VariableElement p : method.getParameters()) {
+            TypeMirror t = p.asType();
+            String raw = graph.types.erasure(t).toString();
+            if (raw.equals(HTTP + "Request")) {
+                arguments.add("call.request()");
+            } else if (raw.equals(HTTP + "Response")) {
+                takesResponse = true;
+                arguments.add("call.response()");
+            } else if (thrown == null && isA(t, "java.lang.Exception")) {
+                thrown = (TypeElement) ((DeclaredType) t).asElement();
+                arguments.add("thrown");
+            } else {
+                graph.error(p, "a @Catch method takes one exception, and optionally Request and Response");
+                return;
+            }
+        }
+        if (thrown == null) {
+            graph.error(method, "a @Catch method needs a parameter for the exception it handles");
             return;
         }
+        if (!graph.canSee(thrown)) {
+            graph.error(method, thrown.getQualifiedName() + " is not visible to the generated wiring: make it public");
+            return;
+        }
+        String where = holder.typeElement.getSimpleName() + "." + method.getSimpleName() + "()";
+        String previous = taken.putIfAbsent("@Catch " + thrown.getQualifiedName(), where);
+        if (previous != null) graph.error(method, "two @Catch methods for " + thrown.getSimpleName() + ": " + previous + " and " + where);
+
+        String invocation = holder.field + "." + method.getSimpleName() + arguments;
+        TypeMirror returns = method.getReturnType();
+        String statement;
+        if (isA(returns, WEB + "HttpError")) {
+            statement = "throw " + invocation + ";";
+        } else if (!takesResponse) {
+            graph.error(method, "say which status to answer with: return an HttpError such as NotFound, or take Response and set it");
+            return;
+        } else if (returns.getKind() == TypeKind.VOID) {
+            statement = invocation + ";";
+        } else if (is(returns, "java.lang.String")) {
+            statement = "call.text(" + invocation + ");";
+        } else {
+            hints.add(returns);
+            statement = "call.json(" + invocation + ");";
+        }
+        out.append("        router.onError(").append(thrown.getQualifiedName()).append(".class, (thrown, call) -> {\n            ")
+                .append(statement).append("\n        });\n");
+    }
+
+    private boolean isA(TypeMirror t, String name) {
+        TypeElement wanted = graph.elements.getTypeElement(name);
+        return t.getKind() == TypeKind.DECLARED && wanted != null && graph.types.isSubtype(t, wanted.asType());
+    }
+
+    private void route(Node controller, ExecutableElement method, String verb, String path, StringBuilder out) {
+        if (!callable(method, "a route")) return;
         Set<String> variables = new LinkedHashSet<>();
         StringBuilder shape = new StringBuilder(verb);
         for (String segment : path.substring(1).split("/", -1)) {
@@ -113,46 +193,12 @@ final class Routes {
 
         StringJoiner arguments = new StringJoiner(", ", "(", ")");
         Set<String> unused = new LinkedHashSet<>(variables);
-        boolean body = false;
+        boolean[] body = {false};
         boolean takesResponse = false;
         for (VariableElement p : method.getParameters()) {
-            String name = p.getSimpleName().toString();
-            TypeMirror t = p.asType();
-            String raw = graph.types.erasure(t).toString();
-            AnnotationMirror header = annotation(p, WEB + "Header");
-            if (header != null) {
-                if (raw.equals("java.lang.String")) arguments.add("call.header(" + WiringWriter.quote(value(header)) + ")");
-                else if (raw.equals("java.util.Optional") && is(argument(t), "java.lang.String")) {
-                    arguments.add("call.optionalHeader(" + WiringWriter.quote(value(header)) + ")");
-                } else graph.error(p, "@Header binds a String or an Optional<String>");
-            } else if (raw.equals(HTTP + "Request")) {
-                arguments.add("call.request()");
-            } else if (raw.equals(HTTP + "Response")) {
-                takesResponse = true;
-                arguments.add("call.response()");
-            } else if (variables.contains(name)) {
-                unused.remove(name);
-                String converter = scalar(t);
-                if (converter == null) graph.error(p, "a path variable must be a String, number, boolean, enum, UUID or Duration");
-                arguments.add("call.path(" + WiringWriter.quote(name) + ", " + converter + ".parse())");
-            } else if (scalar(t) != null) {
-                arguments.add("call.query(" + WiringWriter.quote(name) + ", " + scalar(t) + ".parse())");
-            } else if (raw.equals("java.util.Optional") && scalar(argument(t)) != null) {
-                arguments.add("call.optionalQuery(" + WiringWriter.quote(name) + ", " + scalar(argument(t)) + ".parse())");
-            } else if (raw.equals("java.util.List") && scalar(argument(t)) != null) {
-                arguments.add("call.queryList(" + WiringWriter.quote(name) + ", " + scalar(argument(t)) + ".parse())");
-            } else if (verb.equals("GET") || verb.equals("DELETE")) {
-                graph.error(p, "cannot bind " + graph.simple(t) + " " + name + ": " + verb + " has no body. Use a scalar, Optional or List "
-                        + "for the query string, {" + name + "} in the path, or @Header");
-            } else if (body) {
-                graph.error(p, "only one parameter can be the body");
-            } else if (t.getKind() != TypeKind.DECLARED && t.getKind() != TypeKind.ARRAY) {
-                graph.error(p, "cannot bind " + t);
-            } else {
-                body = true;
-                hints.add(t);
-                arguments.add("(" + writer.type(t) + ") call.body(" + typeExpression(t, p) + ")");
-            }
+            takesResponse |= graph.types.erasure(p.asType()).toString().equals(HTTP + "Response");
+            String argument = bind(p, verb, variables, unused, body);
+            if (argument != null) arguments.add(argument);
         }
         for (String variable : unused) graph.error(method, "path variable {" + variable + "} has no parameter named " + variable);
 
@@ -175,6 +221,75 @@ final class Routes {
         }
         out.append("        router.add(").append(HTTP).append("Method.").append(verb).append(", ").append(WiringWriter.quote(path))
                 .append(", call -> {\n            ").append(statement).append("\n        });\n");
+    }
+
+    /** The expression that supplies one parameter of a route, or null after reporting why there is none. */
+    private String bind(VariableElement p, String verb, Set<String> variables, Set<String> unused, boolean[] body) {
+        String name = p.getSimpleName().toString();
+        TypeMirror t = p.asType();
+        String raw = graph.types.erasure(t).toString();
+        AnnotationMirror header = annotation(p, WEB + "Header");
+        AnnotationMirror cookie = annotation(p, WEB + "Cookie");
+        if (header != null || cookie != null) {
+            String source = header != null ? "header" : "cookie";
+            String key = WiringWriter.quote(value(header != null ? header : cookie));
+            if (is(t, "java.lang.String")) return checked("call." + source + "(" + key + ")", t, p, name);
+            if (raw.equals("java.util.Optional") && is(argument(t), "java.lang.String")) {
+                return checked("call.optional" + Character.toUpperCase(source.charAt(0)) + source.substring(1) + "(" + key + ")", t, p, name);
+            }
+            graph.error(p, "@" + (header != null ? "Header" : "Cookie") + " binds a String or an Optional<String>");
+            return null;
+        }
+        if (raw.equals(HTTP + "Request")) return "call.request()";
+        if (raw.equals(HTTP + "Response")) return "call.response()";
+        if (raw.equals(WEB + "Client")) return "call.client()";
+        boolean upload = raw.equals(WEB + "Upload");
+        boolean uploads = raw.equals("java.util.List") && is(argument(t), WEB + "Upload");
+        boolean optionalUpload = raw.equals("java.util.Optional") && is(argument(t), WEB + "Upload");
+        if (raw.equals(WEB + "Form") || upload || uploads || optionalUpload) {
+            if (verb.equals("GET") || verb.equals("DELETE")) graph.error(p, verb + " has no body to read a form from");
+            if (upload) return "call.upload(" + WiringWriter.quote(name) + ")";
+            if (uploads) return "call.form().files(" + WiringWriter.quote(name) + ")";
+            if (optionalUpload) return "call.form().file(" + WiringWriter.quote(name) + ")";
+            return "call.form()";
+        }
+        if (variables.contains(name)) {
+            unused.remove(name);
+            String converter = scalar(t);
+            if (converter == null) graph.error(p, "a path variable must be a String, number, boolean, enum, UUID or Duration");
+            return checked("call.path(" + WiringWriter.quote(name) + ", " + converter + ".parse())", t, p, name);
+        }
+        Node resolver = resolvers.get(raw);
+        if (resolver != null) return resolver.field + ".resolve(call)";
+        if (scalar(t) != null) return checked("call.query(" + WiringWriter.quote(name) + ", " + scalar(t) + ".parse())", t, p, name);
+        if (raw.equals("java.util.Optional") && scalar(argument(t)) != null) {
+            return checked("call.optionalQuery(" + WiringWriter.quote(name) + ", " + scalar(argument(t)) + ".parse())", t, p, name);
+        }
+        if (raw.equals("java.util.List") && scalar(argument(t)) != null) {
+            return checked("call.queryList(" + WiringWriter.quote(name) + ", " + scalar(argument(t)) + ".parse())", t, p, name);
+        }
+        if (verb.equals("GET") || verb.equals("DELETE")) {
+            graph.error(p, "cannot bind " + graph.simple(t) + " " + name + ": " + verb + " has no body. Use a scalar, Optional or List "
+                    + "for the query string, {" + name + "} in the path, or @Header");
+        } else if (body[0]) {
+            graph.error(p, "only one parameter can be the body");
+        } else if (t.getKind() != TypeKind.DECLARED && t.getKind() != TypeKind.ARRAY) {
+            graph.error(p, "cannot bind " + t);
+        } else {
+            body[0] = true;
+            hints.add(t);
+            String read = "(" + writer.type(t) + ") call.body(" + typeExpression(t, p) + ")";
+            String check = validators.lambda(t, p, "");
+            return check == null ? read : "call.<" + writer.type(t) + ">valid(" + read + ", " + check + ")";
+        }
+        return null;
+    }
+
+    /** Adds the constraint check to a parameter that declares one. */
+    private String checked(String expression, TypeMirror t, VariableElement p, String name) {
+        if (!validators.constrained(t)) return expression;
+        String check = validators.lambda(t, p, name);
+        return check == null ? expression : "call.valid(" + expression + ", " + check + ")";
     }
 
     private String scalar(TypeMirror t) {

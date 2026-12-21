@@ -100,6 +100,67 @@ class RoutesTest {
         assertFalse(hints.contains("java."), hints);
     }
 
+    private static final String[] ERRORS = {
+            "public class Missing extends Exception { private static final long serialVersionUID = 1L; public Missing(String m) { super(m); } }",
+            "public class Gone extends Missing { private static final long serialVersionUID = 1L; public Gone() { super(\"gone\"); } }",
+            "public record Failure(String why) { }",
+            "@Controller public class Api {"
+                    + " @Get(\"/missing\") String missing() throws Exception { throw new Missing(\"no such thing\"); }"
+                    + " @Get(\"/gone\") String gone(Response r) throws Exception { r.status(201); r.body(\"half\"); throw new Gone(); }"
+                    + " @Get(\"/boom\") String boom() { throw new IllegalStateException(\"internal\"); }"
+                    + " @Get(\"/bad/{id}\") String bad(long id) { return \"\"; }"
+                    + " @Catch NotFound missing(Missing e) { return new NotFound(e.getMessage()); } }",
+            "@Component public class Errors {"
+                    + " @Catch void gone(Gone e, Response response) { response.status(410); }"
+                    + " @Catch Failure any(Exception e, io.github.b077as.summer.http.Request request, Response response) {"
+                    + "   response.status(503); return new Failure(request.rawPath()); } }"};
+
+    @Test void theClosestCatchAnswers() throws Exception {
+        Compile c = compile(ERRORS).expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals("{\"status\":404,\"detail\":\"no such thing\"}", InProcess.get("/missing").send(h).text());
+            var gone = InProcess.get("/gone").send(h);
+            assertEquals(410, gone.status());
+            assertEquals("", gone.text());
+            var boom = InProcess.get("/boom").send(h);
+            assertEquals(503, boom.status());
+            assertEquals("{\"why\":\"/boom\"}", boom.text());
+            // the framework's own errors are not an Exception to catch: they keep their status
+            assertEquals(400, InProcess.get("/bad/x").send(h).status());
+            assertEquals(404, InProcess.get("/nothing").send(h).status());
+            assertEquals(405, InProcess.post("/boom").send(h).status());
+        }
+    }
+
+    @Test void theFrameworksErrorsCanBeCaughtByName() throws Exception {
+        Compile c = compile("@Controller public class Api { @Get(\"/a\") void a() { }"
+                + " @Catch void all(HttpError e, Response response) { response.status(e.status()); response.text(\"mine\"); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            var notFound = InProcess.get("/nothing").send(h);
+            assertEquals(404, notFound.status());
+            assertEquals("mine", notFound.text());
+            var wrongMethod = InProcess.post("/a").send(h);
+            assertEquals(405, wrongMethod.status());
+            assertEquals("GET", wrongMethod.header("Allow"));
+        }
+    }
+
+    @Test void catchMistakesFailTheBuild() throws Exception {
+        String api = "@Controller public class A { @Get void one() { } }";
+        fails("say which status", api, "@Component public class E { @Catch String no(Exception e) { return \"\"; } }");
+        fails("needs a parameter for the exception", api, "@Component public class E { @Catch NotFound no() { return null; } }");
+        fails("takes one exception", api, "@Component public class E { @Catch NotFound no(Exception e, String s) { return null; } }");
+        fails("takes one exception", api, "@Component public class E { @Catch NotFound no(Error e) { return null; } }");
+        fails("two @Catch methods for Exception", api, "@Component public class E { @Catch NotFound a(Exception e) { return null; }"
+                + " @Catch NotFound b(Exception e) { return null; } }");
+        fails("either a route or a @Catch", "@Controller public class A { @Get @Catch NotFound no(Exception e) { return null; } }");
+        fails("belong in a @Controller or a @Component", api,
+                "@Module public class M { @Provide static String s() { return \"\"; } @Catch NotFound no(Exception e) { return null; } }");
+        fails("has no @Controller", "@Component public class E { @Catch NotFound no(Exception e) { return null; } }");
+    }
+
     private void fails(String message, String... sources) throws IOException, Exception {
         Compile c = compile(sources);
         assertFalse(c.ok, "expected a failed build");

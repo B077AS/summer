@@ -13,6 +13,7 @@ import java.util.Optional;
 /** The {@code server.*} properties. Anything absent keeps the engine's (finite, safe) default. */
 @Config("server")
 public record ServerSettings(
+        @Default("true") boolean enabled,
         @Default("8080") int port,
         Optional<String> host,
         Optional<Integer> loops,

@@ -26,6 +26,12 @@ public final class Router implements Handler {
         void handle(Call call) throws Exception;
     }
 
+    /** The body of a {@link Catch} method. */
+    @FunctionalInterface
+    public interface ErrorRoute<E extends Exception> {
+        void handle(E thrown, Call call) throws Exception;
+    }
+
     private record Endpoint(List<String> variables, Route route) { }
 
     private static final class Node {
@@ -35,14 +41,27 @@ public final class Router implements Handler {
     }
 
     private final Node root = new Node();
-    private final JsonCodec json;
+    private final Map<Class<?>, ErrorRoute<Exception>> catches = new HashMap<>();
+    private final List<Filter> filters;
+    final List<BodyCodec> codecs;
+    final WebOptions options;
+    private final StaticFiles files;
+    final JsonCodec json;
 
     /**
      * @param codec    a replacement for json77, if the application has one
      * @param mapper   the application's own {@code Json77}, if it provides one
+     * @param filters  run around every request, in this order
+     * @param codecs   body formats besides JSON
      * @param settings the {@code json77.*} properties, used to build one otherwise
+     * @param web      the {@code web.*} properties
      */
-    public Router(Optional<JsonCodec> codec, Optional<Json77> mapper, Map<String, String> settings) {
+    public Router(Optional<JsonCodec> codec, Optional<Json77> mapper, List<Filter> filters, List<BodyCodec> codecs,
+                  Map<String, String> settings, Map<String, String> web) {
+        this.filters = List.copyOf(filters);
+        this.codecs = List.copyOf(codecs);
+        this.options = WebOptions.of(web);
+        this.files = options.staticDirectory() == null ? null : new StaticFiles(options.staticDirectory(), options.staticCache());
         this.json = codec.orElseGet(() -> new Json77Codec(mapper.orElseGet(() -> Json77.builder().settings(settings).build())));
     }
 
@@ -63,12 +82,60 @@ public final class Router implements Handler {
         }
     }
 
+    public <E extends Exception> void onError(Class<E> type, ErrorRoute<E> route) {
+        if (catches.put(type, (thrown, call) -> route.handle(type.cast(thrown), call)) != null) {
+            throw new IllegalStateException("two handlers for " + type.getName());
+        }
+    }
+
     @Override public void handle(Exchange exchange) throws Exception {
+        if (Cors.handle(options, exchange)) return;   // a preflight carries no credentials, so no filter sees it
+        try {
+            filter(exchange, 0);
+        } catch (Exception e) {
+            failed(exchange, e);
+        }
+        if (options.compression()) Compression.apply(options, exchange);
+    }
+
+    private void filter(Exchange exchange, int at) throws Exception {
+        if (at < filters.size()) {
+            filters.get(at).filter(exchange, () -> filter(exchange, at + 1));
+            return;
+        }
         try {
             dispatch(exchange);
-        } catch (HttpError e) {
-            problem(exchange, e.status(), e.getMessage());
+        } catch (Exception e) {
+            failed(exchange, e);
         }
+    }
+
+    private void failed(Exchange exchange, Exception thrown) throws Exception {
+        ErrorRoute<Exception> route = handlerOf(thrown.getClass());
+        if (route == null) {
+            if (!(thrown instanceof HttpError e)) throw thrown;
+            problem(exchange, e);
+            return;
+        }
+        // whatever body the route had prepared is dropped, and a handler that sets no status does not answer 200
+        exchange.response().status(Status.INTERNAL_SERVER_ERROR).body((byte[]) null);
+        try {
+            route.handle(thrown, new Call(exchange, Map.of(), this));
+        } catch (HttpError e) {
+            problem(exchange, e);
+        } catch (Exception e) {
+            if (e != thrown) e.addSuppressed(thrown);
+            throw e;
+        }
+    }
+
+    /** The closest declared superclass. A search for an {@link HttpError} ends at {@code HttpError}. */
+    private ErrorRoute<Exception> handlerOf(Class<?> thrown) {
+        for (Class<?> type = thrown; type != null; type = type.getSuperclass()) {
+            ErrorRoute<Exception> route = catches.get(type);
+            if (route != null || type == HttpError.class) return route;
+        }
+        return null;
     }
 
     private void dispatch(Exchange exchange) throws Exception {
@@ -84,14 +151,16 @@ public final class Router implements Handler {
         List<String> values = new ArrayList<>(2);
         Endpoint endpoint = find(root, segments, 0, method, values, allowed);
         if (endpoint == null) {
-            if (allowed.isEmpty()) throw new NotFound("no such resource");
+            if (allowed.isEmpty()) {
+                if (files != null && method == Method.GET && files.serve(exchange, segments)) return;
+                throw new NotFound("no such resource");
+            }
             exchange.response().setHeader("Allow", String.join(", ", allowed));
-            problem(exchange, Status.METHOD_NOT_ALLOWED, "method not allowed");
-            return;
+            throw new HttpError(Status.METHOD_NOT_ALLOWED, "method not allowed");
         }
         Map<String, String> variables = new HashMap<>();
         for (int i = 0; i < values.size(); i++) variables.put(endpoint.variables().get(i), values.get(i));
-        endpoint.route().handle(new Call(exchange, variables, json));
+        endpoint.route().handle(new Call(exchange, variables, this));
     }
 
     private static Endpoint find(Node node, String[] segments, int at, Method method, List<String> values, Set<String> allowed) {
@@ -114,10 +183,14 @@ public final class Router implements Handler {
     }
 
     /** RFC 9457 problem details. */
-    private void problem(Exchange exchange, Status status, String detail) {
+    private void problem(Exchange exchange, HttpError error) {
+        Status status = error.status();
+        String detail = error.getMessage();
+        Invalid invalid = error instanceof Invalid i ? i : null;
         Map<String, Object> body = new java.util.LinkedHashMap<>();
         body.put("status", status.code());
         body.put("detail", detail);
+        if (invalid != null) body.put("errors", invalid.violations());
         byte[] bytes = json.write(body);
         exchange.response().status(status).contentType("application/problem+json").body(bytes);
     }

@@ -200,9 +200,11 @@ final class WiringWriter {
                     .append(", event -> component.").append(m.getSimpleName()).append("(event));\n");
         }
         methods.append("    }\n");
+        routes.resolvers.putAll(b.resolvers);
         for (Node controller : b.controllers) {
             methods.append("\n    /** ").append(controller.describe()).append(" */\n    private void routes_").append(controller.field)
                     .append('(').append(type).append(" router) {\n").append(routes.register(controller)).append("    }\n");
+            methods.append(routes.validators.take());
         }
     }
 
@@ -221,7 +223,10 @@ final class WiringWriter {
     private String construction(Node b) {
         StringJoiner args = new StringJoiner(", ", "(", ")");
         for (Node.Dep d : b.deps) args.add(argument(d));
-        if (b.kind == Node.Kind.ROUTER) args.add("container.settings().under(\"json77\")");
+        if (b.kind == Node.Kind.ROUTER) {
+            args.add("container.settings().under(\"json77\")");
+            args.add("container.settings().under(\"web\")");
+        }
         if (b.kind == Node.Kind.COMPONENT || b.kind == Node.Kind.ROUTER) return "new " + type(graph.types.erasure(b.type)) + args;
         String owner = b.module == null
                 ? type(graph.types.erasure(b.element.getEnclosingElement().asType()))

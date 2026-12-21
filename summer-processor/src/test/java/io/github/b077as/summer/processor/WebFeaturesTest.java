@@ -1,0 +1,295 @@
+package io.github.b077as.summer.processor;
+
+import io.github.b077as.summer.core.Container;
+import io.github.b077as.summer.http.Handler;
+import io.github.b077as.summer.http.InProcess;
+import io.github.b077as.summer.http.Method;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.zip.GZIPInputStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Forms, cookies, validation, resolvers, filters and the {@code web.*} features, through a generated application. */
+class WebFeaturesTest {
+    @TempDir Path dir;
+
+    private static final String IMPORTS = "import io.github.b077as.summer.web.*; import io.github.b077as.summer.http.*; ";
+
+    private Compile compile(String... sources) throws Exception {
+        List<String> all = new ArrayList<>(List.of("@App public class Main { }"));
+        for (String s : sources) all.add(IMPORTS + s);
+        return new Compile(dir.resolve(String.valueOf(System.nanoTime()))).sources("t", all.toArray(String[]::new));
+    }
+
+    private static InProcess.Call json(String target, String body) {
+        return InProcess.post(target).header("Content-Type", "application/json").body(body);
+    }
+
+    // ------------------------------------------------------------------ validation
+
+    private static final String[] VALIDATION = {
+            "public record Tag(@Length(min = 2) String name) { }",
+            "public record User(@Length(min = 3, max = 10) String name, @Email String email, @Range(min = 18, max = 120) Integer age,"
+                    + " Optional<@Length(max = 5) String> bio, List<Tag> tags, @Length(max = 3) @Pattern(\"[a-z]+\") String code,"
+                    + " @Range(min = 0) int score, List<@Length(max = 2) String> words) { }",
+            "public record Node(String id, Optional<Node> next) { }",
+            "@Controller public class Api {"
+                    + " @Post(\"/users\") String add(User user) { return \"ok\"; }"
+                    + " @Post(\"/nodes\") String node(Node node) { return \"ok\"; }"
+                    + " @Post(\"/many\") String many(List<Tag> tags) { return \"ok\"; }"
+                    + " @Get(\"/page\") String page(Optional<@Range(min = 1) Integer> page, @Range(max = 100) int size) { return page + \" \" + size; } }"};
+
+    @Test void constraintsAreCheckedAllTheWayDown() throws Exception {
+        try (Container app = compile(VALIDATION).expectSuccess().app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            String good = "{\"name\":\"anna\",\"email\":\"a@b.se\",\"age\":30,\"tags\":[{\"name\":\"ab\"}],\"code\":\"abc\",\"score\":1,\"words\":[\"a\"]}";
+            assertEquals("ok", json("/users", good).send(h).text());
+
+            var bad = json("/users", "{\"name\":\"an\",\"email\":\"nope\",\"age\":7,\"bio\":\"toolongbio\",\"tags\":[{\"name\":\"a\"},{}],"
+                    + "\"code\":\"ab1\",\"score\":-1,\"words\":[\"ok\",\"long\"]}").send(h);
+            assertEquals(400, bad.status(), bad.text());
+            for (String field : List.of("name", "email", "age", "bio", "tags[0].name", "tags[1].name", "code", "score", "words[1]")) {
+                assertTrue(bad.text().contains("\"field\":\"" + field + "\""), field + " in " + bad.text());
+            }
+            assertTrue(bad.text().contains("\"required\""), bad.text());
+
+            var empty = json("/users", "{}").send(h);
+            assertTrue(empty.text().contains("\"field\":\"name\",\"message\":\"required\""), empty.text());
+            assertFalse(empty.text().contains("\"bio\""), empty.text());
+
+            assertEquals("ok", json("/nodes", "{\"id\":\"a\",\"next\":{\"id\":\"b\"}}").send(h).text());
+            assertTrue(json("/nodes", "{\"id\":\"a\",\"next\":{}}").send(h).text().contains("next.id"));
+            assertTrue(json("/many", "[{\"name\":\"a\"}]").send(h).text().contains("[0].name"));
+            assertEquals(200, InProcess.get("/page?size=10").send(h).status());
+            assertEquals(400, InProcess.get("/page?size=101").send(h).status());
+            assertEquals(400, InProcess.get("/page?size=1&page=0").send(h).status());
+        }
+    }
+
+    @Test void constraintsOnTheWrongTypeFailTheBuild() throws Exception {
+        for (String[] wrong : new String[][] {
+                {"@Range(min = 1) String a", "@Range applies to numbers"},
+                {"@Email Integer a", "apply to strings"},
+                {"@Length(max = 1) int a", "do not apply"},
+                {"@Pattern(\"(\") String a", "@Pattern:"}}) {
+            Compile c = compile("public record B(" + wrong[0] + ") { }", "@Controller public class A { @Post void one(B b) { } }");
+            assertFalse(c.ok);
+            assertTrue(c.errors().contains(wrong[1]), c.errors());
+        }
+    }
+
+    // ------------------------------------------------------------------ resolvers, filters, cookies, forms
+
+    private static final String[] EXTRAS = {
+            "public record Tenant(String name) { }",
+            "@Component public class Tenants implements Resolver<Tenant> {"
+                    + " public Tenant resolve(Call call) { return new Tenant(call.header(\"X-Tenant\")); } }",
+            "@Component @Order(2) public class Second implements Filter {"
+                    + " public void filter(Exchange e, Filter.Next next) throws Exception { e.response().header(\"X-Order\", \"second\"); next.proceed(); } }",
+            "@Component @Order(1) public class First implements Filter {"
+                    + " public void filter(Exchange e, Filter.Next next) throws Exception {"
+                    + "   if (e.request().headers().contains(\"X-Stop\")) throw new Unauthorized(\"stopped\");"
+                    + "   e.response().header(\"X-Order\", \"first\"); next.proceed();"
+                    + "   e.response().header(\"X-Status\", String.valueOf(e.response().status())); } }",
+            "@Controller public class Api {"
+                    + " @Get(\"/tenant\") String tenant(Tenant tenant) { return tenant.name(); }"
+                    + " @Get(\"/cookie\") String cookie(@Cookie(\"sid\") String sid, @Cookie(\"theme\") Optional<String> theme, Response response) {"
+                    + "   SetCookie.of(\"sid\", sid).addTo(response); return sid + theme.orElse(\"-\"); }"
+                    + " @Post(\"/upload\") String upload(Upload file, Form form) {"
+                    + "   return file.filename() + \" \" + file.contentType() + \" \" + new String(file.bytes()) + \" \" + form.field(\"title\").orElse(\"-\"); }"
+                    + " @Post(\"/form\") String form(Form form) { return form.fields(\"a\").toString(); } }"};
+
+    private static final String MULTIPART = "--XX\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n"
+            + "--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"..\\..\\a.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+            + "line1\r\nline2\r\n--XX--\r\n";
+
+    private static InProcess.Call multipart(String body) {
+        return InProcess.post("/upload").header("Host", "app.test").header("Content-Type", "multipart/form-data; boundary=XX").body(body);
+    }
+
+    @Test void resolversFiltersCookiesAndForms() throws Exception {
+        try (Container app = compile(EXTRAS).expectSuccess().app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            var tenant = InProcess.get("/tenant").header("X-Tenant", "acme").send(h);
+            assertEquals("acme", tenant.text());
+            assertEquals(List.of("first", "second"), tenant.headers().all("X-Order"));
+            assertEquals("200", tenant.header("X-Status"));
+            assertEquals("404", InProcess.get("/nothing").send(h).header("X-Status"));
+            var stopped = InProcess.get("/tenant").header("X-Stop", "1").send(h);
+            assertEquals(401, stopped.status());
+            assertEquals("application/problem+json", stopped.header("Content-Type"));
+
+            var cookie = InProcess.get("/cookie").header("Cookie", "a=1; sid=abc; theme=\"dark\"").send(h);
+            assertEquals("abcdark", cookie.text());
+            assertEquals("sid=abc; Path=/; Secure; HttpOnly; SameSite=Lax", cookie.header("Set-Cookie"));
+            assertEquals(400, InProcess.get("/cookie").send(h).status());
+
+            assertEquals("a.txt text/plain line1\r\nline2 hello", multipart(MULTIPART).send(h).text());
+            for (String broken : new String[] {"", "--XX", "junk" + MULTIPART, MULTIPART.replace("--XX--", "--XX"),
+                    MULTIPART + "trailing", "--XX\r\nno colon\r\n\r\nx\r\n--XX--", "--XX\r\nContent-Type: a/b\r\n\r\nx\r\n--XX--"}) {
+                assertEquals(400, multipart(broken).send(h).status(), broken);
+            }
+            assertEquals("[1, 2 3]", InProcess.post("/form").header("Content-Type", "application/x-www-form-urlencoded")
+                    .body("a=1&a=2+3").send(h).text());
+            assertEquals(415, InProcess.post("/form").header("Content-Type", "application/json").body("{}").send(h).status());
+
+            // another site can submit a form without asking the browser first
+            assertEquals(200, multipart(MULTIPART).header("Origin", "https://app.test").send(h).status());
+            assertEquals(403, multipart(MULTIPART).header("Origin", "https://evil.test").send(h).status());
+            assertEquals(403, multipart(MULTIPART).header("Origin", "null").send(h).status());
+            assertEquals(403, multipart(MULTIPART).header("Sec-Fetch-Site", "cross-site").send(h).status());
+        }
+    }
+
+    @Test void multipartSurvivesRandomDamage() throws Exception {
+        try (Container app = compile(EXTRAS).expectSuccess().app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            Random random = new Random(1);
+            byte[] original = MULTIPART.getBytes(StandardCharsets.UTF_8);
+            for (int round = 0; round < 20_000; round++) {
+                byte[] damaged = java.util.Arrays.copyOf(original, 1 + random.nextInt(original.length));
+                for (int i = random.nextInt(4); i >= 0; i--) damaged[random.nextInt(damaged.length)] = (byte) "-\r\n\";=X\0a\u00ff".charAt(random.nextInt(10));
+                int status = InProcess.post("/upload").header("Content-Type", "multipart/form-data; boundary=XX").body(damaged).send(h).status();
+                assertTrue(status == 200 || status == 400, "round " + round + " gave " + status);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ web.* properties
+
+    private static final String[] PLAIN = {
+            "@Controller public class Api {"
+                    + " @Get(\"/big\") String big() { return \"abc\".repeat(1000); }"
+                    + " @Post(\"/big\") String post() { return \"\"; }"
+                    + " @Get(\"/who\") String who(Client client) { return client.address() + \" \" + client.scheme() + \" \" + client.host(); } }"};
+
+    @Test void corsAnswersOnlyTheNamedOrigins() throws Exception {
+        try (Container app = compile(PLAIN).expectSuccess().app("t.MainWiring").property("web.cors.origins", "https://ok.test")
+                .property("web.cors.credentials", "true").start()) {
+            Handler h = app.get(Handler.class);
+            var preflight = InProcess.request(Method.OPTIONS, "/big").header("Origin", "https://ok.test")
+                    .header("Access-Control-Request-Method", "POST").send(h);
+            assertEquals(204, preflight.status());
+            assertEquals("https://ok.test", preflight.header("Access-Control-Allow-Origin"));
+            assertEquals("true", preflight.header("Access-Control-Allow-Credentials"));
+            assertTrue(preflight.header("Access-Control-Allow-Methods").contains("POST"));
+            var refused = InProcess.request(Method.OPTIONS, "/big").header("Origin", "https://ok.test.evil")
+                    .header("Access-Control-Request-Method", "POST").send(h);
+            assertEquals(403, refused.status());
+            assertEquals(null, refused.header("Access-Control-Allow-Origin"));
+            var error = InProcess.get("/nothing").header("Origin", "https://ok.test").send(h);
+            assertEquals("https://ok.test", error.header("Access-Control-Allow-Origin"));
+        }
+    }
+
+    @Test void compressionWhenAskedFor() throws Exception {
+        try (Container app = compile(PLAIN).expectSuccess().app("t.MainWiring").property("web.compression.enabled", "true").start()) {
+            Handler h = app.get(Handler.class);
+            var packed = InProcess.get("/big").header("Accept-Encoding", "br, gzip").send(h);
+            assertEquals("gzip", packed.header("Content-Encoding"));
+            assertEquals(3000, new GZIPInputStream(new ByteArrayInputStream(packed.body())).readAllBytes().length);
+            assertEquals(null, InProcess.get("/big").header("Accept-Encoding", "gzip;q=0").send(h).header("Content-Encoding"));
+            assertEquals(null, InProcess.get("/big").send(h).header("Content-Encoding"));
+        }
+    }
+
+    @Test void forwardedHeadersCountOnlyFromATrustedProxy() throws Exception {
+        try (Container app = compile(PLAIN).expectSuccess().app("t.MainWiring").property("web.forwarded.trusted", "10.0.0.0/8").start()) {
+            Handler h = app.get(Handler.class);
+            var proxy = new InetSocketAddress(InetAddress.getByAddress(new byte[] {10, 0, 0, 1}), 5);
+            var stranger = new InetSocketAddress(InetAddress.getByAddress(new byte[] {8, 8, 8, 8}), 5);
+            assertEquals("1.2.3.4 https real.test", InProcess.get("/who").from(proxy).header("Host", "inner")
+                    .header("X-Forwarded-For", "6.6.6.6, 1.2.3.4, 10.0.0.2").header("X-Forwarded-Proto", "https")
+                    .header("X-Forwarded-Host", "real.test").send(h).text());
+            assertEquals("10.0.0.1 http inner", InProcess.get("/who").from(proxy).header("Host", "inner")
+                    .header("X-Forwarded-For", "not-an-address").send(h).text());
+            assertEquals("8.8.8.8 http inner", InProcess.get("/who").from(stranger).header("Host", "inner")
+                    .header("X-Forwarded-For", "1.2.3.4").header("X-Forwarded-Proto", "https").send(h).text());
+        }
+    }
+
+    @Test void unknownWebPropertiesStopTheStart() throws Exception {
+        Compile c = compile(PLAIN).expectSuccess();
+        for (String[] wrong : new String[][] {{"web.cors.orgins", "x"}, {"web.compression.enabled", "yes"}, {"web.static.dir", "no-such-dir"}}) {
+            var builder = c.app("t.MainWiring").property(wrong[0], wrong[1]);
+            org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, builder::start, wrong[0]);
+        }
+    }
+
+    // ------------------------------------------------------------------ static files
+
+    @Test void staticFilesStayInsideTheirDirectory() throws Exception {
+        Path site = Files.createDirectories(dir.resolve("site/sub")).getParent();
+        Files.writeString(site.resolve("index.html"), "<p>home</p>");
+        Files.writeString(site.resolve("sub/data.txt"), "0123456789");
+        Files.writeString(site.resolve(".env"), "SECRET");
+        Files.writeString(Files.createDirectories(site.resolve(".git")).resolve("config"), "SECRET");
+        Files.writeString(dir.resolve("outside.txt"), "SECRET");
+        try (Container app = compile(PLAIN).expectSuccess().app("t.MainWiring").property("web.static.dir", site.toString()).start()) {
+            Handler h = app.get(Handler.class);
+            var home = InProcess.get("/").send(h);
+            assertEquals("<p>home</p>", home.text());
+            assertEquals("text/html; charset=utf-8", home.header("Content-Type"));
+            var data = InProcess.get("/sub/data.txt").send(h);
+            assertEquals("0123456789", data.text());
+            assertEquals(304, InProcess.get("/sub/data.txt").header("If-None-Match", data.header("ETag")).send(h).status());
+            var part = InProcess.get("/sub/data.txt").header("Range", "bytes=2-4").send(h);
+            assertEquals(206, part.status());
+            assertEquals("234", part.text());
+            assertEquals("bytes 2-4/10", part.header("Content-Range"));
+            assertEquals("789", InProcess.get("/sub/data.txt").header("Range", "bytes=-3").send(h).text());
+            assertEquals("89", InProcess.get("/sub/data.txt").header("Range", "bytes=8-99").send(h).text());
+            assertEquals(416, InProcess.get("/sub/data.txt").header("Range", "bytes=10-").send(h).status());
+            assertEquals("0123456789", InProcess.get("/sub/data.txt").header("Range", "bytes=0-1,3-4").send(h).text());
+            for (String target : new String[] {"/.env", "/.git/config", "/%2eenv", "/..%2foutside.txt", "/sub%2f..%2f..%2foutside.txt",
+                    "/..%5coutside.txt", "/../outside.txt", "/%2e%2e/outside.txt", "/sub//data.txt", "/sub", "/sub/data.txt%00.html",
+                    "/sub/data.txt.", "/sub/data.txt::$DATA", "/NUL", "/con.txt", "/GIT~1/config", "/C:/Windows/win.ini"}) {
+                var r = InProcess.get(target).send(h);
+                assertTrue(r.status() == 404 || r.status() == 400, target + " gave " + r.status());
+                assertFalse(r.text().contains("SECRET"), target);
+            }
+            // random paths made of the pieces traversal attacks are built from
+            String[] pieces = {"/", "..", ".", "%2e", "%2f", "%5c", "%00", "outside.txt", ".env", "sub", "data.txt", "\\", ":", "%25", "~1", " "};
+            Random random = new Random(2);
+            for (int round = 0; round < 20_000; round++) {
+                StringBuilder target = new StringBuilder("/");
+                for (int i = random.nextInt(8); i >= 0; i--) target.append(pieces[random.nextInt(pieces.length)]);
+                var r = InProcess.get(target.toString()).send(h);
+                assertTrue(r.status() == 200 || r.status() == 404 || r.status() == 400, target + " gave " + r.status());
+                assertFalse(r.text().contains("SECRET"), target.toString());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ a second body format
+
+    @Test void anotherCodecIsChosenByContentType() throws Exception {
+        try (Container app = compile(
+                "@Component public class Lines implements BodyCodec {"
+                        + " public String mediaType() { return \"text/plain\"; }"
+                        + " public byte[] write(Object v) { return String.valueOf(v).getBytes(); }"
+                        + " public Object read(byte[] b, java.lang.reflect.Type t) { return new Note(new String(b)); } }",
+                "public record Note(String text) { }",
+                "@Controller public class Api { @Post(\"/n\") Note add(Note note) { return note; } }")
+                .expectSuccess().app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals("Note[text=hi]", InProcess.post("/n").header("Content-Type", "text/plain").header("Accept", "text/plain").body("hi").send(h).text());
+            assertEquals("{\"text\":\"hi\"}", InProcess.post("/n").header("Content-Type", "text/plain").header("Accept", "*/*").body("hi").send(h).text());
+            assertEquals(403, InProcess.post("/n").header("Content-Type", "text/plain").header("Origin", "https://evil.test").body("hi").send(h).status());
+        }
+    }
+}

@@ -43,6 +43,7 @@ public class WebServer {
             LOG.warn("no Handler component: the HTTP server is not started");
             return;
         }
+        if (!settings.enabled()) return;
         Handler target = handler.get();
         server = HttpServer.start(configuration(), exchange -> RequestScope.run(() -> target.handle(exchange)));
     }

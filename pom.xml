@@ -16,6 +16,7 @@
         <module>summer-core</module>
         <module>summer-processor</module>
         <module>summer-starter</module>
+        <module>summer-test</module>
         <module>summer-bom</module>
         <module>summer-sample</module>
         <module>summer-archetype</module>
