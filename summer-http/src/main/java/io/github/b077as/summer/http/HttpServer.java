@@ -27,11 +27,12 @@ import java.util.concurrent.atomic.LongAdder;
 public final class HttpServer implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
+
     final Handler handler;
     final Executor executor;
     final ResponseSender sender;
     final TlsContexts tls;                                   // null without TLS
-    final Set<TlsConnection> tlsRegistry = ConcurrentHashMap.newKeySet();
+    final Set<Swept> swept = ConcurrentHashMap.newKeySet();
     private final ServerConfig cfg;
     private final ExecutorService ownedExecutor;
     private final ServerSocketChannel serverChannel;
@@ -76,7 +77,7 @@ public final class HttpServer implements AutoCloseable {
             loops[i] = new EventLoop(cfg, this);
             loopThreads[i] = Thread.ofPlatform().name("summer-http-loop-" + i).daemon(true).start(loops[i]);
         }
-        sweeper = tls == null ? null : Thread.ofPlatform().name("summer-http-tls-sweeper").daemon(true).start(this::sweepLoop);
+        sweeper = Thread.ofPlatform().name("summer-http-sweeper").daemon(true).start(this::sweepLoop);
         acceptor = Thread.ofPlatform().name("summer-http-accept").daemon(true).start(this::acceptLoop);
         LOG.log(System.Logger.Level.INFO, "summer-http listening on port {0} ({1} loops{2}{3})", port(), loops.length, tls != null ? ", TLS enabled, plaintext " + cfg.plaintext : "", cfg.proxyTrusted != null ? ", PROXY protocol required" : "");
     }
@@ -209,15 +210,60 @@ public final class HttpServer implements AutoCloseable {
 
     private static void closeQuietly(SocketChannel ch) { try { ch.close(); } catch (IOException ignored) { } }
 
-    // ---- TLS sweeper: absolute deadlines for blocking connections, certificate reload
+    /**
+     * A plaintext connection that opened with the HTTP/2 preface leaves its selector loop and becomes blocking code.
+     * {@code read} is what was already taken from the socket.
+     */
+    void serveHttp2(SocketChannel ch, byte[] read, SocketAddress remote) {
+        Thread.startVirtualThread(() -> {
+            H2Connection connection = null;
+            try {
+                ch.configureBlocking(true);
+                java.io.InputStream in = new java.io.SequenceInputStream(new java.io.ByteArrayInputStream(read), ch.socket().getInputStream());
+                connection = new H2Connection(this, cfg, in, ch.socket().getOutputStream(), () -> closeQuietly(ch), remote, null);
+                swept.add(connection);
+                connection.run();
+            } catch (IOException | RuntimeException e) {
+                LOG.log(System.Logger.Level.DEBUG, "HTTP/2 connection with {0} ended: {1}", remote, e.toString());
+            } finally {
+                if (connection != null) swept.remove(connection);
+                closeQuietly(ch);
+                notifyClosed(remote);
+                connectionClosed();
+            }
+        });
+    }
+
+    /** A plaintext connection that upgraded, after it left its selector loop. */
+    void serveWebSocket(SocketChannel ch, byte[] head, SocketHandler handler, Request request, WsUpgrade.Accepted accepted, SocketAddress remote) {
+        Thread.startVirtualThread(() -> {
+            WsSession session = new WsSession(this, cfg, handler, request, accepted, () -> closeQuietly(ch));
+            swept.add(session);
+            try {
+                ch.configureBlocking(true);
+                java.io.OutputStream out = ch.socket().getOutputStream();
+                out.write(head);
+                session.run(ch.socket().getInputStream(), out);
+            } catch (IOException | RuntimeException e) {
+                LOG.log(System.Logger.Level.DEBUG, "WebSocket with {0} ended: {1}", remote, e.toString());
+            } finally {
+                swept.remove(session);
+                closeQuietly(ch);
+                notifyClosed(remote);
+                connectionClosed();
+            }
+        });
+    }
+
+    // ---- sweeper: absolute deadlines for blocking connections, certificate reload
 
     private void sweepLoop() {
         long lastReload = System.nanoTime();
-        long reloadNanos = tls.config().reloadInterval.toNanos();
+        long reloadNanos = tls == null ? 0 : tls.config().reloadInterval.toNanos();
         while (!closed) {
             try { Thread.sleep(250); } catch (InterruptedException e) { return; }
             long now = System.nanoTime();
-            for (TlsConnection c : tlsRegistry) c.sweep(now);
+            for (Swept c : swept) c.sweep(now);
             if (reloadNanos > 0 && now - lastReload >= reloadNanos) { lastReload = now; tls.reloadIfChanged(); }
         }
     }
@@ -261,10 +307,10 @@ public final class HttpServer implements AutoCloseable {
             try { Thread.sleep(20); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
         closed = true;
-        for (TlsConnection c : tlsRegistry) c.abort();
+        for (Swept c : swept) c.abort();
         for (EventLoop l : loops) l.stop();
         for (Thread t : loopThreads) { try { t.join(2000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
-        if (sweeper != null) sweeper.interrupt();
+        sweeper.interrupt();
         if (ownedExecutor != null) {
             ownedExecutor.shutdownNow();
             try { ownedExecutor.awaitTermination(2, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }

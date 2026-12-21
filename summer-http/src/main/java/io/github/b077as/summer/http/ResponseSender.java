@@ -21,6 +21,8 @@ final class ResponseSender {
         void write(ByteBuffer[] bufs) throws IOException;
         /** Sends {@code size} bytes of the file from position 0. */
         void transferFile(FileChannel file, long size) throws IOException;
+        /** Writes the head of the 101 answer and hands the connection over to the socket. */
+        void upgrade(byte[] head, SocketHandler handler, Request request, WsUpgrade.Accepted accepted) throws IOException;
     }
 
     private final HttpServer server;
@@ -28,23 +30,34 @@ final class ResponseSender {
 
     ResponseSender(HttpServer server, ServerConfig cfg) { this.server = server; this.cfg = cfg; }
 
+    /** Runs the handler, or the plaintext policy instead of it, and returns what is to be sent. */
+    Response respond(Request req) {
+        if (server.tlsRequiredFor(req)) return plaintextAnswer(req);
+        Exchange ex = new Exchange(req);
+        try {
+            server.handler.handle(ex);
+        } catch (Throwable t) {
+            LOG.log(System.Logger.Level.WARNING, "handler failed for " + req + ": " + t, t);
+            return new Response().status(500).text("Internal Server Error");   // never leaks details
+        }
+        return ex.response();
+    }
+
     /** @return true if the connection must be closed after this response */
     boolean handle(Request req, boolean closeAfter, Out out) throws IOException {
         long t0 = cfg.listener != null ? System.nanoTime() : 0;
-        Response res;
-        boolean forceClose = false;
-        if (server.tlsRequiredFor(req)) {
-            res = plaintextAnswer(req);
-            forceClose = cfg.plaintext == PlaintextPolicy.REJECT || res.status() != 308;
-        } else {
-            Exchange ex = new Exchange(req);
-            res = ex.response();
-            try {
-                server.handler.handle(ex);
-            } catch (Throwable t) {
-                LOG.log(System.Logger.Level.WARNING, "handler failed for " + req + ": " + t, t);
-                res = new Response().status(500).text("Internal Server Error");   // never leaks details
+        boolean plaintext = server.tlsRequiredFor(req);
+        Response res = respond(req);
+        boolean forceClose = plaintext && (cfg.plaintext == PlaintextPolicy.REJECT || res.status() != 308);
+        if (res.socket() != null && !plaintext) {
+            Response refusal = new Response();
+            WsUpgrade.Accepted accepted = server.isDraining() ? null : WsUpgrade.accept(req, res.socket(), refusal);
+            if (accepted != null) {
+                if (cfg.listener != null) server.notifyCompleted(req, 101, System.nanoTime() - t0);
+                out.upgrade(accepted.head(), res.socket(), req, accepted);
+                return false;
             }
+            res = server.isDraining() ? new Response().status(503) : refusal;
         }
         boolean close = closeAfter || forceClose || server.isDraining();
         try {

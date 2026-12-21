@@ -80,7 +80,7 @@ class TlsTest {
     }
 
     @Test void alpnNegotiatesHttp11AndRefusesWhatItDoesNotSpeak() throws Exception {
-        HttpServer s = start(WHO, basic());
+        HttpServer s = start(WHO, basic(), b -> b.http2(false));
         try (Raw c = Raw.tlsAlpn(s.port(), certs.client(null), "localhost", "h2", "http/1.1")) {
             assertEquals("TLSv1.3|http/1.1|localhost|null|false", c.send(Raw.get("/")).read().text(), "offered h2 and http/1.1: the server picks the one it speaks");
         }
@@ -97,7 +97,8 @@ class TlsTest {
         assertEquals("POST /post body=40000", p.body());
         HttpResponse<String> h2 = HttpClient.newBuilder().sslContext(certs.client(null)).version(HttpClient.Version.HTTP_2).build()
                 .send(HttpRequest.newBuilder(URI.create("https://localhost:" + s.port() + "/h2pref")).build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(HttpClient.Version.HTTP_1_1, h2.version(), "a client that prefers h2 is told http/1.1 through ALPN until HTTP/2 exists");
+        assertEquals(HttpClient.Version.HTTP_2, h2.version());
+        assertEquals("GET /h2pref body=0", h2.body());
     }
 
     @Test void pipeliningFragmentsAndLargeBodiesBehaveLikePlaintext() throws Exception {

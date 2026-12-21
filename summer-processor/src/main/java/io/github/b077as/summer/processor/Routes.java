@@ -27,6 +27,16 @@ final class Routes {
     static final String WEB = "io.github.b077as.summer.web.";
     static final String CONTROLLER = WEB + "Controller";
     static final String ROUTER = WEB + "Router";
+    static final String SOCKET = WEB + "Socket";
+    static final String STOMP = "io.github.b077as.summer.stomp.Stomp";
+    static final String TOPIC = "io.github.b077as.summer.stomp.Topic";
+
+    static boolean isTopic(ExecutableElement method) { return annotation(method, TOPIC) != null; }
+
+    static boolean hasTopic(TypeElement type) {
+        return ElementFilter.methodsIn(type.getEnclosedElements()).stream().anyMatch(Routes::isTopic);
+    }
+    static final String SOCKET_HANDLER = "io.github.b077as.summer.http.SocketHandler";
     static final String HTTP = "io.github.b077as.summer.http.";
     private static final List<String> VERBS = List.of("Get", "Post", "Put", "Patch", "Delete");
     private static final Pattern VARIABLE = Pattern.compile("\\{([A-Za-z_$][A-Za-z0-9_$]*)}");
@@ -55,6 +65,11 @@ final class Routes {
 
     static boolean isController(Element e) { return annotation(e, CONTROLLER) != null; }
 
+    static boolean isSocket(Element e) { return annotation(e, SOCKET) != null; }
+
+    /** A component that the router serves. */
+    static boolean isEndpoint(Element e) { return isController(e) || isSocket(e); }
+
     private static String value(AnnotationMirror m) {
         return m.getElementValues().values().stream().findFirst().map(v -> String.valueOf(v.getValue())).orElse("");
     }
@@ -75,7 +90,12 @@ final class Routes {
         String prefix = isController(type) ? value(annotation(type, CONTROLLER)) : "";   // a component with only @Catch methods
         StringBuilder out = new StringBuilder();
         int found = 0;
+        if (isSocket(type)) socket(controller, out);
         for (ExecutableElement method : ElementFilter.methodsIn(type.getEnclosedElements())) {
+            if (isTopic(method)) {
+                topic(controller, method, out);
+                continue;
+            }
             if (isCatch(method)) {
                 found++;
                 if (isRoute(method)) graph.error(method, "a method is either a route or a @Catch, not both");
@@ -91,6 +111,54 @@ final class Routes {
         }
         if (found == 0 && isController(type)) graph.error(type, "@Controller " + type.getSimpleName() + " has no @Get, @Post, @Put, @Patch or @Delete method");
         return out.toString();
+    }
+
+    /** A {@code @Topic} method as a registration on the application's STOMP endpoint. */
+    private void topic(Node holder, ExecutableElement method, StringBuilder out) {
+        if (!callable(method, "a @Topic")) return;
+        String destination = value(annotation(method, TOPIC));
+        if (!destination.startsWith("/") || destination.startsWith("/topic/")) {
+            graph.error(method, "a @Topic destination starts with / and is not under /topic/, which only the server publishes to");
+            return;
+        }
+        StringJoiner arguments = new StringJoiner(", ", "(", ")");
+        TypeMirror message = null;
+        for (VariableElement p : method.getParameters()) {
+            String raw = graph.types.erasure(p.asType()).toString();
+            if (raw.equals(HTTP + "Request")) {
+                arguments.add("request");
+            } else if (message == null && p.asType() instanceof DeclaredType d && d.getTypeArguments().isEmpty()) {
+                message = p.asType();
+                arguments.add("message");
+            } else {
+                graph.error(p, "a @Topic method takes the message (a String, or a class or record that is not generic) and optionally Request");
+                return;
+            }
+        }
+        if (message == null) {
+            graph.error(method, "a @Topic method needs a parameter for the message");
+            return;
+        }
+        String previous = taken.putIfAbsent("SEND " + destination, holder.typeElement.getSimpleName().toString());
+        if (previous != null) graph.error(method, "two @Topic methods for " + destination + ": " + previous + " and " + holder.typeElement.getSimpleName());
+        if (graph.stomp == null) return;            // reported once, for the application
+        out.append("        ").append(graph.stomp.field).append(".on(").append(WiringWriter.quote(destination)).append(", ")
+                .append(graph.types.erasure(message)).append(".class, (message, request) -> ").append(holder.field).append('.')
+                .append(method.getSimpleName()).append(arguments).append(");\n");
+    }
+
+    /** A {@code @Socket} component as a registration on {@code router}. */
+    private void socket(Node holder, StringBuilder out) {
+        TypeElement type = holder.typeElement;
+        String path = join("", value(annotation(type, SOCKET)));
+        if (isController(type)) graph.error(type, "a class is either a @Controller or a @Socket");
+        else if (!isA(type.asType(), SOCKET_HANDLER)) graph.error(type, "@Socket " + type.getSimpleName() + " must implement SocketHandler");
+        else if (path.indexOf('{') >= 0) graph.error(type, "a @Socket path has no variables");
+        else {
+            String previous = taken.putIfAbsent("GET" + (path.equals("/") ? "/" : path), type.getSimpleName().toString());
+            if (previous != null) graph.error(type, "two routes for GET " + path + ": " + previous + " and " + type.getSimpleName());
+            out.append("        router.socket(").append(WiringWriter.quote(path)).append(", ").append(holder.field).append(");\n");
+        }
     }
 
     private static String join(String prefix, String path) {

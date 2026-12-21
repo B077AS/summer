@@ -37,6 +37,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     private volatile SocketAddress remote;
 
     private boolean peerClosed;        // loop thread
+    private int preface;               // loop thread: bytes of the HTTP/2 preface seen at the start, -1 once it is something else
 
     private volatile ConcurrentLinkedQueue<Item> queue;   // created by the (single) producer, the loop thread, on the first request
     private volatile int queued;
@@ -48,6 +49,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     Connection(EventLoop loop, SocketChannel channel, ServerConfig cfg, HttpServer server, SocketAddress remoteOverride) {
         this.loop = loop; this.channel = channel; this.cfg = cfg; this.server = server; this.remote = remoteOverride;
         this.assembler = new RequestAssembler(cfg, this, this::remote, null);
+        this.preface = cfg.http2 ? 0 : -1;
     }
 
     /** Peer address, resolved on first use (an idle connection never pays for it unless a listener wants it). */
@@ -70,7 +72,28 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     /** Loop thread: new bytes arrived (they are only valid for the duration of this call). */
     void onData(byte[] data, int off, int end) {
         lastActive = System.nanoTime();
+        if (preface >= 0) {
+            int before = preface;
+            int i = off;
+            while (i < end && preface < 4 && data[i] == H2Connection.PREFACE[preface]) { i++; preface++; }
+            if (preface == 4) {                                    // "PRI " is no method we know: this is HTTP/2
+                handOver(data, off, end, before);
+                return;
+            }
+            if (i < end) preface = -1;
+        }
         assembler.onData(data, off, end);
+    }
+
+    /** Loop thread: gives the socket to the HTTP/2 code. {@code before} preface bytes came in earlier calls. */
+    private void handOver(byte[] data, int off, int end, int before) {
+        byte[] read = java.util.Arrays.copyOf(H2Connection.PREFACE, before + end - off);
+        System.arraycopy(data, off, read, before, end - off);
+        SocketAddress peer = remote();
+        CLOSED.set(this, 1);                 // as far as the loop goes; the socket lives on
+        key.cancel();
+        loop.wakeup();
+        server.serveHttp2(channel, read, peer);
     }
 
     /** Loop thread: the peer closed its sending side. */
@@ -177,6 +200,15 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
             if (!bufs[bufs.length - 1].hasRemaining()) return;
             awaitWritable(deadline);
         }
+    }
+
+    /** Handler thread: the socket leaves the selector loop and becomes blocking code on a thread of its own. */
+    @Override public void upgrade(byte[] head, SocketHandler handler, Request request, WsUpgrade.Accepted accepted) {
+        SocketAddress peer = remote();
+        CLOSED.set(this, 1);                 // as far as the loop goes; the socket lives on
+        key.cancel();                        // before the 101 leaves: the client sends nothing until it has that
+        loop.wakeup();
+        server.serveWebSocket(channel, head, handler, request, accepted, peer);
     }
 
     @Override public void transferFile(FileChannel fc, long size) throws IOException {

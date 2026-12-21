@@ -133,7 +133,7 @@ final class RequestAssembler {
         ParsedHead h = head;
         Request r = new Request(h.method, h.target, h.rawPath, h.rawQuery, h.http10, h.headers, bodyBytes, remote.get(), tls);
         head = null; body = null; chunked = null; phaseStart = 0;
-        boolean closeAfter = !h.keepAlive;
+        boolean closeAfter = !h.keepAlive || WsUpgrade.isRequest(h.headers);
         state = closeAfter ? State.CLOSING : State.HEAD;
         sink.request(r, closeAfter);
     }

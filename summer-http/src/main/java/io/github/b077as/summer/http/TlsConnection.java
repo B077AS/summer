@@ -29,7 +29,7 @@ import java.util.List;
  * Timeouts cannot use socket timeouts (a slow client dripping bytes would defeat per-read timeouts), so a sweeper thread checks absolute
  * deadlines ({@link #sweep}) and aborts the connection by closing the underlying socket, which unblocks the virtual thread.
  */
-final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, Runnable {
+final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, Runnable, Swept {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
     private record Item(Request request, byte[] errorBytes, boolean closeAfter) {}
@@ -51,17 +51,22 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     private volatile long writeStart;          // nanoTime while a write is in progress, else 0
     private volatile long lastActive = System.nanoTime();
     private boolean opened;
+    private boolean h2;
+    private volatile H2Connection http2;
+    private volatile WsSession socket;
 
     TlsConnection(HttpServer server, ServerConfig cfg, SocketChannel raw, byte[] firstBytes, SocketAddress remote) {
         this.server = server; this.cfg = cfg; this.raw = raw; this.firstBytes = firstBytes; this.remote = remote;
     }
 
     @Override public void run() {
-        server.tlsRegistry.add(this);
+        server.swept.add(this);
         try {
             handshake();
             if (closed) return;
-            loop();
+            if (h2) http2.run();
+            else loop();
+            if (socket != null) socket.run(ssl.getInputStream(), ssl.getOutputStream());
         } catch (IOException | RuntimeException e) {
             if (handshaking) { server.tlsHandshakeFailures.increment(); LOG.log(System.Logger.Level.DEBUG, "TLS handshake with {0} failed: {1}", remote, e.toString()); }
             else LOG.log(System.Logger.Level.DEBUG, "TLS connection {0} ended: {1}", remote, e.toString());
@@ -78,7 +83,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         SSLParameters p = ssl.getSSLParameters();
         p.setProtocols(tc.protocols);
         p.setCipherSuites(tc.cipherSuites != null ? tc.cipherSuites : supportedDefaults(ssl));
-        p.setApplicationProtocols(new String[]{"http/1.1"});
+        p.setApplicationProtocols(cfg.http2 ? new String[]{"h2", "http/1.1"} : new String[]{"http/1.1"});
         switch (tc.clientAuth) {
             case NEED -> p.setNeedClientAuth(true);
             case WANT -> p.setWantClientAuth(true);
@@ -91,7 +96,9 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         handshaking = false;
         server.tlsHandshakes.increment();
         out = ssl.getOutputStream();
-        assembler = new RequestAssembler(cfg, this, () -> remote, info);
+        h2 = "h2".equals(info.applicationProtocol());
+        if (h2) http2 = new H2Connection(server, cfg, ssl.getInputStream(), out, this::abort, remote, info);
+        else assembler = new RequestAssembler(cfg, this, () -> remote, info);
         opened = true;
         server.notifyOpened(remote);
     }
@@ -111,6 +118,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
                 Item it = pending.poll();
                 if (it.request == null) { write(new ByteBuffer[]{ByteBuffer.wrap(it.errorBytes)}); return; }
                 if (server.sender.handle(it.request, it.closeAfter, this)) return;
+                if (socket != null) return;
                 lastActive = System.nanoTime();
             }
             if (assembler.isClosing() || server.isDraining() && assembler.isIdle()) return;
@@ -155,6 +163,11 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         } finally { writeStart = 0; }
     }
 
+    @Override public void upgrade(byte[] head, SocketHandler handler, Request request, WsUpgrade.Accepted accepted) throws IOException {
+        write(new ByteBuffer[]{ByteBuffer.wrap(head)});
+        socket = new WsSession(server, cfg, handler, request, accepted, this::abort);
+    }
+
     @Override public void transferFile(FileChannel file, long size) throws IOException {
         ByteBuffer buf = ByteBuffer.allocate(64 * 1024);
         long pos = 0;
@@ -171,9 +184,13 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     // ---- lifecycle
 
     /** Sweeper thread: enforce absolute deadlines. */
-    void sweep(long now) {
+    @Override public void sweep(long now) {
         if (closed) return;
         if (handshaking) { if (now - acceptedAt > cfg.headerTimeoutNanos) { server.timeouts.increment(); server.notifyTimedOut(remote, "handshake"); abort(); } return; }
+        H2Connection h = http2;
+        if (h != null) { h.sweep(now); return; }
+        WsSession w = socket;
+        if (w != null) { w.sweep(now); return; }
         long ws = writeStart;
         if (ws != 0 && now - ws > cfg.writeTimeoutNanos) { server.timeouts.increment(); server.notifyTimedOut(remote, "write"); abort(); return; }
         if (!blockedInRead) return;
@@ -186,7 +203,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     }
 
     /** Any thread: cut the connection now (unblocks a virtual thread stuck in read or write). */
-    void abort() {
+    @Override public void abort() {
         closed = true;
         try { raw.close(); } catch (IOException ignored) { }
     }
@@ -199,7 +216,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
             try { ssl.close(); } catch (IOException ignored) { } finally { writeStart = 0; }
         }
         try { raw.close(); } catch (IOException ignored) { }
-        server.tlsRegistry.remove(this);
+        server.swept.remove(this);
         if (opened) server.notifyClosed(remote);
         server.connectionClosed();
     }

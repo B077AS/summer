@@ -17,6 +17,7 @@ final class Raw implements AutoCloseable {
 
     final Socket socket;
     private final InputStream in;
+    InputStream stream() { return in; }
     private final OutputStream out;
 
     Raw(int port) throws IOException { this(new Socket("127.0.0.1", port)); }

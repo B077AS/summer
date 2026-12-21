@@ -4,6 +4,7 @@ import io.github.b077as.json.Json77;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Handler;
 import io.github.b077as.summer.http.Method;
+import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.Status;
 
 import java.util.ArrayList;
@@ -12,7 +13,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -82,6 +82,11 @@ public final class Router implements Handler {
         }
     }
 
+    /** A WebSocket endpoint at {@code path}. */
+    public void socket(String path, SocketHandler handler) {
+        add(Method.GET, path, call -> call.response().webSocket(handler));
+    }
+
     public <E extends Exception> void onError(Class<E> type, ErrorRoute<E> route) {
         if (catches.put(type, (thrown, call) -> route.handle(type.cast(thrown), call)) != null) {
             throw new IllegalStateException("two handlers for " + type.getName());
@@ -147,7 +152,7 @@ public final class Router implements Handler {
             if (segments[i].equals(".") || segments[i].equals("..")) throw new BadRequest("dot segments are not allowed");
         }
         Method method = exchange.request().method() == Method.HEAD ? Method.GET : exchange.request().method();
-        Set<String> allowed = new TreeSet<>();
+        List<String> allowed = new ArrayList<>(0);
         List<String> values = new ArrayList<>(2);
         Endpoint endpoint = find(root, segments, 0, method, values, allowed);
         if (endpoint == null) {
@@ -155,7 +160,7 @@ public final class Router implements Handler {
                 if (files != null && method == Method.GET && files.serve(exchange, segments)) return;
                 throw new NotFound("no such resource");
             }
-            exchange.response().setHeader("Allow", String.join(", ", allowed));
+            exchange.response().setHeader("Allow", String.join(", ", new TreeSet<>(allowed)));
             throw new HttpError(Status.METHOD_NOT_ALLOWED, "method not allowed");
         }
         Map<String, String> variables = new HashMap<>();
@@ -163,10 +168,11 @@ public final class Router implements Handler {
         endpoint.route().handle(new Call(exchange, variables, this));
     }
 
-    private static Endpoint find(Node node, String[] segments, int at, Method method, List<String> values, Set<String> allowed) {
+    private static Endpoint find(Node node, String[] segments, int at, Method method, List<String> values, List<String> allowed) {
         if (at == segments.length) {
-            node.endpoints.keySet().forEach(m -> allowed.add(m.name()));
-            return node.endpoints.get(method);
+            Endpoint here = node.endpoints.get(method);
+            if (here == null) node.endpoints.keySet().forEach(m -> allowed.add(m.name()));
+            return here;
         }
         Node next = node.fixed.get(segments[at]);
         if (next != null) {

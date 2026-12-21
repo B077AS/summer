@@ -160,9 +160,10 @@ final class Validators {
         if (nullable(annotations)) {
             if (!inner.isEmpty()) out.append("if (").append(value).append(" != null) {\n").append(inner).append("}\n");
         } else if (inner.isEmpty()) {
-            out.append("check_.required(").append(path).append(", ").append(value).append(");\n");
+            // the field name is only put together for a failure
+            out.append("if (").append(value).append(" == null) check_.required(").append(path).append(", null);\n");
         } else {
-            out.append("if (check_.required(").append(path).append(", ").append(value).append(")) {\n").append(inner).append("}\n");
+            out.append("if (").append(value).append(" != null) {\n").append(inner).append("} else check_.required(").append(path).append(", null);\n");
         }
     }
 

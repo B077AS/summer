@@ -59,6 +59,10 @@ public class WebServer {
         settings.maxHeaderCount().ifPresent(b::maxHeaderCount);
         settings.maxBodyBytes().ifPresent(b::maxBodyBytes);
         settings.maxPipeline().ifPresent(b::maxPipeline);
+        b.http2(settings.http2());
+        settings.maxConcurrentStreams().ifPresent(b::maxConcurrentStreams);
+        settings.maxMessageBytes().ifPresent(b::maxMessageBytes);
+        settings.maxUnsentBytes().ifPresent(b::maxUnsentBytes);
         settings.headerTimeout().ifPresent(b::headerTimeout);
         settings.bodyTimeout().ifPresent(b::bodyTimeout);
         settings.idleTimeout().ifPresent(b::idleTimeout);

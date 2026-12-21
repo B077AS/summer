@@ -23,6 +23,7 @@ public final class Response {
     private long streamLength = -1;
     private Path file;
     private long fileLength;
+    private SocketHandler socket;
 
     public int status() { return status; }
 
@@ -85,6 +86,28 @@ public final class Response {
 
     public byte[] body() { return body; }
 
+    /** Answers with a stream of server-sent events that lasts until {@code source} returns. */
+    public Response events(EventStream.Source source) {
+        java.util.Objects.requireNonNull(source);
+        contentType("text/event-stream");
+        setHeader("Cache-Control", "no-store");
+        return stream(out -> {
+            try {
+                out.flush();
+                source.run(new EventStream(out));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+    }
+
+    /**
+     * Turns this request into a WebSocket. The handshake, including the origin check, happens when the handler returns;
+     * a request that fails it gets an error response. HTTP/1.1 only.
+     */
+    public Response webSocket(SocketHandler handler) { this.socket = java.util.Objects.requireNonNull(handler); return this; }
+
+    SocketHandler socket() { return socket; }
     BodyWriter streamWriter() { return streamWriter; }
     long streamLength() { return streamLength; }
     Path file() { return file; }

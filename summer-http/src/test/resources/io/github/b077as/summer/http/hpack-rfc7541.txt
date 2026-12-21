@@ -1,0 +1,113 @@
+case C.3.1.
+hex 828684410f7777772e6578616d706c65
+hex 2e636f6d
+size 57
+field :method: GET
+field :scheme: http
+field :path: /
+field :authority: www.example.com
+case C.3.2.
+hex 828684be58086e6f2d6361636865
+size 110
+field :method: GET
+field :scheme: http
+field :path: /
+field :authority: www.example.com
+field cache-control: no-cache
+case C.3.3.
+hex 828785bf400a637573746f6d2d6b6579
+hex 0c637573746f6d2d76616c7565
+size 164
+field :method: GET
+field :scheme: https
+field :path: /index.html
+field :authority: www.example.com
+field custom-key: custom-value
+case C.4.1.
+hex 828684418cf1e3c2e5f23a6ba0ab90f4
+hex ff
+size 57
+field :method: GET
+field :scheme: http
+field :path: /
+field :authority: www.example.com
+case C.4.2.
+hex 828684be5886a8eb10649cbf
+size 110
+field :method: GET
+field :scheme: http
+field :path: /
+field :authority: www.example.com
+field cache-control: no-cache
+case C.4.3.
+hex 828785bf408825a849e95ba97d7f8925
+hex a849e95bb8e8b4bf
+size 164
+field :method: GET
+field :scheme: https
+field :path: /index.html
+field :authority: www.example.com
+field custom-key: custom-value
+case C.5.1.
+hex 4803333032580770726976617465611d
+hex 4d6f6e2c203231204f63742032303133
+hex 2032303a31333a323120474d546e1768
+hex 747470733a2f2f7777772e6578616d70
+hex 6c652e636f6d
+size 222
+field :status: 302
+field cache-control: private
+field date: Mon, 21 Oct 2013 20:13:21 GMT
+field location: https://www.example.com
+case C.5.2.
+hex 4803333037c1c0bf
+size 222
+field :status: 307
+field cache-control: private
+field date: Mon, 21 Oct 2013 20:13:21 GMT
+field location: https://www.example.com
+case C.5.3.
+hex 88c1611d4d6f6e2c203231204f637420
+hex 323031332032303a31333a323220474d
+hex 54c05a04677a69707738666f6f3d4153
+hex 444a4b48514b425a584f5157454f5049
+hex 5541585157454f49553b206d61782d61
+hex 67653d333630303b2076657273696f6e
+hex 3d31
+size 215
+field :status: 200
+field cache-control: private
+field date: Mon, 21 Oct 2013 20:13:22 GMT
+field location: https://www.example.com
+field content-encoding: gzip
+field set-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1
+case C.6.1.
+hex 488264025885aec3771a4b6196d07abe
+hex 941054d444a8200595040b8166e082a6
+hex 2d1bff6e919d29ad171863c78f0b97c8
+hex e9ae82ae43d3
+size 222
+field :status: 302
+field cache-control: private
+field date: Mon, 21 Oct 2013 20:13:21 GMT
+field location: https://www.example.com
+case C.6.2.
+hex 4883640effc1c0bf
+size 222
+field :status: 307
+field cache-control: private
+field date: Mon, 21 Oct 2013 20:13:21 GMT
+field location: https://www.example.com
+case C.6.3.
+hex 88c16196d07abe941054d444a8200595
+hex 040b8166e084a62d1bffc05a839bd9ab
+hex 77ad94e7821dd7f2e6c7b335dfdfcd5b
+hex 3960d5af27087f3672c1ab270fb5291f
+hex 9587316065c003ed4ee5b1063d5007
+size 215
+field :status: 200
+field cache-control: private
+field date: Mon, 21 Oct 2013 20:13:22 GMT
+field location: https://www.example.com
+field content-encoding: gzip
+field set-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1

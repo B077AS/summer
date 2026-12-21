@@ -19,6 +19,7 @@ public final class Request {
     private final byte[] body;
     private final SocketAddress remote;
     private final TlsInfo tls;
+    private boolean http2;
 
     Request(Method method, String target, String rawPath, String rawQuery, boolean http10, Headers headers, byte[] body,
             SocketAddress remote, TlsInfo tls) {
@@ -34,6 +35,9 @@ public final class Request {
     /** Query string without the leading {@code ?}, or null when there is none. */
     public String rawQuery() { return rawQuery; }
     public boolean isHttp10() { return http10; }
+    /** {@code HTTP/1.0}, {@code HTTP/1.1} or {@code HTTP/2}. */
+    public String protocol() { return http2 ? "HTTP/2" : http10 ? "HTTP/1.0" : "HTTP/1.1"; }
+    void overHttp2() { http2 = true; }
     public Headers headers() { return headers; }
     /** The whole body (already read and size-checked; empty array when there is none). Do not modify. */
     public byte[] body() { return body; }

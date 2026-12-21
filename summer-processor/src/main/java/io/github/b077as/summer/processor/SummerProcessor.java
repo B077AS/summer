@@ -53,9 +53,10 @@ public final class SummerProcessor extends AbstractProcessor {
                 if (e instanceof TypeElement t) found.add(t);
             }
         }
-        TypeElement controller = processingEnv.getElementUtils().getAllTypeElements(Routes.CONTROLLER).stream().findFirst().orElse(null);
-        if (controller != null) {
-            for (Element e : round.getElementsAnnotatedWith(controller)) {
+        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET)) {
+            TypeElement endpoint = processingEnv.getElementUtils().getAllTypeElements(annotation).stream().findFirst().orElse(null);
+            if (endpoint == null) continue;
+            for (Element e : round.getElementsAnnotatedWith(endpoint)) {
                 if (e instanceof TypeElement t) found.add(t);
             }
         }
@@ -107,7 +108,7 @@ public final class SummerProcessor extends AbstractProcessor {
         return (t.getKind() == ElementKind.CLASS || t.getKind() == ElementKind.RECORD)
                 && (t.getAnnotation(App.class) != null || t.getAnnotation(Component.class) != null || t.getAnnotation(Use.class) != null
                 || t.getAnnotation(Config.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null
-                || Routes.isController(t));
+                || Routes.isEndpoint(t));
     }
 
     private TypeElement typeNamed(String name) {

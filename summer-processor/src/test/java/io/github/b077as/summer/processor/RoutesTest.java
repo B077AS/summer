@@ -167,6 +167,66 @@ class RoutesTest {
         assertTrue(c.errors().contains(message), () -> "expected '" + message + "':\n" + c.errors());
     }
 
+    @Test void socketsAreWiredAndServed() throws Exception {
+        Compile c = compile("@Socket(\"/chat\") public class Chat implements io.github.b077as.summer.http.SocketHandler {"
+                        + " @Override public void message(io.github.b077as.summer.http.WebSocket s, String text) throws java.io.IOException {"
+                        + " s.send(\"echo \" + text); } }",
+                "@Controller public class Feed { @Get(\"/events\") void events(Response response) {"
+                        + " response.events(events -> { events.send(\"one\"); events.send(\"tick\", \"two\\nlines\"); }); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start();
+             var server = io.github.b077as.summer.http.HttpServer.start(
+                     io.github.b077as.summer.http.ServerConfig.builder().host("127.0.0.1").port(0).build(), app.get(Handler.class))) {
+            try (var feed = new java.net.Socket("127.0.0.1", server.port())) {
+                feed.getOutputStream().write("GET /events HTTP/1.0\r\nHost: t\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                String answer = new String(feed.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                assertTrue(answer.contains("content-type: text/event-stream"), answer);
+                assertTrue(answer.endsWith("\r\n\r\ndata: one\n\nevent: tick\ndata: two\ndata: lines\n\n"), answer);
+            }
+            try (var socket = new java.net.Socket("127.0.0.1", server.port())) {
+                socket.setSoTimeout(10_000);
+                socket.getOutputStream().write(("GET /chat HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+                        .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                var in = socket.getInputStream();
+                StringBuilder head = new StringBuilder();
+                while (!head.toString().endsWith("\r\n\r\n")) head.append((char) in.read());
+                assertTrue(head.toString().startsWith("HTTP/1.1 101 "), head.toString());
+                socket.getOutputStream().write(new byte[] {(byte) 0x81, (byte) 0x82, 0, 0, 0, 0, 'h', 'i'});   // masked with zeros
+                assertEquals("\u0081\u0007echo hi", new String(in.readNBytes(9), java.nio.charset.StandardCharsets.ISO_8859_1));
+            }
+        }
+    }
+
+    @Test void topicsAreRegisteredOnTheStompEndpoint() throws Exception {
+        String app = "@io.github.b077as.summer.core.Use(io.github.b077as.summer.stomp.Stomp.class) @io.github.b077as.summer.core.Component public class Libs { }";
+        Compile c = compile(app, "public record Chat(String text) { }",
+                "@io.github.b077as.summer.core.Component public class Talk {"
+                        + " @io.github.b077as.summer.stomp.Topic(\"/app/chat\") void chat(Chat chat) { } }").expectSuccess();
+        try (Container started = c.app("t.MainWiring").start()) {
+            started.get(Handler.class);
+            var stomp = started.get(io.github.b077as.summer.stomp.Stomp.class);
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> stomp.on("/app/chat", String.class, (message, request) -> { }), "the @Topic method is registered");
+        }
+        fails("add summer-stomp and @Use", "@io.github.b077as.summer.core.Component public class Talk {"
+                + " @io.github.b077as.summer.stomp.Topic(\"/app/x\") void x(String s) { } }");
+        fails("only the server publishes to", app, "@io.github.b077as.summer.core.Component public class Talk {"
+                + " @io.github.b077as.summer.stomp.Topic(\"/topic/x\") void x(String s) { } }");
+        fails("needs a parameter for the message", app, "@io.github.b077as.summer.core.Component public class Talk {"
+                + " @io.github.b077as.summer.stomp.Topic(\"/app/x\") void x() { } }");
+    }
+
+    @Test void socketMistakesFailTheBuild() throws Exception {
+        fails("must implement SocketHandler", "@Socket(\"/a\") public class A { }");
+        fails("no variables", "@Socket(\"/a/{x}\") public class A implements io.github.b077as.summer.http.SocketHandler { }");
+        fails("either a @Controller or a @Socket", "@Controller @Socket(\"/a\") public class A implements io.github.b077as.summer.http.SocketHandler {"
+                + " @Get void one() { } }");
+        fails("only work in a @Controller", "@Socket(\"/a\") public class A implements io.github.b077as.summer.http.SocketHandler {"
+                + " @Get void one() { } }");
+        fails("two routes for GET /a", "@Controller public class C { @Get(\"/a\") void one() { } }",
+                "@Socket(\"/a\") public class A implements io.github.b077as.summer.http.SocketHandler { }");
+    }
+
     @Test void routeMistakesFailTheBuild() throws Exception {
         fails("two routes for GET /a/{y}", "@Controller public class A { @Get(\"/a/{x}\") void one(String x) { }"
                 + " @Get(\"/a/{y}\") void two(String y) { } }");

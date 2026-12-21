@@ -22,7 +22,7 @@ jobs:
           java-version: '25'
           cache: maven
       - name: Build and test (warnings fail the build)
-        run: mvn -B -ntp verify
+        run: mvn -B -ntp install     # install, not verify: the sample takes the annotation processor from the repository
 
   fuzz:
     name: long fuzz run

@@ -31,7 +31,7 @@ class StarterTest {
 
     private static ServerSettings settings(Optional<ServerSettings.Tls> tls) {
         Optional<Integer> none = Optional.empty();
-        return new ServerSettings(true, 0, Optional.of("127.0.0.1"), none, none, none, none, none, none, none, none, Optional.empty(),
+        return new ServerSettings(true, 0, Optional.of("127.0.0.1"), none, none, none, none, none, none, none, none, true, none, none, none, Optional.empty(),
                 Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), List.of(), tls);
     }
 

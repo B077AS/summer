@@ -88,7 +88,7 @@ final class Graph {
                 error(from, "@Use: cannot find " + t + ". Is the library on the class path (and, with modules, required)?");
                 continue;
             }
-            boolean usable = e.getAnnotation(Component.class) != null || e.getAnnotation(Config.class) != null || Routes.isController(e)
+            boolean usable = e.getAnnotation(Component.class) != null || e.getAnnotation(Config.class) != null || Routes.isEndpoint(e)
                     || e.getAnnotation(io.github.b077as.summer.core.Module.class) != null || e.getAnnotation(Use.class) != null;
             if (!usable) error(from, "@Use: " + e.getQualifiedName() + " is not a @Component, @Module or @Config type");
             else if (into.add(e)) imports(e, into);
@@ -112,7 +112,7 @@ final class Graph {
     }
 
     private void declare(TypeElement t) {
-        boolean component = t.getAnnotation(Component.class) != null || Routes.isController(t);
+        boolean component = t.getAnnotation(Component.class) != null || Routes.isEndpoint(t);
         boolean module = t.getAnnotation(io.github.b077as.summer.core.Module.class) != null;
         if (t.getAnnotation(Config.class) != null) {
             if (component || module) error(t, "@Config types are bound from properties: they cannot also be a @Component or @Module");
@@ -120,6 +120,7 @@ final class Graph {
             return;
         }
         if (!component && Routes.hasCatch(t)) error(t, "@Catch methods belong in a @Controller or a @Component");
+        if (!component && Routes.hasTopic(t)) error(t, "@Topic methods belong in a @Controller or a @Component");
         if (!component && !module) return;
         if (component && module) {
             error(t, "use @Component or @Module, not both");
@@ -373,6 +374,9 @@ final class Graph {
     }
 
     // ------------------------------------------------------------------ routes
+    /** The application's STOMP endpoint, if it has one: where {@code @Topic} methods are registered. */
+    Node stomp;
+
 
     /** If there are controllers, adds the {@code Router} that serves them: the application's {@code Handler}. */
     private void router() {
@@ -382,15 +386,25 @@ final class Graph {
             for (ExecutableElement stray : Routes.routesOutsideControllers(n.typeElement)) {
                 error(stray, "route annotations only work in a @Controller");
             }
-            boolean controller = Routes.isController(n.typeElement);
-            if (!controller && !Routes.hasCatch(n.typeElement)) continue;
+            boolean controller = Routes.isEndpoint(n.typeElement);
+            boolean topics = Routes.hasTopic(n.typeElement);
+            if (!controller && !topics && !Routes.hasCatch(n.typeElement)) continue;
             if (n.scope != Node.Scope.SINGLETON) {
                 error(n.element, (controller ? "a @Controller" : "a component with @Catch methods") + " is a singleton: take Provider<T> for per-request state");
             }
             controllers.add(n);
         }
         if (controllers.isEmpty()) return;
-        if (controllers.stream().noneMatch(n -> Routes.isController(n.typeElement))) {
+        TypeElement broker = elements.getTypeElement(Routes.STOMP);
+        List<Node> brokers = broker == null ? List.of() : controllers.stream().filter(n -> types.isAssignable(n.type, broker.asType())).toList();
+        stomp = brokers.size() == 1 ? brokers.getFirst() : null;
+        for (Node n : controllers) {
+            if (Routes.hasTopic(n.typeElement) && stomp == null) {
+                error(n.element, brokers.isEmpty() ? "@Topic needs a STOMP endpoint: add summer-stomp and @Use(Stomp.class)"
+                        : "the application has two STOMP endpoints: keep one");
+            }
+        }
+        if (controllers.stream().noneMatch(n -> Routes.isEndpoint(n.typeElement))) {
             error(controllers.getFirst().element, "@Catch handles the errors of routes, and the application has no @Controller");
             return;
         }

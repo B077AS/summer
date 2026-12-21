@@ -17,6 +17,10 @@ public final class ServerConfig {
     final int maxHeaderCount;
     final int maxBodyBytes;
     final int maxPipeline;
+    final boolean http2;
+    final int maxConcurrentStreams;
+    final int maxMessageBytes;
+    final int maxUnsentBytes;
     final long headerTimeoutNanos;
     final long bodyTimeoutNanos;
     final long idleTimeoutNanos;
@@ -37,6 +41,8 @@ public final class ServerConfig {
         host = b.host; port = b.port; backlog = b.backlog; maxConnections = b.maxConnections;
         maxRequestLine = b.maxRequestLine; maxHeaderBytes = b.maxHeaderBytes; maxHeaderCount = b.maxHeaderCount;
         maxBodyBytes = b.maxBodyBytes; maxPipeline = b.maxPipeline;
+        http2 = b.http2; maxConcurrentStreams = b.maxConcurrentStreams;
+        maxMessageBytes = b.maxMessageBytes; maxUnsentBytes = b.maxUnsentBytes;
         headerTimeoutNanos = b.headerTimeout.toNanos(); bodyTimeoutNanos = b.bodyTimeout.toNanos();
         idleTimeoutNanos = b.idleTimeout.toNanos(); writeTimeoutNanos = b.writeTimeout.toNanos();
         shutdownGrace = b.shutdownGrace;
@@ -62,6 +68,10 @@ public final class ServerConfig {
         private int maxHeaderCount = 100;
         private int maxBodyBytes = 1024 * 1024;
         private int maxPipeline = 16;                      // complete requests queued on one connection
+        private boolean http2 = true;
+        private int maxConcurrentStreams = 100;
+        private int maxMessageBytes = 1024 * 1024;
+        private int maxUnsentBytes = 1024 * 1024;
         private Duration headerTimeout = Duration.ofSeconds(10);   // first byte of a request -> end of its headers (slowloris)
         private Duration bodyTimeout = Duration.ofSeconds(30);     // end of headers -> end of body
         private Duration idleTimeout = Duration.ofSeconds(60);     // keep-alive connection waiting for a next request
@@ -85,6 +95,14 @@ public final class ServerConfig {
         public Builder maxHeaderCount(int v) { this.maxHeaderCount = positive(v, 1, 10_000, "maxHeaderCount"); return this; }
         public Builder maxBodyBytes(int v) { this.maxBodyBytes = positive(v, 0, Integer.MAX_VALUE - 16, "maxBodyBytes"); return this; }
         public Builder maxPipeline(int v) { this.maxPipeline = positive(v, 1, 1024, "maxPipeline"); return this; }
+        /** HTTP/2 on the same port: offered through ALPN with TLS, and by prior knowledge (h2c) without. Default on. */
+        public Builder http2(boolean v) { this.http2 = v; return this; }
+        /** Requests one HTTP/2 connection may have in work at once. */
+        public Builder maxConcurrentStreams(int v) { this.maxConcurrentStreams = positive(v, 1, 10_000, "maxConcurrentStreams"); return this; }
+        /** The largest WebSocket message accepted, after decompression. */
+        public Builder maxMessageBytes(int v) { this.maxMessageBytes = positive(v, 125, 1 << 28, "maxMessageBytes"); return this; }
+        /** What may wait to be written to one WebSocket before the client is disconnected. */
+        public Builder maxUnsentBytes(int v) { this.maxUnsentBytes = positive(v, 1024, 1 << 28, "maxUnsentBytes"); return this; }
         public Builder headerTimeout(Duration d) { this.headerTimeout = positive(d, "headerTimeout"); return this; }
         public Builder bodyTimeout(Duration d) { this.bodyTimeout = positive(d, "bodyTimeout"); return this; }
         public Builder idleTimeout(Duration d) { this.idleTimeout = positive(d, "idleTimeout"); return this; }
