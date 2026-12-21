@@ -13,6 +13,7 @@
     <description>Build-time wiring: generates plain Java from Summer's annotations. Never on an application's runtime class path.</description>
 
     <dependencies>
+        <dependency><groupId>io.github.b077as</groupId><artifactId>json77</artifactId><version>${json77.version}</version></dependency>
         <dependency>
             <groupId>io.github.b077as.summer</groupId>
             <artifactId>summer-core</artifactId>
@@ -30,6 +31,7 @@
             <version>1.18.48</version>
             <scope>test</scope>
         </dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-web</artifactId><version>${project.version}</version><scope>test</scope></dependency>
     </dependencies>
 
     <build>

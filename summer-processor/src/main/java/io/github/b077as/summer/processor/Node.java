@@ -12,7 +12,7 @@ import java.util.Set;
 
 /** A node of the dependency graph. Identity semantics on purpose: the graph has back references. */
 final class Node {
-    enum Kind { COMPONENT, PROVIDE, CONFIG }
+    enum Kind { COMPONENT, PROVIDE, CONFIG, ROUTER }
 
     enum Scope { SINGLETON, LAZY, EACH, REQUEST }
 
@@ -68,6 +68,8 @@ final class Node {
     final List<ExecutableElement> starts = new ArrayList<>();
     final List<ExecutableElement> stops = new ArrayList<>();
     final List<ExecutableElement> listeners = new ArrayList<>();
+    /** For the router: the controllers whose routes it serves. */
+    final List<Node> controllers = new ArrayList<>();
     String field;
 
     /** True if the wiring holds a {@code Provider} for this component rather than the instance. */

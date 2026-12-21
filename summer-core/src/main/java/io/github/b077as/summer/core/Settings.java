@@ -168,6 +168,20 @@ public final class Settings {
 
     public String get(String key, String otherwise) { return get(key).orElse(otherwise); }
 
+    /** Every key below a prefix (without it) and its value. Environment variables cannot be enumerated and are not included. */
+    public Map<String, String> under(String prefix) {
+        String n = norm(prefix) + ".";
+        Map<String, String> out = new LinkedHashMap<>();
+        for (List<Map<String, Value>> group : List.of(files.reversed(), explicit.reversed())) {
+            for (Map<String, Value> layer : group) {
+                layer.forEach((k, v) -> {
+                    if (k.startsWith(n)) get(v.key()).ifPresent(value -> out.put(k.substring(n.length()), value));
+                });
+            }
+        }
+        return out;
+    }
+
     /** Where the value of a key comes from, for messages. */
     public String source(String key) {
         Value v = find(key);

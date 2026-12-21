@@ -20,6 +20,7 @@
     <dependencies>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-core</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-http</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-web</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId><version>${slf4j.version}</version></dependency>
         <!-- java.lang.System.Logger (what summer-core and summer-http use) goes to SLF4J -->
         <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-jdk-platform-logging</artifactId><version>${slf4j.version}</version><scope>runtime</scope></dependency>

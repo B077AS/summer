@@ -1,5 +1,6 @@
 package io.github.b077as.summer.processor;
 
+import io.github.b077as.json.processor.NativeHints;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.On;
 import io.github.b077as.summer.core.Order;
@@ -38,10 +39,14 @@ final class WiringWriter {
     private final Map<String, String> binders = new HashMap<>();
     private final Set<String> binding = new LinkedHashSet<>();
     private int binderCount;
+    private final NativeHints hints;
+    private final Routes routes;
 
     WiringWriter(ProcessingEnvironment env, Graph graph) {
         this.env = env;
         this.graph = graph;
+        this.hints = new NativeHints(env);
+        this.routes = new Routes(graph, this, hints);
     }
 
     private String packageName() { return graph.elements.getPackageOf(graph.app).getQualifiedName().toString(); }
@@ -110,6 +115,11 @@ final class WiringWriter {
         return src.toString();
     }
 
+    /** What a native image must know about the types the routes read and write. */
+    void writeHints() throws java.io.IOException {
+        hints.write("summer/" + qualifiedName(), graph.app);
+    }
+
     // ------------------------------------------------------------------ components
 
     private String condition(Node b) {
@@ -163,10 +173,17 @@ final class WiringWriter {
         if (hasInit(b) && b.scope != Node.Scope.REQUEST) init(b, type);
     }
 
-    private static boolean hasInit(Node b) { return !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty(); }
+    private static boolean hasInit(Node b) {
+        return !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty();
+    }
 
     private void init(Node b, String type) {
         methods.append("\n    private void init_").append(b.field).append('(').append(CORE).append("Container c, ").append(type).append(" component) {\n");
+        for (Node controller : b.controllers) {
+            String method = "routes_" + controller.field;
+            String condition = condition(controller);
+            methods.append(condition.isEmpty() ? "        " : "        if (" + condition + ") ").append(method).append("(component);\n");
+        }
         for (ExecutableElement m : b.starts) {
             methods.append("        c.onStart(").append(quote(b.name)).append(", () -> component.").append(m.getSimpleName()).append("());\n");
         }
@@ -183,6 +200,10 @@ final class WiringWriter {
                     .append(", event -> component.").append(m.getSimpleName()).append("(event));\n");
         }
         methods.append("    }\n");
+        for (Node controller : b.controllers) {
+            methods.append("\n    /** ").append(controller.describe()).append(" */\n    private void routes_").append(controller.field)
+                    .append('(').append(type).append(" router) {\n").append(routes.register(controller)).append("    }\n");
+        }
     }
 
     private void close(Node b, String type) {
@@ -200,7 +221,8 @@ final class WiringWriter {
     private String construction(Node b) {
         StringJoiner args = new StringJoiner(", ", "(", ")");
         for (Node.Dep d : b.deps) args.add(argument(d));
-        if (b.kind == Node.Kind.COMPONENT) return "new " + type(graph.types.erasure(b.type)) + args;
+        if (b.kind == Node.Kind.ROUTER) args.add("container.settings().under(\"json77\")");
+        if (b.kind == Node.Kind.COMPONENT || b.kind == Node.Kind.ROUTER) return "new " + type(graph.types.erasure(b.type)) + args;
         String owner = b.module == null
                 ? type(graph.types.erasure(b.element.getEnclosingElement().asType()))
                 : b.module.field;
@@ -391,7 +413,7 @@ final class WiringWriter {
         return (e.getKind() == ElementKind.CLASS || e.getKind() == ElementKind.RECORD) && !name.startsWith("java.") && !name.startsWith("javax.");
     }
 
-    private String converter(TypeMirror t) {
+    String converter(TypeMirror t) {
         TypeMirror boxed = boxed(t);
         String name = graph.types.erasure(boxed).toString();
         if (name.startsWith("@")) name = name.substring(name.lastIndexOf(' ') + 1);
@@ -425,7 +447,7 @@ final class WiringWriter {
     }
 
     /** The type as source code, without annotations. */
-    private String type(TypeMirror t) {
+    String type(TypeMirror t) {
         if (t instanceof DeclaredType d && d.asElement() instanceof TypeElement e) {
             if (d.getTypeArguments().isEmpty()) return e.getQualifiedName().toString();
             StringJoiner args = new StringJoiner(", ", "<", ">");
@@ -445,7 +467,7 @@ final class WiringWriter {
         return name.replaceAll("([a-z0-9])([A-Z])", "$1-$2").replaceAll("([A-Z])([A-Z][a-z])", "$1-$2").toLowerCase(java.util.Locale.ROOT);
     }
 
-    private static String quote(String s) {
+    static String quote(String s) {
         StringBuilder out = new StringBuilder("\"");
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);

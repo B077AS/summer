@@ -53,6 +53,12 @@ public final class SummerProcessor extends AbstractProcessor {
                 if (e instanceof TypeElement t) found.add(t);
             }
         }
+        TypeElement controller = processingEnv.getElementUtils().getAllTypeElements(Routes.CONTROLLER).stream().findFirst().orElse(null);
+        if (controller != null) {
+            for (Element e : round.getElementsAnnotatedWith(controller)) {
+                if (e instanceof TypeElement t) found.add(t);
+            }
+        }
         List<String> previous = readIndex();
         boolean touched = !found.isEmpty();
         for (Element root : round.getRootElements()) {
@@ -90,6 +96,7 @@ public final class SummerProcessor extends AbstractProcessor {
             try (Writer w = file.openWriter()) {
                 w.write(source);
             }
+            writer.writeHints();
         } catch (IOException e) {
             processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot write the wiring: " + e.getMessage(), app);
         }
@@ -99,7 +106,8 @@ public final class SummerProcessor extends AbstractProcessor {
     private static boolean isSummerType(TypeElement t) {
         return (t.getKind() == ElementKind.CLASS || t.getKind() == ElementKind.RECORD)
                 && (t.getAnnotation(App.class) != null || t.getAnnotation(Component.class) != null || t.getAnnotation(Use.class) != null
-                || t.getAnnotation(Config.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null);
+                || t.getAnnotation(Config.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null
+                || Routes.isController(t));
     }
 
     private TypeElement typeNamed(String name) {

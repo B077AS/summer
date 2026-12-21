@@ -12,7 +12,7 @@
 
     <modules>
         <module>summer-http</module>
-        <module>summer-http-differential</module>
+        <module>summer-web</module>
         <module>summer-core</module>
         <module>summer-processor</module>
         <module>summer-starter</module>
@@ -25,6 +25,7 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <junit.version>6.1.3</junit.version>
+        <json77.version>0.2.0</json77.version>
     </properties>
 
     <build>

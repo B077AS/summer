@@ -46,6 +46,7 @@ public final class Converters {
     });
     public static final Converter<Path> PATH = new Converter<>("a file path", s -> Path.of(s.strip()));
     public static final Converter<URI> URI_VALUE = new Converter<>("a URI", s -> URI.create(s.strip()));
+    public static final Converter<java.util.UUID> UUID_VALUE = new Converter<>("a UUID", s -> java.util.UUID.fromString(s.strip()));
 
     /** Enum constants match ignoring case, with {@code -} standing for {@code _}. */
     public static <E extends Enum<E>> Converter<E> enumOf(E[] values) {

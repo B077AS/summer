@@ -74,6 +74,7 @@ final class Graph {
         for (TypeElement t : found) imports(t, all);
         for (TypeElement t : all) declare(t);
         applyMissing();
+        router();   // before resolving: something may ask for the Handler it provides
         for (Node b : List.copyOf(components)) resolve(b);
         if (!failed) sort();
     }
@@ -87,7 +88,7 @@ final class Graph {
                 error(from, "@Use: cannot find " + t + ". Is the library on the class path (and, with modules, required)?");
                 continue;
             }
-            boolean usable = e.getAnnotation(Component.class) != null || e.getAnnotation(Config.class) != null
+            boolean usable = e.getAnnotation(Component.class) != null || e.getAnnotation(Config.class) != null || Routes.isController(e)
                     || e.getAnnotation(io.github.b077as.summer.core.Module.class) != null || e.getAnnotation(Use.class) != null;
             if (!usable) error(from, "@Use: " + e.getQualifiedName() + " is not a @Component, @Module or @Config type");
             else if (into.add(e)) imports(e, into);
@@ -111,7 +112,7 @@ final class Graph {
     }
 
     private void declare(TypeElement t) {
-        boolean component = t.getAnnotation(Component.class) != null;
+        boolean component = t.getAnnotation(Component.class) != null || Routes.isController(t);
         boolean module = t.getAnnotation(io.github.b077as.summer.core.Module.class) != null;
         if (t.getAnnotation(Config.class) != null) {
             if (component || module) error(t, "@Config types are bound from properties: they cannot also be a @Component or @Module");
@@ -370,10 +371,55 @@ final class Graph {
         return false;
     }
 
+    // ------------------------------------------------------------------ routes
+
+    /** If there are controllers, adds the {@code Router} that serves them: the application's {@code Handler}. */
+    private void router() {
+        List<Node> controllers = new ArrayList<>();
+        for (Node n : components) {
+            if (n.kind != Node.Kind.COMPONENT) continue;
+            for (ExecutableElement stray : Routes.routesOutsideControllers(n.typeElement)) {
+                error(stray, "route annotations only work in a @Controller");
+            }
+            if (!Routes.isController(n.typeElement)) continue;
+            if (n.scope != Node.Scope.SINGLETON) error(n.element, "a @Controller is a singleton: take Provider<T> for per-request state");
+            controllers.add(n);
+        }
+        if (controllers.isEmpty()) return;
+        TypeElement type = elements.getTypeElement(Routes.ROUTER);
+        TypeElement codec = elements.getTypeElement(Routes.WEB + "JsonCodec");
+        TypeElement mapper = elements.getTypeElement("io.github.b077as.json.Json77");
+        TypeElement handler = elements.getTypeElement("io.github.b077as.summer.http.Handler");
+        if (type == null || codec == null || mapper == null || handler == null) {
+            error(controllers.getFirst().element, "@Controller needs summer-web on the class path (with modules: requires io.github.b077as.summer.web)");
+            return;
+        }
+        for (Node n : components) {
+            if (types.isAssignable(n.type, handler.asType())) {
+                error(n.element, "the application has @Controller routes and also the Handler " + n.describe() + ": keep one of the two");
+            }
+        }
+        Node router = new Node();
+        router.kind = Node.Kind.ROUTER;
+        router.element = app;
+        router.typeElement = type;
+        router.type = type.asType();
+        router.name = "router";
+        router.controllers.addAll(controllers);
+        for (TypeElement wanted : List.of(codec, mapper)) {
+            Node.Dep dep = new Node.Dep(Node.Need.OPTIONAL, wanted.asType(), null);
+            List<Node> found = candidates(wanted.asType());
+            if (found.size() > 1) error(found.get(1).element, "only one " + wanted.getSimpleName() + " component can be used for the routes");
+            if (!found.isEmpty()) dep.resolved.add(found.getFirst());
+            router.deps.add(dep);
+        }
+        components.add(router);
+    }
+
     // ------------------------------------------------------------------ resolution
 
     private void resolve(Node b) {
-        if (b.kind == Node.Kind.CONFIG) return;
+        if (b.kind == Node.Kind.CONFIG || b.kind == Node.Kind.ROUTER) return;
         for (VariableElement p : b.callable.getParameters()) {
             Node.Dep d = dependency(b, p);
             if (d != null) b.deps.add(d);
@@ -511,6 +557,7 @@ final class Graph {
         state.put(b, false);
         path.addLast(b);
         if (b.module != null) visit(b.module, state, path);
+        for (Node c : b.controllers) visit(c, state, path);
         for (Node.Dep d : b.deps) {
             for (Node x : d.resolved) {
                 // a Provider is only called later, so where it closes a loop it does not constrain the order

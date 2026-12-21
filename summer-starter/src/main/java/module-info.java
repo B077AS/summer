@@ -2,6 +2,7 @@
 module io.github.b077as.summer.starter {
     requires transitive io.github.b077as.summer.core;
     requires transitive io.github.b077as.summer.http;
+    requires transitive io.github.b077as.summer.web;
     requires org.slf4j;
 
     exports io.github.b077as.summer.starter;

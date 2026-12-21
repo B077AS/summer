@@ -14,6 +14,10 @@
 
     <!-- RULE: no runtime dependencies in this module. Everything below is test scope and must stay so. -->
     <dependencies>
+        <!-- DifferentialTest compares our parser with these two. Test scope: users of summer-http never get them. -->
+        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-http</artifactId><version>4.2.22.Final</version><scope>test</scope></dependency>
+        <dependency><groupId>io.netty</groupId><artifactId>netty-transport</artifactId><version>4.2.22.Final</version><scope>test</scope></dependency>
+        <dependency><groupId>org.eclipse.jetty</groupId><artifactId>jetty-http</artifactId><version>12.1.16</version><scope>test</scope></dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
@@ -34,7 +38,7 @@
                             <compilerArgs>
                                 <arg>-Xlint:all</arg>
                                 <arg>--add-modules</arg><arg>java.net.http</arg>
-                                <arg>--add-reads</arg><arg>io.github.b077as.summer.http=java.net.http</arg>
+                                <arg>--add-reads</arg><arg>io.github.b077as.summer.http=java.net.http,ALL-UNNAMED</arg>
                             </compilerArgs>
                         </configuration>
                     </execution>
@@ -43,7 +47,7 @@
             <plugin>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
-                    <argLine>--add-modules java.net.http --add-reads io.github.b077as.summer.http=java.net.http</argLine>
+                    <argLine>--add-modules java.net.http --add-reads io.github.b077as.summer.http=java.net.http,ALL-UNNAMED</argLine>
                 </configuration>
             </plugin>
         </plugins>
