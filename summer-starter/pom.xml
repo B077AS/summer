@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.b077as.summer</groupId>
+        <artifactId>summer-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>summer-starter</artifactId>
+    <name>Summer starter</name>
+    <description>Container + HTTP server + SLF4J logging: the one dependency an application needs.</description>
+
+    <properties>
+        <slf4j.version>2.0.17</slf4j.version>
+        <logback.version>1.5.38</logback.version>
+    </properties>
+
+    <dependencies>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-core</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-http</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId><version>${slf4j.version}</version></dependency>
+        <!-- java.lang.System.Logger (what summer-core and summer-http use) goes to SLF4J -->
+        <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-jdk-platform-logging</artifactId><version>${slf4j.version}</version><scope>runtime</scope></dependency>
+        <dependency><groupId>ch.qos.logback</groupId><artifactId>logback-classic</artifactId><version>${logback.version}</version><scope>runtime</scope></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope></dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <!-- components of this library are wired by the application that imports them -->
+                <configuration><proc>none</proc></configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

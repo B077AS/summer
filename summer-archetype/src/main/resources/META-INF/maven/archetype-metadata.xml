@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<archetype-descriptor xmlns="https://maven.apache.org/plugins/maven-archetype-plugin/archetype-descriptor/1.1.0" name="summer-app">
+    <fileSets>
+        <fileSet filtered="true" packaged="true"><directory>src/main/java</directory><includes><include>**/*.java</include></includes></fileSet>
+        <fileSet filtered="true" packaged="true"><directory>src/test/java</directory><includes><include>**/*.java</include></includes></fileSet>
+        <fileSet><directory>src/main/resources</directory><includes><include>**/*</include></includes></fileSet>
+        <fileSet><directory></directory><includes><include>lombok.config</include></includes></fileSet>
+    </fileSets>
+</archetype-descriptor>

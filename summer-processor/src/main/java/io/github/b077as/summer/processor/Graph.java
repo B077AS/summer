@@ -1,0 +1,542 @@
+package io.github.b077as.summer.processor;
+
+import io.github.b077as.summer.core.Component;
+import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.On;
+import io.github.b077as.summer.core.Order;
+import io.github.b077as.summer.core.PerRequest;
+import io.github.b077as.summer.core.Provide;
+import io.github.b077as.summer.core.Start;
+import io.github.b077as.summer.core.Stop;
+import io.github.b077as.summer.core.Use;
+import io.github.b077as.summer.core.When;
+
+import javax.annotation.processing.ProcessingEnvironment;
+import javax.lang.model.element.AnnotationMirror;
+import javax.lang.model.element.AnnotationValue;
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
+import javax.lang.model.element.PackageElement;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.WildcardType;
+import javax.lang.model.util.ElementFilter;
+import javax.lang.model.util.Elements;
+import javax.lang.model.util.Types;
+import javax.tools.Diagnostic;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.StringJoiner;
+
+/** Turns annotated types into components, resolves every dependency and orders them. */
+final class Graph {
+    private static final String CORE = "io.github.b077as.summer.core.";
+
+    private final ProcessingEnvironment env;
+    final Types types;
+    final Elements elements;
+    final TypeElement app;
+    final List<Node> components = new ArrayList<>();
+    final List<Node> ordered = new ArrayList<>();
+    final List<Node.Value> values = new ArrayList<>();
+    private final Map<TypeElement, Node> configNodes = new HashMap<>();
+    private boolean failed;
+
+    Graph(ProcessingEnvironment env, TypeElement app) {
+        this.env = env;
+        this.types = env.getTypeUtils();
+        this.elements = env.getElementUtils();
+        this.app = app;
+    }
+
+    boolean failed() { return failed; }
+
+    void error(Element at, String message) {
+        failed = true;
+        env.getMessager().printMessage(Diagnostic.Kind.ERROR, message, at);
+    }
+
+    void build(List<TypeElement> found) {
+        Set<TypeElement> all = new LinkedHashSet<>(found);
+        for (TypeElement t : found) imports(t, all);
+        for (TypeElement t : all) declare(t);
+        applyMissing();
+        for (Node b : List.copyOf(components)) resolve(b);
+        if (!failed) sort();
+    }
+
+    // ------------------------------------------------------------------ discovery
+
+    private void imports(TypeElement from, Set<TypeElement> into) {
+        if (from.getAnnotation(Use.class) == null) return;
+        for (TypeMirror t : classValues(from, "Use", "value")) {
+            if (!(t instanceof DeclaredType d) || !(d.asElement() instanceof TypeElement e)) {
+                error(from, "@Use: cannot find " + t + ". Is the library on the class path (and, with modules, required)?");
+                continue;
+            }
+            boolean usable = e.getAnnotation(Component.class) != null || e.getAnnotation(Config.class) != null
+                    || e.getAnnotation(io.github.b077as.summer.core.Module.class) != null || e.getAnnotation(Use.class) != null;
+            if (!usable) error(from, "@Use: " + e.getQualifiedName() + " is not a @Component, @Module or @Config type");
+            else if (into.add(e)) imports(e, into);
+        }
+    }
+
+    private List<TypeMirror> classValues(Element on, String annotation, String attribute) {
+        List<TypeMirror> out = new ArrayList<>();
+        for (AnnotationMirror m : on.getAnnotationMirrors()) {
+            if (!((TypeElement) m.getAnnotationType().asElement()).getQualifiedName().contentEquals(CORE + annotation)) continue;
+            m.getElementValues().forEach((k, v) -> {
+                if (!k.getSimpleName().contentEquals(attribute)) return;
+                if (v.getValue() instanceof List<?> list) {
+                    for (Object item : list) if (((AnnotationValue) item).getValue() instanceof TypeMirror t) out.add(t);
+                } else if (v.getValue() instanceof TypeMirror t) {
+                    out.add(t);
+                }
+            });
+        }
+        return out;
+    }
+
+    private void declare(TypeElement t) {
+        boolean component = t.getAnnotation(Component.class) != null;
+        boolean module = t.getAnnotation(io.github.b077as.summer.core.Module.class) != null;
+        if (t.getAnnotation(Config.class) != null) {
+            if (component || module) error(t, "@Config types are bound from properties: they cannot also be a @Component or @Module");
+            else configNode(t);
+            return;
+        }
+        if (!component && !module) return;
+        if (component && module) {
+            error(t, "use @Component or @Module, not both");
+            return;
+        }
+        if (!presentOnClassPath(t)) return;
+
+        List<ExecutableElement> provides = ElementFilter.methodsIn(t.getEnclosedElements()).stream()
+                .filter(m -> m.getAnnotation(Provide.class) != null).toList();
+        if (component && !provides.isEmpty()) error(t, "@Provide methods belong in a @Module, not in a @Component");
+        boolean lifecycle = ElementFilter.methodsIn(t.getEnclosedElements()).stream()
+                .anyMatch(m -> m.getAnnotation(Start.class) != null || m.getAnnotation(Stop.class) != null || m.getAnnotation(On.class) != null);
+        boolean needsInstance = component || lifecycle || provides.stream().anyMatch(m -> !m.getModifiers().contains(Modifier.STATIC));
+
+        Node self = null;
+        if (needsInstance) {
+            self = componentNode(t);
+        } else {
+            visible(t, t);
+        }
+        for (ExecutableElement m : provides) provideNode(t, m, self);
+    }
+
+    private Node componentNode(TypeElement t) {
+        if (t.getKind() != ElementKind.CLASS && t.getKind() != ElementKind.RECORD) {
+            error(t, "only classes and records can be components");
+            return null;
+        }
+        if (t.getModifiers().contains(Modifier.ABSTRACT)) {
+            error(t, "an abstract class cannot be created");
+            return null;
+        }
+        if (!t.getTypeParameters().isEmpty()) {
+            error(t, "a generic class cannot be a component: create it from a @Provide method with concrete types");
+            return null;
+        }
+        if (t.getNestingKind().isNested() && !t.getModifiers().contains(Modifier.STATIC) && t.getKind() == ElementKind.CLASS) {
+            error(t, "an inner class needs an outer instance: make it static");
+            return null;
+        }
+        if (!visible(t, t)) return null;
+        Node b = new Node();
+        b.kind = Node.Kind.COMPONENT;
+        b.element = t;
+        b.typeElement = t;
+        b.type = t.asType();
+        b.name = decapitalize(t.getSimpleName().toString());
+        b.callable = constructor(t);
+        if (b.callable == null) return null;
+        if (t.getAnnotation(PerRequest.class) != null) b.scope = Node.Scope.REQUEST;
+        Order order = t.getAnnotation(Order.class);
+        if (order != null) b.order = order.value();
+        conditions(t, b);
+        lifecycle(b, t);
+        components.add(b);
+        return b;
+    }
+
+    private void provideNode(TypeElement module, ExecutableElement m, Node self) {
+        boolean isStatic = m.getModifiers().contains(Modifier.STATIC);
+        if (!isStatic && self == null) return;   // the module could not be created: already reported
+        if (!accessible(m, m, "@Provide method")) return;
+        TypeMirror returns = m.getReturnType();
+        if (returns.getKind() != TypeKind.DECLARED) {
+            error(m, "@Provide must return an object, not " + returns);
+            return;
+        }
+        if (!m.getTypeParameters().isEmpty()) {
+            error(m, "a @Provide method cannot be generic");
+            return;
+        }
+        if (!presentOnClassPath(m)) return;
+        TypeElement type = (TypeElement) ((DeclaredType) returns).asElement();
+        if (!visible(type, m)) return;
+        Provide provide = m.getAnnotation(Provide.class);
+        Node b = new Node();
+        b.kind = Node.Kind.PROVIDE;
+        b.element = m;
+        b.typeElement = type;
+        b.type = returns;
+        b.name = m.getSimpleName().toString();
+        b.callable = m;
+        b.module = isStatic ? null : self;
+        boolean perRequest = m.getAnnotation(PerRequest.class) != null;
+        if ((provide.each() ? 1 : 0) + (provide.lazy() ? 1 : 0) + (perRequest ? 1 : 0) > 1) {
+            error(m, "choose one of each, lazy and @PerRequest");
+        }
+        b.scope = provide.each() ? Node.Scope.EACH : provide.lazy() ? Node.Scope.LAZY : perRequest ? Node.Scope.REQUEST : Node.Scope.SINGLETON;
+        Order order = m.getAnnotation(Order.class);
+        if (order != null) b.order = order.value();
+        conditions(m, b);
+        if (self != null) b.conditions.addAll(self.conditions);
+        else conditions(module, b);
+        lifecycle(b, type);
+        components.add(b);
+    }
+
+    private boolean presentOnClassPath(Element e) {
+        for (Element at = e; at != null && at.getKind() != ElementKind.PACKAGE; at = at.getEnclosingElement()) {
+            When when = at.getAnnotation(When.class);
+            if (when != null && !when.classPresent().isEmpty() && elements.getAllTypeElements(when.classPresent()).isEmpty()) return false;
+        }
+        return true;
+    }
+
+    private void conditions(Element e, Node b) {
+        When when = e.getAnnotation(When.class);
+        if (when == null) return;
+        if (!when.property().isEmpty() || !when.profile().isEmpty()) {
+            b.conditions.add(new Node.Condition(when.property(), when.is(), when.profile()));
+        }
+        if (when.property().isEmpty() && !when.is().isEmpty()) error(e, "@When(is = ...) needs property = ...");
+        List<TypeMirror> missing = classValues(e, "When", "missing");
+        if (!missing.isEmpty()) b.missing = missing.getFirst();
+    }
+
+    /** A {@code missing = X.class} default steps aside when anything else provides X. */
+    private void applyMissing() {
+        List<Node> dropped = new ArrayList<>();
+        for (Node fallback : components) {
+            if (fallback.missing == null) continue;
+            for (Node other : components) {
+                if (other == fallback || other.missing != null || !types.isAssignable(other.type, types.erasure(fallback.missing))) continue;
+                if (!other.conditions.isEmpty()) {
+                    error(fallback.element, "@When(missing = ...) is decided at build time, but " + other.describe()
+                            + " only exists under a startup condition");
+                }
+                dropped.add(fallback);
+                break;
+            }
+        }
+        components.removeAll(dropped);
+        components.removeIf(b -> b.module != null && dropped.contains(b.module));
+    }
+
+    private Node configNode(TypeElement t) {
+        Node existing = configNodes.get(t);
+        if (existing != null) return existing;
+        if (t.getAnnotation(When.class) != null) error(t, "@When is not supported on @Config types: make the values Optional instead");
+        if (!visible(t, t)) return null;
+        Node b = new Node();
+        b.kind = Node.Kind.CONFIG;
+        b.element = t;
+        b.typeElement = t;
+        b.type = t.asType();
+        b.name = decapitalize(t.getSimpleName().toString());
+        b.configPrefix = t.getAnnotation(Config.class).value();
+        configNodes.put(t, b);
+        components.add(b);
+        return b;
+    }
+
+    // ------------------------------------------------------------------ members
+
+    /** The only non-private constructor. */
+    ExecutableElement constructor(TypeElement t) {
+        List<ExecutableElement> usable = new ArrayList<>();
+        for (ExecutableElement c : ElementFilter.constructorsIn(t.getEnclosedElements())) {
+            if (c.getModifiers().contains(Modifier.PRIVATE) || takesBuilder(c)) continue;
+            usable.add(c);
+        }
+        if (usable.size() != 1) {
+            error(t, usable.isEmpty() ? "no constructor the wiring can call on " + t.getSimpleName()
+                    : t.getSimpleName() + " has " + usable.size() + " constructors: make all but one private, or create it in a @Provide method");
+            return null;
+        }
+        ExecutableElement c = usable.getFirst();
+        if (lombokDidNotRun(t, c)) {
+            error(t, t.getSimpleName() + " has Lombok constructor annotations but no generated constructor: list lombok FIRST in annotationProcessorPaths");
+            return null;
+        }
+        // an implicit constructor takes the visibility of its class, which has already been checked
+        if (elements.getOrigin(c) != Elements.Origin.MANDATED && !accessible(c, t, "constructor")) return null;
+        return c;
+    }
+
+    private static boolean takesBuilder(ExecutableElement c) {
+        if (c.getParameters().size() != 1) return false;
+        String type = c.getParameters().getFirst().asType().toString();
+        return type.endsWith("Builder<?,?>") || type.endsWith("Builder<?, ?>");
+    }
+
+    private boolean lombokDidNotRun(TypeElement t, ExecutableElement c) {
+        if (elements.getOrigin(c) != Elements.Origin.MANDATED) return false;
+        boolean annotated = t.getAnnotationMirrors().stream().map(m -> m.getAnnotationType().toString())
+                .anyMatch(n -> n.equals("lombok.RequiredArgsConstructor") || n.equals("lombok.AllArgsConstructor")
+                        || n.equals("lombok.Data") || n.equals("lombok.Value"));
+        return annotated && ElementFilter.fieldsIn(t.getEnclosedElements()).stream()
+                .anyMatch(f -> f.getModifiers().contains(Modifier.FINAL) && !f.getModifiers().contains(Modifier.STATIC));
+    }
+
+    private void lifecycle(Node b, TypeElement type) {
+        Set<String> seen = new LinkedHashSet<>();
+        TypeElement t = type;
+        while (t != null && !t.getQualifiedName().contentEquals("java.lang.Object")) {
+            for (ExecutableElement m : ElementFilter.methodsIn(t.getEnclosedElements())) {
+                boolean start = m.getAnnotation(Start.class) != null;
+                boolean stop = m.getAnnotation(Stop.class) != null;
+                boolean on = m.getAnnotation(On.class) != null;
+                if (!start && !stop && !on) continue;
+                if (!seen.add(m.getSimpleName() + "(" + (on && !m.getParameters().isEmpty() ? m.getParameters().getFirst().asType() : "") + ")")) continue;
+                if (!accessible(m, m, "lifecycle method")) continue;
+                if (m.getModifiers().contains(Modifier.STATIC)) error(m, "a lifecycle method cannot be static");
+                if (on) {
+                    TypeMirror event = m.getParameters().size() == 1 ? m.getParameters().getFirst().asType() : null;
+                    if (event == null || event.getKind() != TypeKind.DECLARED || !((DeclaredType) event).getTypeArguments().isEmpty()) {
+                        error(m, "@On takes exactly one parameter: a non-generic event type");
+                    } else if (b.scope != Node.Scope.SINGLETON) {
+                        error(m, "@On needs a singleton: a lazy, each or per-request component may not exist when the event happens");
+                    } else if (visible((TypeElement) ((DeclaredType) event).asElement(), m)) {
+                        b.listeners.add(m);
+                    }
+                    continue;
+                }
+                if (!m.getParameters().isEmpty()) error(m, "@Start and @Stop methods take no parameters");
+                else if (b.scope == Node.Scope.EACH) error(m, "the container does not track 'each' instances, so it cannot start or stop them");
+                else if (start && b.scope == Node.Scope.REQUEST) error(m, "@Start is not called on per-request components: use the constructor");
+                else (start ? b.starts : b.stops).add(m);
+            }
+            TypeMirror parent = t.getSuperclass();
+            t = parent.getKind() == TypeKind.DECLARED ? (TypeElement) ((DeclaredType) parent).asElement() : null;
+        }
+    }
+
+    // ------------------------------------------------------------------ visibility
+
+    private PackageElement packageOf(Element e) { return elements.getPackageOf(e); }
+
+    boolean samePackage(Element e) { return packageOf(e).getQualifiedName().equals(packageOf(app).getQualifiedName()); }
+
+    /** True if the generated class can name the type. */
+    boolean canSee(TypeElement t) {
+        for (Element e = t; e instanceof TypeElement; e = e.getEnclosingElement()) {
+            if (e.getModifiers().contains(Modifier.PRIVATE)) return false;
+            if (!e.getModifiers().contains(Modifier.PUBLIC) && !samePackage(e)) return false;
+        }
+        return true;
+    }
+
+    private boolean visible(TypeElement t, Element at) {
+        if (canSee(t)) return true;
+        error(at, t.getQualifiedName() + " is not visible from " + app.getSimpleName() + "Wiring: make it public, or move it to the package of "
+                + app.getSimpleName());
+        return false;
+    }
+
+    private boolean accessible(Element member, Element at, String what) {
+        if (!member.getModifiers().contains(Modifier.PRIVATE) && (member.getModifiers().contains(Modifier.PUBLIC) || samePackage(member))) return true;
+        error(at, "the " + what + " " + member + " is not visible from " + app.getSimpleName() + "Wiring: make it public");
+        return false;
+    }
+
+    // ------------------------------------------------------------------ resolution
+
+    private void resolve(Node b) {
+        if (b.kind == Node.Kind.CONFIG) return;
+        for (VariableElement p : b.callable.getParameters()) {
+            Node.Dep d = dependency(b, p);
+            if (d != null) b.deps.add(d);
+        }
+    }
+
+    private Node.Dep dependency(Node consumer, VariableElement p) {
+        TypeMirror want = p.asType();
+        Config config = p.getAnnotation(Config.class);
+        if (config != null) {
+            Node.Dep d = new Node.Dep(Node.Need.VALUE, want, p);
+            Default otherwise = p.getAnnotation(Default.class);
+            d.value = new Node.Value(config.value(), want, otherwise == null ? null : otherwise.value(), p);
+            values.add(d.value);
+            return d;
+        }
+        String raw = types.erasure(want).toString();
+        if (raw.equals(CORE + "Settings")) return new Node.Dep(Node.Need.SETTINGS, want, p);
+        if (raw.equals(CORE + "Events")) return new Node.Dep(Node.Need.EVENTS, want, p);
+
+        List<Node> direct = candidates(want);
+        Node.Need need = Node.Need.INSTANCE;
+        TypeMirror target = want;
+        if (direct.isEmpty()) {
+            TypeMirror argument = typeArgument(want);
+            if (argument != null) {
+                if (raw.equals(CORE + "Provider")) need = Node.Need.PROVIDER;
+                else if (raw.equals("java.util.List")) need = Node.Need.LIST;
+                else if (raw.equals("java.util.Optional")) need = Node.Need.OPTIONAL;
+                if (need != Node.Need.INSTANCE) {
+                    target = argument;
+                    direct = candidates(target);
+                }
+            }
+        }
+        Node.Dep d = new Node.Dep(need, target, p);
+        String who = consumer.describe() + "(" + simple(want) + " " + p.getSimpleName() + ")";
+
+        if (need == Node.Need.LIST) {
+            direct.sort(Comparator.<Node>comparingInt(x -> x.order).thenComparing(x -> x.name));
+            d.resolved.addAll(direct);
+            for (Node x : direct) requestRule(consumer, x, p, who);
+            return d;
+        }
+        if (direct.isEmpty()) {
+            if (need == Node.Need.OPTIONAL) return d;
+            error(p, who + ": no component of type " + simple(target) + hint(target));
+            return null;
+        }
+        Node chosen;
+        if (direct.size() == 1) {
+            chosen = direct.getFirst();
+        } else {
+            List<Node> named = direct.stream().filter(x -> x.name.contentEquals(p.getSimpleName())).toList();
+            if (named.size() != 1) {
+                StringJoiner names = new StringJoiner(", ");
+                direct.forEach(x -> names.add(x.name));
+                error(p, who + ": " + direct.size() + " components of type " + simple(target) + " (" + names + "); name the parameter after one of them");
+                return null;
+            }
+            chosen = named.getFirst();
+        }
+        if (chosen == consumer && need != Node.Need.PROVIDER) {
+            error(p, who + ": a constructor cannot receive the object it is building; take Provider<" + simple(target) + "> and call get() when you need it");
+            return null;
+        }
+        d.resolved.add(chosen);
+        if (need != Node.Need.PROVIDER) requestRule(consumer, chosen, p, who);
+        if (need != Node.Need.OPTIONAL && !consumer.conditions.containsAll(chosen.conditions)) {
+            error(p, who + ": " + chosen.describe() + " only exists under a startup condition: take Optional<" + simple(target)
+                    + ">, or give this component the same @When");
+        }
+        return d;
+    }
+
+    private void requestRule(Node consumer, Node target, VariableElement at, String who) {
+        if (target.scope == Node.Scope.REQUEST && consumer.scope != Node.Scope.REQUEST) {
+            error(at, who + ": " + target.describe() + " is @PerRequest: take Provider<" + simple(target.type) + ">");
+        }
+    }
+
+    private String hint(TypeMirror t) {
+        String n = t.toString();
+        if (t.getKind().isPrimitive() || n.matches("java\\.(lang\\.(String|Integer|Long|Double|Boolean)|time\\.Duration|nio\\.file\\.Path|net\\.URI)")) {
+            return ". A setting is injected with @Config(\"the.key\") (with Lombok, add @Config to copyableAnnotations in lombok.config)";
+        }
+        return ". Is it missing @Component, or in a library that needs @Use?";
+    }
+
+    private List<Node> candidates(TypeMirror want) {
+        if (want.getKind() != TypeKind.DECLARED) return new ArrayList<>();
+        if (((DeclaredType) want).asElement() instanceof TypeElement t && t.getAnnotation(Config.class) != null) {
+            Node b = configNode(t);   // a library's @Config type is bound when something asks for it
+            return b == null ? new ArrayList<>() : new ArrayList<>(List.of(b));
+        }
+        List<Node> out = new ArrayList<>();
+        for (Node b : components) if (types.isAssignable(b.type, want)) out.add(b);
+        return out;
+    }
+
+    private static TypeMirror typeArgument(TypeMirror t) {
+        if (!(t instanceof DeclaredType d) || d.getTypeArguments().size() != 1) return null;
+        TypeMirror a = d.getTypeArguments().getFirst();
+        if (a instanceof WildcardType w) return w.getExtendsBound();
+        return a;
+    }
+
+    String simple(TypeMirror t) {
+        if (!(t instanceof DeclaredType d)) return t.toString();
+        String name = d.asElement().getSimpleName().toString();
+        if (d.getTypeArguments().isEmpty()) return name;
+        StringJoiner args = new StringJoiner(", ", "<", ">");
+        d.getTypeArguments().forEach(a -> args.add(simple(a)));
+        return name + args;
+    }
+
+    // ------------------------------------------------------------------ ordering
+
+    private void sort() {
+        Map<Node, Boolean> state = new HashMap<>();   // false: on the current path, true: done
+        for (Node b : components) visit(b, state, new ArrayDeque<>());
+    }
+
+    private void visit(Node b, Map<Node, Boolean> state, Deque<Node> path) {
+        Boolean s = state.get(b);
+        if (Boolean.TRUE.equals(s)) return;
+        if (s != null) {
+            List<Node> cycle = new ArrayList<>(path);
+            cycle = cycle.subList(cycle.indexOf(b), cycle.size());
+            StringJoiner j = new StringJoiner(" -> ");
+            cycle.forEach(x -> j.add(x.describe()));
+            error(b.element, "dependency cycle: " + j + " -> " + b.describe());
+            return;
+        }
+        state.put(b, false);
+        path.addLast(b);
+        if (b.module != null) visit(b.module, state, path);
+        for (Node.Dep d : b.deps) {
+            for (Node x : d.resolved) {
+                // a Provider is only called later, so where it closes a loop it does not constrain the order
+                if (d.need != Node.Need.PROVIDER || !reaches(x, b)) visit(x, state, path);
+            }
+        }
+        path.removeLast();
+        state.put(b, true);
+        ordered.add(b);
+    }
+
+    private static boolean reaches(Node from, Node to) {
+        Set<Node> seen = new LinkedHashSet<>();
+        Deque<Node> todo = new ArrayDeque<>(List.of(from));
+        while (!todo.isEmpty()) {
+            Node b = todo.removeLast();
+            if (b == to) return true;
+            if (!seen.add(b)) continue;
+            if (b.module != null) todo.add(b.module);
+            for (Node.Dep d : b.deps) todo.addAll(d.resolved);
+        }
+        return false;
+    }
+
+    static String decapitalize(String s) {
+        if (s.length() > 1 && Character.isUpperCase(s.charAt(0)) && Character.isUpperCase(s.charAt(1))) return s;
+        return Character.toLowerCase(s.charAt(0)) + s.substring(1);
+    }
+}

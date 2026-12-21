@@ -1,0 +1,142 @@
+package io.github.b077as.summer.processor;
+
+import io.github.b077as.summer.core.App;
+import io.github.b077as.summer.core.Component;
+import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.Use;
+
+import javax.annotation.processing.AbstractProcessor;
+import javax.annotation.processing.FilerException;
+import javax.annotation.processing.RoundEnvironment;
+import javax.annotation.processing.SupportedAnnotationTypes;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.TypeElement;
+import javax.tools.Diagnostic;
+import javax.tools.FileObject;
+import javax.tools.JavaFileObject;
+import javax.tools.StandardLocation;
+import java.io.IOException;
+import java.io.Writer;
+import java.lang.annotation.Annotation;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * Finds the application's components, checks the dependency graph and writes {@code <App>Wiring}. Every wiring mistake is a
+ * compile error on the element that causes it.
+ * <p>
+ * An IDE may hand over only the files that changed. The names of everything seen before are therefore kept in
+ * {@code META-INF/summer/index} in the output directory and reloaded, so a partial compile still wires the whole
+ * application.
+ */
+@SupportedAnnotationTypes("*")   // a partial compile may contain no Summer annotation at all
+public final class SummerProcessor extends AbstractProcessor {
+    private static final String INDEX = "META-INF/summer/index";
+    private boolean done;
+
+    @Override public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+
+    @Override
+    public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        if (done || round.processingOver()) return false;
+        Set<TypeElement> found = new LinkedHashSet<>();
+        for (Class<? extends Annotation> a : List.of(App.class, Component.class, io.github.b077as.summer.core.Module.class, Config.class)) {
+            for (Element e : round.getElementsAnnotatedWith(a)) {
+                if (e instanceof TypeElement t) found.add(t);
+            }
+        }
+        List<String> previous = readIndex();
+        boolean touched = !found.isEmpty();
+        for (Element root : round.getRootElements()) {
+            if (root instanceof TypeElement t && previous.contains(t.getQualifiedName().toString())) touched = true;
+        }
+        if (!touched) return false;
+        done = true;
+
+        for (String name : previous) {
+            TypeElement t = typeNamed(name);
+            if (t != null && isSummerType(t)) found.add(t);
+        }
+        writeIndex(found);
+
+        List<TypeElement> apps = found.stream().filter(t -> t.getAnnotation(App.class) != null).toList();
+        if (apps.isEmpty()) return false;   // a library: its classes are wired by whoever imports them
+        if (apps.size() > 1) {
+            for (TypeElement a : apps) {
+                processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "only one @App is allowed in a compilation", a);
+            }
+            return false;
+        }
+        TypeElement app = apps.getFirst();
+        Graph graph = new Graph(processingEnv, app);
+        List<TypeElement> sorted = new ArrayList<>(found);
+        sorted.sort((a, b) -> a.getQualifiedName().toString().compareTo(b.getQualifiedName().toString()));   // deterministic output
+        graph.build(sorted);
+        if (graph.failed()) return false;
+
+        WiringWriter writer = new WiringWriter(processingEnv, graph);
+        String source = writer.write();
+        if (graph.failed()) return false;
+        try {
+            JavaFileObject file = processingEnv.getFiler().createSourceFile(writer.qualifiedName(), sorted.toArray(Element[]::new));
+            try (Writer w = file.openWriter()) {
+                w.write(source);
+            }
+        } catch (IOException e) {
+            processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot write the wiring: " + e.getMessage(), app);
+        }
+        return false;
+    }
+
+    private static boolean isSummerType(TypeElement t) {
+        return (t.getKind() == ElementKind.CLASS || t.getKind() == ElementKind.RECORD)
+                && (t.getAnnotation(App.class) != null || t.getAnnotation(Component.class) != null || t.getAnnotation(Use.class) != null
+                || t.getAnnotation(Config.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null);
+    }
+
+    private TypeElement typeNamed(String name) {
+        var all = processingEnv.getElementUtils().getAllTypeElements(name);
+        return all.isEmpty() ? null : all.iterator().next();
+    }
+
+    // The Filer forbids reading and then creating the same resource, so the index is read through its path.
+    private Path indexPath() throws IOException {
+        FileObject f = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, "", INDEX);
+        indexFile = f;
+        return "file".equals(f.toUri().getScheme()) ? Path.of(f.toUri()) : null;
+    }
+
+    private FileObject indexFile;
+
+    private List<String> readIndex() {
+        if (indexFile != null) return List.of();
+        try {
+            Path path = indexPath();
+            return path != null && Files.isRegularFile(path) ? Files.readAllLines(path, StandardCharsets.UTF_8) : List.of();
+        } catch (FilerException alreadyOpened) {
+            return List.of();
+        } catch (IOException e) {
+            processingEnv.getMessager().printMessage(Diagnostic.Kind.NOTE, "summer: cannot read " + INDEX + ": " + e.getMessage());
+            return List.of();
+        }
+    }
+
+    private void writeIndex(Set<TypeElement> found) {
+        if (indexFile == null) return;
+        Set<String> names = new TreeSet<>();
+        for (TypeElement t : found) names.add(t.getQualifiedName().toString());
+        try (Writer w = indexFile.openWriter()) {
+            for (String n : names) w.write(n + "\n");
+        } catch (IOException e) {
+            processingEnv.getMessager().printMessage(Diagnostic.Kind.NOTE, "summer: cannot write " + INDEX + ": " + e.getMessage());
+        }
+    }
+}

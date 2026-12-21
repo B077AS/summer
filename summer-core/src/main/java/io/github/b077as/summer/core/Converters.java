@@ -1,0 +1,60 @@
+package io.github.b077as.summer.core;
+
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.net.URI;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** The types a configuration value can have. */
+public final class Converters {
+    private static final Pattern DURATION_TEXT = Pattern.compile("(\\d{1,18})(ns|us|ms|s|m|h|d)");
+
+    private Converters() { }
+
+    public static final Converter<String> STRING = new Converter<>("text", s -> s);
+    public static final Converter<Integer> INT = new Converter<>("a whole number", s -> Integer.valueOf(s.strip()));
+    public static final Converter<Long> LONG = new Converter<>("a whole number", s -> Long.valueOf(s.strip()));
+    public static final Converter<Short> SHORT = new Converter<>("a small whole number", s -> Short.valueOf(s.strip()));
+    public static final Converter<Byte> BYTE = new Converter<>("a number from -128 to 127", s -> Byte.valueOf(s.strip()));
+    public static final Converter<Double> DOUBLE = new Converter<>("a number", s -> Double.valueOf(s.strip()));
+    public static final Converter<Float> FLOAT = new Converter<>("a number", s -> Float.valueOf(s.strip()));
+    public static final Converter<BigDecimal> BIG_DECIMAL = new Converter<>("a number", s -> new BigDecimal(s.strip()));
+    public static final Converter<BigInteger> BIG_INTEGER = new Converter<>("a whole number", s -> new BigInteger(s.strip()));
+    public static final Converter<Boolean> BOOLEAN = new Converter<>("true or false", s -> switch (s.strip().toLowerCase(Locale.ROOT)) {
+        case "true" -> true;
+        case "false" -> false;
+        default -> throw new IllegalArgumentException();
+    });
+    public static final Converter<Duration> DURATION = new Converter<>("a duration such as 500ms, 30s, 5m, 2h, 1d or PT30S", s -> {
+        String t = s.strip();
+        Matcher m = DURATION_TEXT.matcher(t);
+        if (!m.matches()) return Duration.parse(t);
+        long n = Long.parseLong(m.group(1));
+        return switch (m.group(2)) {
+            case "ns" -> Duration.ofNanos(n);
+            case "us" -> Duration.ofNanos(Math.multiplyExact(n, 1000L));
+            case "ms" -> Duration.ofMillis(n);
+            case "s" -> Duration.ofSeconds(n);
+            case "m" -> Duration.ofMinutes(n);
+            case "h" -> Duration.ofHours(n);
+            default -> Duration.ofDays(n);
+        };
+    });
+    public static final Converter<Path> PATH = new Converter<>("a file path", s -> Path.of(s.strip()));
+    public static final Converter<URI> URI_VALUE = new Converter<>("a URI", s -> URI.create(s.strip()));
+
+    /** Enum constants match ignoring case, with {@code -} standing for {@code _}. */
+    public static <E extends Enum<E>> Converter<E> enumOf(E[] values) {
+        StringBuilder expected = new StringBuilder("one of");
+        for (E v : values) expected.append(' ').append(v.name());
+        return new Converter<>(expected.toString(), s -> {
+            String wanted = s.strip().replace('-', '_');
+            for (E v : values) if (v.name().equalsIgnoreCase(wanted)) return v;
+            throw new IllegalArgumentException();
+        });
+    }
+}

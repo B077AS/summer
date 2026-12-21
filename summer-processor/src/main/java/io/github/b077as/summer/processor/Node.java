@@ -1,0 +1,79 @@
+package io.github.b077as.summer.processor;
+
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.TypeMirror;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/** A node of the dependency graph. Identity semantics on purpose: the graph has back references. */
+final class Node {
+    enum Kind { COMPONENT, PROVIDE, CONFIG }
+
+    enum Scope { SINGLETON, LAZY, EACH, REQUEST }
+
+    /** A condition decided at startup. */
+    record Condition(String property, String is, String profile) { }
+
+    enum Need { INSTANCE, PROVIDER, LIST, OPTIONAL, SETTINGS, EVENTS, VALUE }
+
+    /** One constructor or factory parameter. */
+    static final class Dep {
+        final Need need;
+        final TypeMirror target;
+        final VariableElement at;
+        final List<Node> resolved = new ArrayList<>();
+        Value value;
+
+        Dep(Need need, TypeMirror target, VariableElement at) {
+            this.need = need;
+            this.target = target;
+            this.at = at;
+        }
+    }
+
+    /** A {@code @Config} parameter. */
+    static final class Value {
+        final String prefix;
+        final TypeMirror type;
+        final String otherwise;
+        final VariableElement at;
+        String field;
+
+        Value(String prefix, TypeMirror type, String otherwise, VariableElement at) {
+            this.prefix = prefix;
+            this.type = type;
+            this.otherwise = otherwise;
+            this.at = at;
+        }
+    }
+
+    Kind kind;
+    Scope scope = Scope.SINGLETON;
+    Element element;
+    TypeMirror type;
+    TypeElement typeElement;
+    String name;
+    String configPrefix;
+    int order;
+    ExecutableElement callable;
+    Node module;
+    TypeMirror missing;
+    final Set<Condition> conditions = new LinkedHashSet<>();
+    final List<Dep> deps = new ArrayList<>();
+    final List<ExecutableElement> starts = new ArrayList<>();
+    final List<ExecutableElement> stops = new ArrayList<>();
+    final List<ExecutableElement> listeners = new ArrayList<>();
+    String field;
+
+    /** True if the wiring holds a {@code Provider} for this component rather than the instance. */
+    boolean deferred() { return scope != Scope.SINGLETON; }
+
+    String describe() {
+        return kind == Kind.PROVIDE ? name + "() in " + element.getEnclosingElement().getSimpleName() : typeElement.getSimpleName().toString();
+    }
+}

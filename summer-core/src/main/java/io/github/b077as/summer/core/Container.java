@@ -1,0 +1,241 @@
+package io.github.b077as.summer.core;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * The running application. Generated wiring fills it through {@code add/lazy/each/perRequest/onStart/onStop/listen};
+ * application code and tests read components with {@link #get}. Created by {@link Summer}.
+ */
+public final class Container implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(Container.class.getName());
+
+    /** An event listener method. */
+    @FunctionalInterface
+    public interface Listener<E> {
+        void on(E event) throws Exception;
+    }
+
+    private record Entry(String name, List<Class<?>> types, Supplier<?> instance) { }
+
+    /** What to do for one component at shutdown. */
+    private static final class Closer {
+        final Object component;
+        Task task;
+        boolean explicit;
+        Closer(Object component, Task task) { this.component = component; this.task = task; }
+    }
+
+    private record Starter(String name, Task task) { }
+
+    private final Settings settings;
+    private final Events events = new Events();
+    private final List<Entry> entries = new CopyOnWriteArrayList<>();
+    private final List<String> configProblems = new ArrayList<>();
+    private final List<String> boundPrefixes = new ArrayList<>();
+    private final List<Closer> closers = new ArrayList<>();
+    private final List<Starter> starters = new ArrayList<>();
+    private final ReentrantLock lifecycle = new ReentrantLock();
+    private final CountDownLatch stopped = new CountDownLatch(1);
+    private volatile boolean started;
+    private boolean closed;
+    private Thread shutdownHook;
+
+    Container(Settings settings) {
+        this.settings = settings;
+        entries.add(new Entry("settings", List.of(Settings.class), () -> settings));
+        entries.add(new Entry("events", List.of(Events.class), () -> events));
+    }
+
+    public Settings settings() { return settings; }
+
+    public Events events() { return events; }
+
+    // ---------------------------------------------------------------- used by generated code
+
+    /** A binder for one {@code @Config} prefix. */
+    public Binder bind(String prefix) {
+        boundPrefixes.add(prefix);
+        return new Binder(settings, prefix, configProblems);
+    }
+
+    /** Fails with every configuration problem at once, before any component is built. */
+    public void checkConfig() {
+        if (!configProblems.isEmpty()) throw new ConfigException(configProblems);
+        for (String unknown : settings.unusedUnder(boundPrefixes)) LOG.log(System.Logger.Level.WARNING, "unknown configuration key: {0}", unknown);
+    }
+
+    public boolean when(String property, String is) {
+        String v = settings.get(property).orElse(null);
+        if (v == null) return false;
+        return is.isEmpty() ? !v.equalsIgnoreCase("false") : v.equals(is);
+    }
+
+    public boolean profile(String name) { return settings.profiles().contains(name); }
+
+    /** The non-null components, in the given order: conditional components that are off are left out. */
+    @SafeVarargs
+    public final <T> List<T> list(T... components) {
+        List<T> out = new ArrayList<>(components.length);
+        for (T component : components) if (component != null) out.add(component);
+        return List.copyOf(out);
+    }
+
+    /** Registers a built singleton. An {@link AutoCloseable} component is closed at shutdown unless it has {@code @Stop} methods. */
+    public <T> T add(String name, T component, Class<?>... types) {
+        if (component == null) throw new WiringException("the factory for component '" + name + "' returned null");
+        entries.add(new Entry(name, List.of(types), () -> component));
+        track(component);
+        return component;
+    }
+
+    private void track(Object component) {
+        lifecycle.lock();
+        try {
+            for (Closer c : closers) if (c.component == component) return;   // one component exposed twice is closed once
+            closers.add(new Closer(component, component instanceof AutoCloseable a ? a::close : null));
+        } finally {
+            lifecycle.unlock();
+        }
+    }
+
+    /** Registers a singleton created on first use; {@code init} attaches its lifecycle methods and listeners. */
+    public <T> Provider<T> lazy(String name, Supplier<T> factory, Consumer<T> init, Class<?>... types) {
+        Lazy<T> lazy = new Lazy<>(() -> {
+            T component = factory.get();
+            if (component == null) throw new WiringException("the factory for component '" + name + "' returned null");
+            track(component);
+            init.accept(component);
+            return component;
+        });
+        entries.add(new Entry(name, List.of(types), lazy::get));
+        return lazy;
+    }
+
+    public <T> Provider<T> each(String name, Supplier<T> factory, Class<?>... types) {
+        entries.add(new Entry(name, List.of(types), factory));
+        return factory::get;
+    }
+
+    public <T> Provider<T> perRequest(String name, Supplier<T> factory, Consumer<T> onClose, Class<?>... types) {
+        Object key = new Object();
+        Provider<T> p = () -> RequestScope.get(key, factory, onClose);
+        entries.add(new Entry(name, List.of(types), p::get));
+        return p;
+    }
+
+    /** Runs the task when the container starts, or now if it already has (a lazy component created later). */
+    public void onStart(String name, Task task) {
+        if (started) invoke("starting " + name, task);
+        else starters.add(new Starter(name, task));
+    }
+
+    /** Replaces the default close of {@code component} with its {@code @Stop} methods, called in the order registered. */
+    public void onStop(Object component, Task task) {
+        lifecycle.lock();
+        try {
+            for (Closer c : closers) {
+                if (c.component != component) continue;
+                Task previous = c.explicit ? c.task : null;
+                c.task = previous == null ? task : () -> {
+                    previous.run();
+                    task.run();
+                };
+                c.explicit = true;
+                return;
+            }
+        } finally {
+            lifecycle.unlock();
+        }
+    }
+
+    public <E> void listen(Class<E> type, int order, boolean async, Listener<E> listener) {
+        events.subscribe(type, order, async, listener);
+    }
+
+    // ---------------------------------------------------------------- lifecycle
+
+    void start() {
+        events.open();
+        for (int i = 0; i < starters.size(); i++) invoke("starting " + starters.get(i).name(), starters.get(i).task());
+        starters.clear();
+        started = true;
+    }
+
+    private static void invoke(String what, Task task) {
+        try {
+            task.run();
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new WiringException(what + " failed", e);
+        }
+    }
+
+    void shutdownHook(Thread hook) { this.shutdownHook = hook; }
+
+    /** Stops and closes every component, newest first. A failure is logged and the others still run. Safe to call twice. */
+    @Override public void close() {
+        List<Closer> run;
+        lifecycle.lock();
+        try {
+            if (closed) return;
+            closed = true;
+            run = new ArrayList<>(closers);
+        } finally {
+            lifecycle.unlock();
+        }
+        events.close();
+        for (int i = run.size() - 1; i >= 0; i--) {
+            Task t = run.get(i).task;
+            if (t == null) continue;
+            try {
+                t.run();
+            } catch (Exception e) {
+                LOG.log(System.Logger.Level.WARNING, "stopping " + run.get(i).component.getClass().getName() + " failed", e);
+            }
+        }
+        if (shutdownHook != null && Thread.currentThread() != shutdownHook) {
+            try {
+                Runtime.getRuntime().removeShutdownHook(shutdownHook);
+            } catch (IllegalStateException alreadyShuttingDown) {
+                LOG.log(System.Logger.Level.DEBUG, "closing during JVM shutdown");
+            }
+        }
+        stopped.countDown();
+    }
+
+    /** Blocks until {@link #close} has finished: the last line of a server's {@code main}. */
+    public void await() throws InterruptedException { stopped.await(); }
+
+    // ---------------------------------------------------------------- reading components
+
+    /** The only component of the type. */
+    public <T> T get(Class<T> type) {
+        List<Entry> hits = matching(type);
+        if (hits.isEmpty()) throw new NoSuchElementException("no component of type " + type.getName());
+        if (hits.size() > 1) {
+            throw new WiringException(hits.size() + " components of type " + type.getName() + " ("
+                    + String.join(", ", hits.stream().map(Entry::name).toList()) + "): ask for one by name");
+        }
+        return type.cast(hits.getFirst().instance().get());
+    }
+
+    public <T> T get(Class<T> type, String name) {
+        for (Entry e : matching(type)) if (e.name().equals(name)) return type.cast(e.instance().get());
+        throw new NoSuchElementException("no component '" + name + "' of type " + type.getName());
+    }
+
+    private List<Entry> matching(Class<?> type) {
+        return entries.stream().filter(e -> e.types().contains(type)).toList();
+    }
+
+    /** Components registered by the application (the built-in settings and events are not counted). */
+    public int componentCount() { return entries.size() - 2; }
+}

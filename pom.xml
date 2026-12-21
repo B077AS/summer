@@ -13,6 +13,12 @@
     <modules>
         <module>summer-http</module>
         <module>summer-http-differential</module>
+        <module>summer-core</module>
+        <module>summer-processor</module>
+        <module>summer-starter</module>
+        <module>summer-bom</module>
+        <module>summer-sample</module>
+        <module>summer-archetype</module>
     </modules>
 
     <properties>

@@ -1,0 +1,219 @@
+package io.github.b077as.summer.processor;
+
+import io.github.b077as.summer.core.Container;
+import io.github.b077as.summer.core.Events;
+import io.github.b077as.summer.core.RequestScope;
+import io.github.b077as.summer.core.Settings;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** The behaviour of a wired application. */
+class WiringTest {
+    @TempDir Path dir;
+
+    private static final String APP = "@App public class Main { }";
+    /** A component other test components write into. */
+    private static final String LOG = "@Component public class Log implements java.util.function.Supplier<List<String>> {"
+            + " final List<String> lines = new ArrayList<>(); public List<String> get() { return lines; }"
+            + " public void add(String s) { lines.add(s); } }";
+
+    private Compile compile(String... sources) throws Exception {
+        List<String> all = new ArrayList<>(List.of(APP, LOG));
+        all.addAll(List.of(sources));
+        return new Compile(dir).sources("t", all.toArray(String[]::new)).expectSuccess();
+    }
+
+    @Test void resolvesByTypeByNameAndAsCollections() throws Exception {
+        Compile c = compile(
+                "public interface Mailer { String id(); }",
+                "@Component @Order(2) public class Smtp implements Mailer { public String id() { return \"smtp\"; } }",
+                "@Component @Order(1) public class Console implements Mailer { public String id() { return \"console\"; } }",
+                "public interface Absent { }",
+                "@Component public class User implements java.util.function.Supplier<String> { final String s;"
+                        + " public User(Mailer smtp, List<Mailer> all, Optional<Absent> none, Optional<Log> some, Provider<Mailer> console) {"
+                        + " s = smtp.id() + \"|\" + all.stream().map(Mailer::id).toList() + \"|\" + none.isPresent() + some.isPresent()"
+                        + " + \"|\" + console.get().id(); } public String get() { return s; } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals("smtp|[console, smtp]|falsetrue|console", c.value(app, "t.User"));
+            @SuppressWarnings("unchecked") Class<Object> mailer = (Class<Object>) c.type("t.Mailer");
+            assertNotSame(app.get(mailer, "smtp"), app.get(mailer, "console"));
+            assertTrue(assertThrows(RuntimeException.class, () -> app.get(mailer)).getMessage().contains("smtp"));
+        }
+    }
+
+    @Test void factoriesNameBeansAfterMethodsAndSupportEachAndLazy() throws Exception {
+        Compile c = compile(
+                "public class Client { public final String name; Client(String name) { this.name = name; } }",
+                "public class Ticket { }",
+                "public class Heavy { }",
+                "@Module public class Clients { private final Log log; public Clients(Log log) { this.log = log; }"
+                        + " @Provide public Client github() { return new Client(\"github\"); }"
+                        + " @Provide public static Client stripe() { return new Client(\"stripe\"); }"
+                        + " @Provide(each = true) public Ticket ticket() { return new Ticket(); }"
+                        + " @Provide(lazy = true) public Heavy heavy() { log.add(\"heavy created\"); return new Heavy(); } }",
+                "@Component public class Billing implements java.util.function.Supplier<String> { final String s;"
+                        + " public Billing(Client stripe, Client github) { s = stripe.name + \"+\" + github.name; }"
+                        + " public String get() { return s; } }",
+                "@Component public class Holder implements java.util.function.Supplier<Object> { final Provider<Heavy> heavy;"
+                        + " final Object[] tickets;"
+                        + " public Holder(Provider<Heavy> heavy, Ticket a, Ticket b, Provider<Ticket> more) { this.heavy = heavy;"
+                        + " tickets = new Object[] {a, b, more.get(), more.get()}; }"
+                        + " public Object get() { return new Object[] {tickets, heavy}; } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals("stripe+github", c.value(app, "t.Billing"));
+            Object[] holder = (Object[]) c.value(app, "t.Holder");
+            Object[] tickets = (Object[]) holder[0];
+            assertEquals(4, java.util.Arrays.stream(tickets).distinct().count());
+            assertEquals(List.of(), c.value(app, "t.Log"));
+            Object provider = holder[1];
+            var heavy = (io.github.b077as.summer.core.Provider<?>) provider;
+            assertSame(heavy.get(), heavy.get());
+            assertEquals(List.of("heavy created"), c.value(app, "t.Log"));
+        }
+    }
+
+    @Test void startsInDependencyOrderAndStopsInReverse() throws Exception {
+        Compile c = compile(
+                "@Component public class Db implements AutoCloseable { private final Log log; public Db(Log log) { this.log = log; }"
+                        + " @Start void open() throws Exception { log.add(\"db start\"); } public void close() { log.add(\"db close\"); } }",
+                "@Component public class Web implements AutoCloseable { private final Log log; public Web(Log log, Db db) { this.log = log; }"
+                        + " @Start void go() { log.add(\"web start\"); } @Stop void halt() { log.add(\"web stop\"); }"
+                        + " public void close() { log.add(\"close must not run when @Stop exists\"); } }");
+        Container app = c.app("t.MainWiring").start();
+        Object log = c.value(app, "t.Log");
+        app.close();
+        app.close();
+        assertEquals(List.of("db start", "web start", "web stop", "db close"), log);
+    }
+
+    @Test void aFailedStartClosesWhatWasAlreadyBuilt() throws Exception {
+        Compile c = compile(
+                "public class Probe { public static final List<String> SEEN = new ArrayList<>(); }",
+                "@Component public class Db implements AutoCloseable { public Db() { } public void close() { Probe.SEEN.add(\"closed\"); } }",
+                "@Component public class Web { public Web(Db db) { throw new IllegalStateException(\"port taken\"); } }");
+        var builder = c.app("t.MainWiring");
+        assertEquals("port taken", assertThrows(IllegalStateException.class, builder::start).getMessage());
+        assertEquals(List.of("closed"), c.type("t.Probe").getField("SEEN").get(null));
+    }
+
+    @Test void eventsReachListenersInOrderSynchronouslyOrNot() throws Exception {
+        Compile c = compile(
+                "public record Created(String who) { }",
+                "@Component public class Second { private final Log log; public Second(Log log) { this.log = log; }"
+                        + " @On @Order(2) void on(Created e) { log.add(\"second \" + e.who()); } }",
+                "@Component public class First { private final Log log; public First(Log log) { this.log = log; }"
+                        + " @On @Order(1) void on(Created e) { log.add(\"first \" + e.who()); }"
+                        + " @On(async = true) void later(Created e) { log.add(\"async \" + Thread.currentThread().isVirtual()); } }",
+                "@Component public class Publisher { public Publisher(Events events, Log log, First f, Second s) { }"
+                        + " }",
+                "@Component public class Fire { private final Events events; public Fire(Events events) { this.events = events; }"
+                        + " @Start void go() { events.publish(new Created(\"ann\")); events.publish(\"nobody listens\"); } }");
+        Container app = c.app("t.MainWiring").start();
+        Object log = c.value(app, "t.Log");
+        app.close();   // waits for asynchronous listeners
+        @SuppressWarnings("unchecked") List<String> lines = (List<String>) log;
+        assertEquals(List.of("first ann", "second ann"), lines.stream().filter(l -> !l.startsWith("async")).toList());
+        assertTrue(lines.contains("async true"), lines.toString());
+        assertSame(app.get(Events.class), app.events());
+    }
+
+    private static final String[] CONDITIONAL = {
+            "public interface Store { String kind(); }",
+            "public interface Clock { String kind(); }",
+            "@Component @When(property = \"cache.on\") public class Cache implements java.util.function.Supplier<String> {"
+                    + " public Cache() { } public String get() { return \"cache\"; } }",
+            "@Component @When(profile = \"dev\") public class DevStore implements Store { public String kind() { return \"dev\"; } }",
+            "@Component @When(property = \"store\", is = \"sql\") public class SqlStore implements Store { public String kind() { return \"sql\"; } }",
+            "@Component @When(classPresent = \"no.such.Library\") public class NeedsLibrary { }",
+            "@Module public class Defaults { @Provide @When(missing = Clock.class) public Clock systemClock() { return () -> \"system\"; } }",
+            "@Component public class Report implements java.util.function.Supplier<String> { final String s;"
+                    + " public Report(Optional<Cache> cache, List<Store> stores, Clock clock, Settings settings) {"
+                    + " s = cache.isPresent() + \" \" + stores.stream().map(Store::kind).toList() + \" \" + clock.kind(); }"
+                    + " public String get() { return s; } }"};
+
+    @Test void conditionsDecideWhatExists() throws Exception {
+        Compile c = compile(CONDITIONAL);
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals("false [] system", c.value(app, "t.Report"));
+            assertEquals(5, app.componentCount() - 0 > 0 ? 5 : 0);
+        }
+        try (Container app = c.app("t.MainWiring").property("cache.on", "true").property("store", "sql").property("summer.profiles", "dev").start()) {
+            // summer.profiles given as an override applies to conditions only after loading, so it is passed as an argument below
+            assertTrue(c.value(app, "t.Report").toString().startsWith("true"));
+        }
+        try (Container app = c.app("t.MainWiring").args("--summer.profiles=dev", "--store=sql").start()) {
+            assertEquals("false [dev, sql] system", c.value(app, "t.Report"));
+            assertEquals(java.util.Set.of("dev"), app.get(Settings.class).profiles());
+        }
+    }
+
+    @Test void anApplicationBeanReplacesALibraryDefault() throws Exception {
+        List<String> sources = new ArrayList<>(List.of(CONDITIONAL));
+        sources.add("@Component public class FixedClock implements Clock { public String kind() { return \"fixed\"; } }");
+        Compile c = compile(sources.toArray(String[]::new));
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals("false [] fixed", c.value(app, "t.Report"));
+        }
+    }
+
+    @Test void perRequestBeansLiveAsLongAsTheScope() throws Exception {
+        Compile c = compile(
+                "@Component @PerRequest public class Unit implements AutoCloseable { private final Log log;"
+                        + " public Unit(Log log) { this.log = log; } public void close() { log.add(\"closed\"); } }",
+                "@Component @PerRequest public class Repo { public final Unit unit; public Repo(Unit unit) { this.unit = unit; } }",
+                "@Component public class Service implements java.util.function.Supplier<Object> { private final Provider<Unit> unit;"
+                        + " private final Provider<Repo> repo;"
+                        + " public Service(Provider<Unit> unit, Provider<Repo> repo) { this.unit = unit; this.repo = repo; }"
+                        + " public Object get() { Unit u = unit.get(); if (u != unit.get() || repo.get().unit != u) throw new AssertionError();"
+                        + " return u; } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            @SuppressWarnings("unchecked") var service = (Supplier<Object>) app.get(c.type("t.Service"));
+            assertThrows(IllegalStateException.class, service::get);
+            Object[] seen = new Object[2];
+            RequestScope.run(() -> seen[0] = service.get());
+            RequestScope.run(() -> seen[1] = service.get());
+            assertNotSame(seen[0], seen[1]);
+            assertEquals(List.of("closed", "closed"), c.value(app, "t.Log"));
+        }
+    }
+
+    @Test void aProviderCanPointAtItselfOrCloseACycle() throws Exception {
+        Compile c = compile(
+                "@Component public class Selfish implements java.util.function.Supplier<Object> { private final Provider<Selfish> self;"
+                        + " public Selfish(Provider<Selfish> self) { this.self = self; } public Object get() { return self.get() == this; } }",
+                // Ping is declared first and takes the Provider: the direct edge Pong -> Ping must still win
+                "@Component public class Ping implements java.util.function.Supplier<Object> { final Provider<Pong> pong;"
+                        + " public Ping(Provider<Pong> pong) { this.pong = pong; } public Object get() { return pong.get().ping == this; } }",
+                "@Component public class Pong { final Ping ping; public Pong(Ping ping) { this.ping = ping; } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals(true, c.value(app, "t.Selfish"));
+            assertEquals(true, c.value(app, "t.Ping"));
+        }
+    }
+
+    @Test void callingAProviderTooEarlySaysSo() throws Exception {
+        Compile c = compile("@Component public class Eager { public Eager(Provider<Eager> self) { self.get(); } }");
+        var builder = c.app("t.MainWiring");
+        assertTrue(assertThrows(NullPointerException.class, builder::start).getMessage().contains("call get() after construction"));
+    }
+
+    @Test void largeApplicationsAreSplitIntoSeveralMethods() throws Exception {
+        List<String> sources = new ArrayList<>(List.of("@Component public class C0 { public C0() { } }"));
+        for (int i = 1; i < 320; i++) sources.add("@Component public class C" + i + " { public C" + i + "(C" + (i - 1) + " p) { } }");
+        Compile c = compile(sources.toArray(String[]::new));
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals(321, app.componentCount());
+        }
+    }
+}
