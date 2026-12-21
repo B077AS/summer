@@ -95,7 +95,7 @@ final class ResponseSender {
         if (head) return mustClose;
         BodyOut body = new BodyOut(out, framing, len);
         try {
-            res.streamWriter().writeTo(body);
+            server.writeBody(res, body);
             body.finish();
         } catch (IOException | RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING, "streaming response for " + req + " failed after the head was sent: " + e);

@@ -103,6 +103,8 @@ final class H2Connection implements Swept {
     private int connectionUnacknowledged;            // reader thread
     private int lastStreamId;                        // reader thread writes
     private boolean tableSizeUpdateDue;              // guarded by writing
+    private final byte[] pending = new byte[2 * CHUNK];      // guarded by writing: frames not yet sent
+    private int pendingLength;
     private volatile boolean closed;
     private volatile boolean goingAway;
     private volatile boolean prefaceSeen;
@@ -138,8 +140,17 @@ final class H2Connection implements Swept {
             closed = true;
             signal();
             // a handler stuck writing to a client that does not read would otherwise hold up closing the socket
-            if (writing.tryLock()) writing.unlock();
-            else abort.run();
+            if (writing.tryLock()) {
+                try {
+                    flushPending();
+                } catch (IOException gone) {
+                    // the caller closes the socket next
+                } finally {
+                    writing.unlock();
+                }
+            } else {
+                abort.run();
+            }
         }
     }
 
@@ -455,7 +466,7 @@ final class H2Connection implements Swept {
             tableSizeUpdateDue |= smallerTable;
             write(H2FrameWriter.settingsAck());
         } finally {
-            writing.unlock();
+            unlockWriting();
         }
     }
 
@@ -592,7 +603,7 @@ final class H2Connection implements Swept {
         } else if (streamed) {
             sendHeaders(s.id, block, false);
             Body body = new Body(s, length);
-            response.streamWriter().writeTo(body);
+            server.writeBody(response, body);
             body.end();
         } else if (file) {
             try (FileChannel channel = FileChannel.open(response.file(), StandardOpenOption.READ)) {
@@ -617,7 +628,7 @@ final class H2Connection implements Swept {
                     ByteBuffer data = H2FrameWriter.data(s.id, body, 0, body.length, true);
                     write(ByteBuffer.allocate(headers.remaining() + data.remaining()).put(headers).put(data).flip());
                 } finally {
-                    writing.unlock();
+                    unlockWriting();
                 }
             } else {
                 sendHeaders(s.id, block, false);
@@ -761,15 +772,49 @@ final class H2Connection implements Swept {
         try {
             write(frames);
         } finally {
+            unlockWriting();
+        }
+    }
+
+    /**
+     * Caller holds {@code writing}, and gives it up with {@link #unlockWriting}. While others wait to write, frames are only
+     * collected, and the last in line sends them all at once: one system call for many responses on a busy connection, and
+     * no delay on a quiet one.
+     */
+    private void write(ByteBuffer frames) throws IOException {
+        if (pendingLength + frames.remaining() > pending.length) {
+            flushPending();
+            if (frames.remaining() >= pending.length) {
+                toSocket(frames.array(), frames.arrayOffset() + frames.position(), frames.remaining());
+                return;
+            }
+        }
+        int length = frames.remaining();
+        frames.get(pending, pendingLength, length);
+        pendingLength += length;
+        if (!writing.hasQueuedThreads()) flushPending();
+    }
+
+    /** Every {@code writing.lock()} ends here: whoever finds nobody waiting sends what was collected. */
+    private void unlockWriting() throws IOException {
+        try {
+            if (!writing.hasQueuedThreads()) flushPending();
+        } finally {
             writing.unlock();
         }
     }
 
-    /** Caller holds {@code writing}. */
-    private void write(ByteBuffer frames) throws IOException {
+    private void flushPending() throws IOException {
+        int length = pendingLength;
+        if (length == 0) return;
+        pendingLength = 0;
+        toSocket(pending, 0, length);
+    }
+
+    private void toSocket(byte[] bytes, int offset, int length) throws IOException {
         writeStart = System.nanoTime();
         try {
-            wakeups.write(out, frames.array(), frames.arrayOffset() + frames.position(), frames.remaining());
+            wakeups.write(out, bytes, offset, length);
         } finally {
             writeStart = 0;
         }
@@ -789,7 +834,7 @@ final class H2Connection implements Swept {
         try {
             write(H2FrameWriter.headers(streamId, prefixed(block), endStream, CHUNK));
         } finally {
-            writing.unlock();
+            unlockWriting();
         }
     }
 

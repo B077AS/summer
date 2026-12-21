@@ -68,6 +68,32 @@ class TlsTest {
 
     // ------------------------------------------------------------------ basics
 
+    @Test void tls12IsSpokenToo() throws Exception {
+        HttpServer s = start(WHO, basic());
+        try (Raw c = Raw.tls(s.port(), certs.client(null), "localhost", "TLSv1.2")) {
+            assertTrue(c.send(Raw.get("/")).read().text().startsWith("TLSv1.2|"));
+        }
+    }
+
+    /** The JDK's own client will not offer 1.1, so the hello is written by hand. */
+    @Test void tls11IsRefused() throws Exception {
+        HttpServer s = start(WHO, basic());
+        var body = new java.io.ByteArrayOutputStream();
+        body.write(new byte[] {3, 2});                                        // "I speak TLS 1.1"
+        body.write(new byte[32]);                                             // random
+        body.write(new byte[] {0, 0, 4, (byte) 0xc0, 9, (byte) 0xc0, 0x13, 1, 0});        // no session, two suites, no compression
+        body.write(new byte[] {0, 14, 0, 10, 0, 4, 0, 2, 0, 23, 0, 11, 0, 2, 1, 0});      // extensions: P-256, uncompressed points
+        byte[] hello = body.toByteArray();
+        try (java.net.Socket c = new java.net.Socket("127.0.0.1", s.port())) {
+            c.setSoTimeout(5000);
+            c.getOutputStream().write(new byte[] {22, 3, 2, 0, (byte) (hello.length + 4), 1, 0, 0, (byte) hello.length});
+            c.getOutputStream().write(hello);
+            byte[] answer = c.getInputStream().readNBytes(7);
+            assertTrue(answer.length == 0 || answer[0] == 21, "an alert or nothing, never a server hello: " + java.util.Arrays.toString(answer));
+            if (answer.length == 7) assertEquals(70, answer[6], "protocol_version");
+        }
+    }
+
     @Test void httpsServesRequestsAndTellsTheHandlerWhatTlsEstablished() throws Exception {
         HttpServer s = start(WHO, basic());
         try (Raw c = Raw.tls(s.port(), certs.client(null), "localhost")) {

@@ -12,8 +12,17 @@
     <name>Summer HTTP engine</name>
     <description>HTTP/1.1 engine: selector loops for I/O, virtual threads for handlers. JDK only, no runtime dependencies.</description>
 
+    <!-- jazzer-junit asks for an older JUnit: keep ours -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency><groupId>org.junit</groupId><artifactId>junit-bom</artifactId><version>${junit.version}</version><type>pom</type><scope>import</scope></dependency>
+        </dependencies>
+    </dependencyManagement>
+
     <!-- RULE: no runtime dependencies in this module. Everything below is test scope and must stay so. -->
     <dependencies>
+        <!-- coverage-guided fuzzing of HPACK and the two frame readers: see FuzzTargets -->
+        <dependency><groupId>com.code-intelligence</groupId><artifactId>jazzer-junit</artifactId><version>0.30.0</version><scope>test</scope></dependency>
         <!-- DifferentialTest compares our parser with these two. Test scope: users of summer-http never get them. -->
         <dependency><groupId>io.netty</groupId><artifactId>netty-codec-http</artifactId><version>4.2.22.Final</version><scope>test</scope></dependency>
         <dependency><groupId>io.netty</groupId><artifactId>netty-transport</artifactId><version>4.2.22.Final</version><scope>test</scope></dependency>

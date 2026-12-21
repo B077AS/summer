@@ -20,6 +20,7 @@ public final class Response {
     private final Headers headers = new Headers();
     private byte[] body = EMPTY;
     private BodyWriter streamWriter;
+    private boolean endless;                                 // an event stream: only shutdown or the client ends it
     private long streamLength = -1;
     private Path file;
     private long fileLength;
@@ -63,6 +64,7 @@ public final class Response {
 
     /** Streams a body of exactly {@code contentLength} bytes (Content-Length framing, no chunking); writing more or fewer closes the connection. */
     public Response stream(long contentLength, BodyWriter writer) {
+        endless = false;
         if (writer == null) throw new NullPointerException("writer");
         this.streamWriter = writer; this.streamLength = contentLength; this.body = EMPTY; this.file = null;
         return this;
@@ -91,7 +93,7 @@ public final class Response {
         java.util.Objects.requireNonNull(source);
         contentType("text/event-stream");
         setHeader("Cache-Control", "no-store");
-        return stream(out -> {
+        stream(out -> {
             try {
                 out.flush();
                 source.run(new EventStream(out));
@@ -99,6 +101,8 @@ public final class Response {
                 Thread.currentThread().interrupt();
             }
         });
+        endless = true;
+        return this;
     }
 
     /**
@@ -109,6 +113,8 @@ public final class Response {
 
     SocketHandler socket() { return socket; }
     BodyWriter streamWriter() { return streamWriter; }
+
+    boolean endless() { return endless; }
     long streamLength() { return streamLength; }
     Path file() { return file; }
     long fileLength() { return fileLength; }

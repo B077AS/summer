@@ -33,6 +33,7 @@ public final class HttpServer implements AutoCloseable {
     final ResponseSender sender;
     final TlsContexts tls;                                   // null without TLS
     final Set<Swept> swept = ConcurrentHashMap.newKeySet();
+    private final Set<Thread> eventStreams = new java.util.HashSet<>();      // guarded by itself
     private final ServerConfig cfg;
     private final ExecutorService ownedExecutor;
     private final ServerSocketChannel serverChannel;
@@ -107,6 +108,30 @@ public final class HttpServer implements AutoCloseable {
     public boolean reloadTls() { return tls != null && tls.reloadIfChanged(); }
 
     boolean isDraining() { return draining; }
+
+    /**
+     * Runs a streamed response body. An event stream has no end of its own, so {@link #close} interrupts its thread, which
+     * ends the stream properly instead of holding the shutdown until the grace period is over.
+     */
+    void writeBody(Response response, java.io.OutputStream out) throws IOException {
+        if (!response.endless()) {
+            response.streamWriter().writeTo(out);
+            return;
+        }
+        Thread self = Thread.currentThread();
+        synchronized (eventStreams) {
+            if (draining) return;
+            eventStreams.add(self);
+        }
+        try {
+            response.streamWriter().writeTo(out);
+        } finally {
+            synchronized (eventStreams) {
+                eventStreams.remove(self);
+                if (draining) Thread.interrupted();        // ours: the end of the response still has to be written
+            }
+        }
+    }
     void connectionClosed() { connections.decrementAndGet(); }
 
     /** A plaintext request on a TLS-enabled server that must not be served as is. */
@@ -300,6 +325,7 @@ public final class HttpServer implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         draining = true;
+        synchronized (eventStreams) { eventStreams.forEach(Thread::interrupt); }
         try { serverChannel.close(); } catch (IOException ignored) { }
         for (EventLoop l : loops) l.wakeup();
         long deadline = System.nanoTime() + cfg.shutdownGrace.toNanos();

@@ -13,6 +13,8 @@ import java.util.concurrent.locks.LockSupport;
  * enough, as it then asks again. So while a connection is writing, its two threads are woken every few milliseconds, and
  * the reader once more afterwards. A thread woken for nothing just parks again, which {@link LockSupport} always allows.
  * <p>
+ * This is <a href="https://bugs.openjdk.org/browse/JDK-8334574">JDK-8334574</a>; JDK 28 works around it itself.
+ * <p>
  * One instance per connection that reads and writes at once (HTTP/2, WebSocket). Idle connections are not touched, and
  * other systems do nothing here.
  */
