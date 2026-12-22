@@ -175,14 +175,28 @@ final class WiringWriter {
         if (hasInit(b) && b.scope != Node.Scope.REQUEST) init(b, type);
     }
 
-    private static boolean hasInit(Node b) {
-        return !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty();
+    /** The database component: told every row type and table, and started before what uses it. */
+    private boolean isDb(Node b) {
+        return b.typeElement != null && b.typeElement.getQualifiedName().contentEquals(Rows.DB);
+    }
+
+    private boolean hasInit(Node b) {
+        return !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty() || isDb(b);
     }
 
     private void init(Node b, String type) {
         methods.append("\n    private void init_").append(b.field).append('(').append(CORE).append("Container c, ").append(type).append(" component) {\n");
         boolean routing = b.kind != Node.Kind.JOBS;
         if (!routing) jobs(b);
+        if (isDb(b)) {
+            Set<TypeElement> rows = new LinkedHashSet<>(graph.rows);
+            rows.addAll(graph.repositories.rows);
+            for (var row : rows) methods.append("        ").append(Rows.generatedName(graph.env, row)).append(".register(component);\n");
+            for (var table : graph.repositories.tables) {
+                methods.append("        ").append(Entities.generatedName(graph.env, table, "_Table")).append(".register(component);\n");
+            }
+            methods.append("        c.onStart(").append(quote(b.name)).append(", component::ready);\n");
+        }
         for (Node controller : routing ? b.controllers : List.<Node>of()) {
             String method = "routes_" + controller.field;
             String condition = condition(controller);
@@ -253,8 +267,10 @@ final class WiringWriter {
             args.add("container.settings().under(\"web\")");
         }
         if (b.kind == Node.Kind.COMPONENT || b.kind == Node.Kind.ROUTER || b.kind == Node.Kind.JOBS) {
+            if (!b.transactional.isEmpty()) return "new " + Entities.generatedName(graph.env, b.typeElement, "_Tx") + args;
             return "new " + type(graph.types.erasure(b.type)) + args;
         }
+        if (b.kind == Node.Kind.REPOSITORY) return "new " + Entities.generatedName(graph.env, b.typeElement, "_Repo") + args;
         String owner = b.module == null
                 ? type(graph.types.erasure(b.element.getEnclosingElement().asType()))
                 : b.module.field;

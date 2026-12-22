@@ -672,7 +672,7 @@ final class PageCompiler {
         String of = e.attributes().get("of");
         if (of == null || !of.startsWith("{") || !of.endsWith("}")) throw new Problem(template, e.line(), "write <sm-pager of=\"{page}\"/>");
         Value page = value(of.substring(1, of.length() - 1), context, e.line());
-        if (!expression("", context).assignable(page.type(), PACKAGE + "Page")) throw new Problem(template, e.line(), "of= takes a Page");
+        if (!expression("", context).assignable(page.type(), "io.github.b077as.summer.core.Page")) throw new Problem(template, e.line(), "of= takes a Page");
         String target = e.attributes().get("target");
         line("h.pager(" + page.code() + ", " + (target == null ? "null" : WiringWriter.quote(target)) + ");");
     }

@@ -21,7 +21,7 @@ class PagesTest {
     @TempDir Path dir;
 
     private static final String IMPORTS = "import io.github.b077as.summer.web.*; import io.github.b077as.summer.pages.*; "
-            + "import io.github.b077as.summer.pages.Page; ";
+            + "import io.github.b077as.summer.core.Page; ";
 
     private static final String HOSTILE = "</script><script>alert(1)</script>\"'&{x}";
 

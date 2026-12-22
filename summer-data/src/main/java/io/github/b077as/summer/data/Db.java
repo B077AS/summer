@@ -1,0 +1,301 @@
+package io.github.b077as.summer.data;
+
+import io.github.b077as.summer.core.Component;
+import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.Page;
+import io.github.b077as.summer.core.PageRequest;
+
+import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * SQL with named parameters. {@code db.sql("select * from users where name like :name").bind("name", "a%").list(User.class)}.
+ * Values are always bound, never put into the text. Inside a {@link Transaction} every call uses its connection; outside,
+ * each takes one and gives it back.
+ */
+@Component
+public class Db {
+    /** Reads one row. */
+    @FunctionalInterface
+    public interface Reader<T> {
+        T read(Cursor row) throws SQLException;
+    }
+
+    private record Checked(String sql, String[] names) { }
+
+    private final Pool pool;
+    private final String mode;
+    private final boolean drop;
+    private final Path changes;
+    private final Path pending;
+    private final Map<Class<?>, Reader<?>> readers = new ConcurrentHashMap<>();
+    private final Map<Class<?>, Model<?>> models = new LinkedHashMap<>();
+    private final List<Checked> queries = new ArrayList<>();
+
+    public Db(Pool pool, @Config("db.schema") @Default("check") String schema, @Config("db.schema-drop") @Default("false") boolean drop,
+              @Config("db.changes") @Default("db/changes") String changes, @Config("db.pending") @Default("db/pending.sql") String pending) {
+        if (!Set.of("check", "apply", "off").contains(schema)) throw new IllegalArgumentException("db.schema is check, apply or off");
+        this.pool = pool;
+        this.mode = schema;
+        this.drop = drop;
+        this.changes = Path.of(changes);
+        this.pending = Path.of(pending);
+        basic(String.class, r -> r.text(1));
+        basic(Integer.class, r -> r.integer(1));
+        basic(Long.class, r -> r.whole(1));
+        basic(Double.class, r -> r.number(1));
+        basic(Boolean.class, r -> r.bool(1));
+        basic(BigDecimal.class, r -> r.decimal(1));
+        basic(UUID.class, r -> r.uuid(1));
+        basic(Instant.class, r -> r.instant(1));
+        basic(LocalDate.class, r -> r.date(1));
+        basic(LocalTime.class, r -> r.time(1));
+        basic(LocalDateTime.class, r -> r.dateTime(1));
+        basic(OffsetDateTime.class, r -> r.offset(1));
+    }
+
+    /** For code that does not use the container. */
+    public static Db of(Pool pool) { return new Db(pool, "off", false, "db/changes", "db/pending.sql"); }
+
+    private <T> void basic(Class<T> type, Reader<T> reader) { readers.put(type, reader); }
+
+    /** For the generated wiring: how a record is read. */
+    public <T> void register(Class<T> type, Reader<T> reader) { readers.put(type, reader); }
+
+    /** For the generated wiring: a table. */
+    public <T> void register(Model<T> model) {
+        models.put(model.type(), model);
+        readers.put(model.type(), model.reader());
+    }
+
+    /** For the generated wiring: a repository's query, to be tried against the database at startup. */
+    public void check(String sql, String... names) { queries.add(new Checked(sql, names)); }
+
+    /** For the generated wiring, once everything is registered: brings the schema up to date and tries every query. */
+    public void ready() {
+        if (!mode.equals("off")) new Schema(pool, List.copyOf(models.values()), models, mode.equals("apply"), drop, changes, pending).run();
+        for (Checked q : queries) {
+            Map<String, Object> bound = new LinkedHashMap<>();
+            for (String name : q.names()) bound.put(name, null);
+            NamedSql named = NamedSql.of(q.sql(), bound);
+            try (Connection c = pool.getConnection(); PreparedStatement s = c.prepareStatement(named.sql())) {
+                s.getParameterMetaData();           // PostgreSQL only looks at a statement when asked about it
+            } catch (SQLException e) {
+                throw DataException.of(q.sql(), e);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    <T> Model<T> model(Class<T> type) {
+        Model<?> model = models.get(type);
+        if (model == null) throw new DataException(type.getName() + " is not a registered @Table");
+        return (Model<T>) model;
+    }
+
+    public Sql sql(String text) { return new Sql(text); }
+
+    private static Object plain(Object value) {
+        Object v = value instanceof Optional<?> o ? o.orElse(null) : value;
+        return v instanceof Integer || v instanceof Short || v instanceof Byte ? ((Number) v).longValue() : v;
+    }
+
+    /**
+     * For generated code: fetches relations of rows already read, one query for each relation however many rows there are.
+     * Returns the rows, which for records are new ones.
+     */
+    public <T> List<T> load(List<T> rows, Class<T> type, String... names) {
+        if (rows.isEmpty()) return rows;
+        Model<T> model = model(type);
+        List<T> out = new ArrayList<>(rows);
+        for (String name : names) {
+            int at = -1;
+            for (int i = 0; i < model.relations().size(); i++) if (model.relations().get(i).name().equals(name)) at = i;
+            if (at < 0) throw new DataException(model.table() + " has no relation " + name);
+            relation(out, model, at, model.relations().get(at), model(model.relations().get(at).target()));
+        }
+        return out;
+    }
+
+    private <T, U> void relation(List<T> rows, Model<T> model, int at, Model.Relation relation, Model<U> target) {
+        List<Integer> mine = relation.many() ? model.keys() : relation.columns().stream().map(model::column).toList();
+        List<Integer> theirs = relation.many() ? relation.columns().stream().map(target::column).toList() : target.keys();
+        Set<List<Object>> wanted = new LinkedHashSet<>();
+        List<List<Object>> keys = new ArrayList<>(rows.size());
+        for (T row : rows) {
+            Object[] values = model.values().apply(row);
+            List<Object> key = Arrays.asList(mine.stream().map(i -> plain(values[i])).toArray());
+            keys.add(key);
+            if (!key.contains(null)) wanted.add(key);
+        }
+        Map<List<Object>, List<U>> found = new HashMap<>();
+        List<List<Object>> all = List.copyOf(wanted);
+        for (int from = 0; from < all.size(); from += 500) {
+            List<List<Object>> batch = all.subList(from, Math.min(all.size(), from + 500));
+            StringBuilder where = new StringBuilder();
+            for (int k = 0; k < batch.size(); k++) {
+                where.append(k == 0 ? "(" : " or (");
+                for (int c = 0; c < theirs.size(); c++) {
+                    where.append(c == 0 ? "" : " and ").append('"').append(target.fields().get(theirs.get(c)).name()).append("\" = :k").append(k).append('_').append(c);
+                }
+                where.append(')');
+            }
+            Sql sql = sql("select * from \"" + target.table() + "\" where " + where);
+            for (int k = 0; k < batch.size(); k++) for (int c = 0; c < theirs.size(); c++) sql.bind("k" + k + "_" + c, batch.get(k).get(c));
+            for (U row : sql.list(target.type())) {
+                Object[] values = target.values().apply(row);
+                found.computeIfAbsent(Arrays.asList(theirs.stream().map(i -> plain(values[i])).toArray()), x -> new ArrayList<>()).add(row);
+            }
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            List<U> match = found.getOrDefault(keys.get(i), List.of());
+            Object value = relation.many() ? Many.of(match) : One.of(match.isEmpty() ? null : match.getFirst());
+            rows.set(i, model.attach().apply(rows.get(i), at, value));
+        }
+    }
+
+    /** One statement being put together. Not for sharing between threads. */
+    public final class Sql {
+        private final String text;
+        private final Map<String, Object> bound = new LinkedHashMap<>();
+
+        private Sql(String text) { this.text = text; }
+
+        /** A collection becomes as many parameters as it has elements, for {@code in (:ids)}. */
+        public Sql bind(String name, Object value) {
+            bound.put(name, value);
+            return this;
+        }
+
+        /** Every row. A single column can be read as {@code String}, {@code Long} and the like. */
+        public <T> List<T> list(Class<T> type) { return query(text, reader(type), Integer.MAX_VALUE); }
+
+        public <T> List<T> list(Reader<T> reader) { return query(text, reader, Integer.MAX_VALUE); }
+
+        /** One page of the query's rows, and how many there are in all. The query should have an {@code order by}. */
+        public <T> Page<T> page(Class<T> type, PageRequest page) {
+            String inner = text.strip();
+            while (inner.endsWith(";")) inner = inner.substring(0, inner.length() - 1);
+            List<T> items = query(inner + "\nlimit " + page.size() + " offset " + page.offset(), reader(type), Integer.MAX_VALUE);
+            long total = query("select count(*) from (" + inner + "\n) summer_count", Db.this.<Long>reader(Long.class), 1).getFirst();
+            return new Page<>(items, page.number(), page.size(), total);
+        }
+
+        /** The one row, or empty. More than one is a mistake in the query. */
+        public <T> Optional<T> find(Class<T> type) {
+            List<T> found = query(text, reader(type), 2);
+            if (found.size() > 1) throw new DataException("more than one row for: " + text);
+            return found.isEmpty() ? Optional.empty() : Optional.ofNullable(found.getFirst());
+        }
+
+        /** The one row. */
+        public <T> T one(Class<T> type) {
+            return find(type).orElseThrow(() -> new DataException("no row for: " + text));
+        }
+
+        /** Runs an insert, update, delete or a schema statement, and says how many rows changed. */
+        public int update() {
+            NamedSql named = NamedSql.of(text, bound);
+            return run(text, c -> {
+                try (PreparedStatement s = c.prepareStatement(named.sql())) {
+                    set(s, named.values());
+                    return s.executeUpdate();
+                }
+            });
+        }
+
+        long insertReturningKey(String column) {
+            boolean h2 = pool.kind().equals("jdbc:h2");
+            NamedSql named = NamedSql.of(h2 ? text : text + " returning \"" + column + "\"", bound);
+            return run(text, c -> {
+                try (PreparedStatement s = h2 ? c.prepareStatement(named.sql(), new String[] {column}) : c.prepareStatement(named.sql())) {
+                    set(s, named.values());
+                    if (h2) s.executeUpdate();
+                    try (ResultSet key = h2 ? s.getGeneratedKeys() : s.executeQuery()) {
+                        if (!key.next()) throw new DataException("the database returned no key for: " + text);
+                        return key.getLong(1);
+                    }
+                }
+            });
+        }
+
+        private <T> List<T> query(String sql, Reader<T> reader, int most) {
+            NamedSql named = NamedSql.of(sql, bound);
+            return run(sql, c -> {
+                try (PreparedStatement s = c.prepareStatement(named.sql())) {
+                    set(s, named.values());
+                    try (ResultSet rows = s.executeQuery()) {
+                        Cursor cursor = new Cursor(rows, pool.sqlite());
+                        List<T> out = new ArrayList<>();
+                        while (out.size() < most && rows.next()) out.add(reader.read(cursor));
+                        return out;
+                    }
+                }
+            });
+        }
+    }
+
+    private interface Call<T> {
+        T with(Connection c) throws SQLException;
+    }
+
+    private <T> T run(String sql, Call<T> call) {
+        try {
+            Connection joined = Transaction.connection(pool);
+            if (joined != null) return call.with(joined);
+            try (Connection own = pool.getConnection()) {
+                return call.with(own);
+            }
+        } catch (SQLException e) {
+            throw DataException.of(sql, e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> Reader<T> reader(Class<T> type) {
+        Reader<?> reader = readers.get(type);
+        if (reader == null) throw new DataException("cannot read rows into " + type.getName() + ": put @Row on the record");
+        return (Reader<T>) reader;
+    }
+
+    private void set(PreparedStatement s, List<Object> values) throws SQLException {
+        for (int i = 0; i < values.size(); i++) s.setObject(i + 1, stored(values.get(i)));
+    }
+
+    /** What the driver is given. */
+    private Object stored(Object value) {
+        Object v = value instanceof Optional<?> o ? o.orElse(null) : value;
+        if (v instanceof Enum<?> e) return e.name();
+        if (v instanceof Instant i) v = i.atOffset(ZoneOffset.UTC);
+        if (pool.sqlite()) {
+            // one fixed form for each, so that comparing and sorting the text works
+            if (v instanceof OffsetDateTime o) return SqliteTime.instant(o);
+            if (v instanceof LocalDateTime d) return SqliteTime.LOCAL.format(d);
+            if (v instanceof LocalTime t) return SqliteTime.TIME.format(t);
+            if (v instanceof UUID || v instanceof LocalDate || v instanceof BigDecimal) return v.toString();
+        }
+        return v;
+    }
+}

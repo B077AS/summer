@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.b077as.summer</groupId>
+        <artifactId>summer-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>summer-data</artifactId>
+    <name>Summer data</name>
+    <description>A connection pool, plain SQL and rows mapped by generated code. The application brings the JDBC driver.</description>
+
+    <dependencies>
+        <!-- only for the annotation that says how One and Many look in JSON -->
+        <dependency><groupId>io.github.b077as</groupId><artifactId>json77</artifactId><version>${json77.version}</version><optional>true</optional></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-core</artifactId><version>${project.version}</version></dependency>
+    </dependencies>
+</project>

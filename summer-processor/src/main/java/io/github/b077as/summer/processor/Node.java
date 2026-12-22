@@ -12,7 +12,7 @@ import java.util.Set;
 
 /** A node of the dependency graph. Identity semantics on purpose: the graph has back references. */
 final class Node {
-    enum Kind { COMPONENT, PROVIDE, CONFIG, ROUTER, JOBS }
+    enum Kind { COMPONENT, PROVIDE, CONFIG, ROUTER, JOBS, REPOSITORY }
 
     enum Scope { SINGLETON, LAZY, EACH, REQUEST }
 
@@ -75,6 +75,8 @@ final class Node {
     /** For the router: resolvers by the erased name of the type they supply. */
     final java.util.Map<String, Node> resolvers = new java.util.TreeMap<>();
     String field;
+    /** Methods a generated subclass runs in a transaction. */
+    final List<ExecutableElement> transactional = new ArrayList<>();
 
     /** True if the wiring holds a {@code Provider} for this component rather than the instance. */
     boolean deferred() { return scope != Scope.SINGLETON; }

@@ -1,6 +1,6 @@
 package sample.view;
 
-import io.github.b077as.summer.pages.Page;
+import io.github.b077as.summer.core.Page;
 import io.github.b077as.summer.pages.View;
 import sample.model.Note;
 

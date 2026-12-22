@@ -1,9 +1,9 @@
-package io.github.b077as.summer.pages;
+package io.github.b077as.summer.core;
 
 import java.util.Iterator;
 import java.util.List;
 
-/** One page of a longer list. {@code number} starts at 1. {@code <sm-pager of="{orders}"/>} shows the links. */
+/** One page of a longer list. {@code number} starts at 1. The {@code <sm-pager>} of summer-pages shows the links. */
 public record Page<T>(List<T> items, int number, int size, long total) implements Iterable<T> {
     public Page {
         if (size < 1) throw new IllegalArgumentException("a page holds at least one item");

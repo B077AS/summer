@@ -1,6 +1,6 @@
 package sample.controller;
 
-import io.github.b077as.summer.pages.Page;
+import io.github.b077as.summer.core.Page;
 import io.github.b077as.summer.web.BadRequest;
 import io.github.b077as.summer.web.Controller;
 import io.github.b077as.summer.web.Delete;

@@ -47,6 +47,8 @@ final class Graph {
     private static final String CORE = "io.github.b077as.summer.core.";
 
     final ProcessingEnvironment env;
+    /** The {@code @Row} records, to be registered with {@code Db}. */
+    final java.util.Set<TypeElement> rows = new java.util.TreeSet<>(java.util.Comparator.comparing(t -> t.getQualifiedName().toString()));
     final Types types;
     final Elements elements;
     final TypeElement app;
@@ -61,9 +63,15 @@ final class Graph {
         this.types = env.getTypeUtils();
         this.elements = env.getElementUtils();
         this.app = app;
+        this.entities = new Entities(env);
+        this.repositories = new Repos(env, entities);
     }
 
-    boolean failed() { return failed; }
+    final Entities entities;
+    final Repos repositories;
+    private final Map<TypeElement, Node> repoNodes = new HashMap<>();
+
+    boolean failed() { return failed || entities.failed; }
 
     void error(Element at, String message) {
         failed = true;
@@ -178,7 +186,54 @@ final class Graph {
         if (order != null) b.order = order.value();
         conditions(t, b);
         lifecycle(b, t);
+        transactional(b, t);
         components.add(b);
+        return b;
+    }
+
+    private void transactional(Node b, TypeElement t) {
+        List<ExecutableElement> methods = TxSubclass.methods(env, t);
+        if (methods.isEmpty()) return;
+        if (t.getKind() != ElementKind.CLASS || t.getModifiers().contains(Modifier.FINAL)) {
+            error(t, "a class with @Tx methods cannot be final or a record: a subclass runs them in a transaction");
+        }
+        for (ExecutableElement m : methods) {
+            var modifiers = m.getModifiers();
+            if (modifiers.contains(Modifier.FINAL) || modifiers.contains(Modifier.STATIC) || modifiers.contains(Modifier.PRIVATE)) {
+                error(m, "a @Tx method cannot be private, static or final: a subclass overrides it");
+            } else if (!m.getTypeParameters().isEmpty()) {
+                error(m, "a @Tx method cannot be generic");
+            } else if (!modifiers.contains(Modifier.PUBLIC) && !samePackage(m) && !packageOf(m).equals(packageOf(t))) {
+                error(m, "a @Tx method inherited from another package must be public");
+            }
+            if (m.getThrownTypes().stream().anyMatch(x -> x.toString().equals("java.lang.Throwable"))) error(m, "a @Tx method cannot throw Throwable");
+        }
+        b.transactional.addAll(methods);
+    }
+
+    /** The node behind a repository interface, made the first time something asks for it. */
+    private Node repoNode(TypeElement t) {
+        Node existing = repoNodes.get(t);
+        if (existing != null) return existing;
+        TypeElement database = elements.getTypeElement(Rows.DB);
+        List<Node> dbs = database == null ? List.of() : candidates(database.asType());
+        if (dbs.size() != 1) {
+            error(t, "nothing would run " + t.getSimpleName() + ": add @Use(Database.class)");
+            return null;
+        }
+        if (!visible(t, t)) return null;
+        Node b = new Node();
+        b.kind = Node.Kind.REPOSITORY;
+        b.element = t;
+        b.typeElement = t;
+        b.type = t.asType();
+        b.name = decapitalize(t.getSimpleName().toString());
+        Node.Dep db = new Node.Dep(Node.Need.INSTANCE, database.asType(), null);
+        db.resolved.add(dbs.getFirst());
+        b.deps.add(db);
+        repoNodes.put(t, b);
+        components.add(b);
+        repositories.write(t, t);
         return b;
     }
 
@@ -218,6 +273,9 @@ final class Graph {
         if (self != null) b.conditions.addAll(self.conditions);
         else conditions(module, b);
         lifecycle(b, type);
+        if (!TxSubclass.methods(env, type).isEmpty()) {
+            error(m, "@Tx on " + type.getSimpleName() + " needs it to be a @Component: what a @Provide method returns cannot be intercepted");
+        }
         components.add(b);
     }
 
@@ -541,7 +599,7 @@ final class Graph {
     // ------------------------------------------------------------------ resolution
 
     private void resolve(Node b) {
-        if (b.kind == Node.Kind.CONFIG || b.kind == Node.Kind.ROUTER || b.kind == Node.Kind.JOBS) return;
+        if (b.kind == Node.Kind.CONFIG || b.kind == Node.Kind.ROUTER || b.kind == Node.Kind.JOBS || b.kind == Node.Kind.REPOSITORY) return;
         for (VariableElement p : b.callable.getParameters()) {
             Node.Dep d = dependency(b, p);
             if (d != null) b.deps.add(d);
@@ -639,6 +697,11 @@ final class Graph {
         }
         List<Node> out = new ArrayList<>();
         for (Node b : components) if (types.isAssignable(b.type, want)) out.add(b);
+        if (out.isEmpty() && ((DeclaredType) want).asElement() instanceof TypeElement t && t.getKind() == ElementKind.INTERFACE
+                && !t.getQualifiedName().contentEquals(Repos.REPO) && repositories.repoOf(want) != null) {
+            Node b = repoNode(t);
+            if (b != null) out.add(b);
+        }
         return out;
     }
 

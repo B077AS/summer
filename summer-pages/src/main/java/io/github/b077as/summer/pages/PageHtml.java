@@ -1,5 +1,6 @@
 package io.github.b077as.summer.pages;
 
+import io.github.b077as.summer.core.Page;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.Response;
 

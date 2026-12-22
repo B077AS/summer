@@ -1,5 +1,6 @@
 package io.github.b077as.summer.pages;
 
+import io.github.b077as.summer.core.Page;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.text.NumberFormat;

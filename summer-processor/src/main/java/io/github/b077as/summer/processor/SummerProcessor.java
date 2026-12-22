@@ -51,6 +51,7 @@ public final class SummerProcessor extends AbstractProcessor {
         if (!round.processingOver()) {
             misplaced(round);
             unscheduled(round);
+            undone(round);
         }
         if (done || round.processingOver()) return false;
         Set<TypeElement> found = new LinkedHashSet<>();
@@ -60,8 +61,10 @@ public final class SummerProcessor extends AbstractProcessor {
             }
         }
         views(round);
+        rows(round);
         saveDocs(round);
-        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET, ScheduledJobs.PACKAGE + "Job", ApiSpec.PACKAGE + "DocsFor")) {
+        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET, ScheduledJobs.PACKAGE + "Job", ApiSpec.PACKAGE + "DocsFor", Rows.ROW,
+                Entities.TABLE)) {
             TypeElement endpoint = processingEnv.getElementUtils().getAllTypeElements(annotation).stream().findFirst().orElse(null);
             if (endpoint == null) continue;
             for (Element e : round.getElementsAnnotatedWith(endpoint)) {   // a @Job method is inside a component found above
@@ -92,14 +95,26 @@ public final class SummerProcessor extends AbstractProcessor {
         }
         TypeElement app = apps.getFirst();
         Graph graph = new Graph(processingEnv, app);
+        for (TypeElement t : found) {
+            if (t.getAnnotationMirrors().stream().anyMatch(m -> m.getAnnotationType().toString().equals(Rows.ROW))) graph.rows.add(t);
+        }
         List<TypeElement> sorted = new ArrayList<>(found);
         sorted.sort((a, b) -> a.getQualifiedName().toString().compareTo(b.getQualifiedName().toString()));   // deterministic output
+        // every table of the application, whether or not a repository holds it: the schema is all of them
+        for (TypeElement t : sorted) {
+            if (Annotations.has(t, Entities.TABLE)) graph.repositories.register(graph.entities.of(t, t));
+        }
         graph.build(sorted);
         if (graph.failed()) return false;
 
         WiringWriter writer = new WiringWriter(processingEnv, graph);
         String source = writer.write();
         if (graph.failed()) return false;
+        for (TypeElement table : graph.repositories.tables) graph.entities.write(graph.entities.of(table, table));
+        for (TypeElement row : graph.repositories.rows) Rows.compile(processingEnv, row);
+        for (Node node : graph.ordered) {
+            if (!node.transactional.isEmpty()) TxSubclass.write(graph, node, writer::type);
+        }
         try {
             JavaFileObject file = processingEnv.getFiler().createSourceFile(writer.qualifiedName(), sorted.toArray(Element[]::new));
             try (Writer w = file.openWriter()) {
@@ -126,6 +141,14 @@ public final class SummerProcessor extends AbstractProcessor {
             } catch (IOException x) {
                 processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot compile the view: " + x.getMessage(), t);
             }
+        }
+    }
+
+    private void rows(RoundEnvironment round) {
+        TypeElement row = typeNamed(Rows.ROW);
+        if (row == null) return;
+        for (Element e : round.getElementsAnnotatedWith(row)) {
+            if (e instanceof TypeElement t) Rows.compile(processingEnv, t);
         }
     }
 
@@ -180,6 +203,27 @@ public final class SummerProcessor extends AbstractProcessor {
         }
     }
 
+    /** {@code @Query} and {@code @Tx} where nothing would act on them. */
+    private void undone(RoundEnvironment round) {
+        for (String name : List.of("Query", "Load")) {
+            TypeElement annotation = typeNamed(Rows.PACKAGE + name);
+            if (annotation == null) continue;
+            for (Element e : round.getElementsAnnotatedWith(annotation)) {
+                if (e.getEnclosingElement().getKind() != ElementKind.INTERFACE) {
+                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@" + name + " goes on a method of an interface that extends Repo", e);
+                }
+            }
+        }
+        TypeElement tx = typeNamed(TxSubclass.TX);
+        if (tx == null) return;
+        for (Element e : round.getElementsAnnotatedWith(tx)) {
+            if (e.getEnclosingElement() instanceof TypeElement owner && !owner.getModifiers().contains(Modifier.ABSTRACT) && !isSummerType(owner)) {
+                processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "nothing would start a transaction here: " + owner.getSimpleName()
+                        + " is not a @Component. Use Transaction.run", e);
+            }
+        }
+    }
+
     /** A schedule on a class that is not a component would never run. An abstract class hands it to its subclasses. */
     private void unscheduled(RoundEnvironment round) {
         for (Class<? extends Annotation> schedule : ScheduledJobs.SCHEDULES) {
@@ -200,7 +244,9 @@ public final class SummerProcessor extends AbstractProcessor {
                 && (t.getAnnotation(App.class) != null || t.getAnnotation(Component.class) != null || t.getAnnotation(Use.class) != null
                 || t.getAnnotation(Config.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null
                 || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null)
-                || t.getAnnotationMirrors().stream().anyMatch(m -> m.getAnnotationType().toString().equals(ApiSpec.PACKAGE + "DocsFor"));
+                || t.getAnnotationMirrors().stream().anyMatch(m -> m.getAnnotationType().toString().equals(ApiSpec.PACKAGE + "DocsFor")
+                || m.getAnnotationType().toString().equals(Rows.ROW)
+                || m.getAnnotationType().toString().equals(Entities.TABLE));
     }
 
     private TypeElement typeNamed(String name) {
