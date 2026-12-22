@@ -1,29 +1,24 @@
-package sample;
+package sample.repository;
 
 import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.Events;
-import lombok.RequiredArgsConstructor;
+import sample.model.Note;
 
-import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-/** Constructor injection, written by Lombok. */
+/** Where notes are kept: in memory here, in a database in a real application. */
 @Component
-@RequiredArgsConstructor
-public class Notes {
-    private final NotesConfig config;
-    private final Clock clock;
-    private final Events events;
+public class NotesRepository {
     private final List<Note> notes = new ArrayList<>();
     private long lastId;
 
-    public synchronized Note add(String text) {
-        if (notes.size() >= config.limit()) notes.removeFirst();
-        Note note = new Note(++lastId, text, clock.instant());
+    /** Stores a note, dropping the oldest ones so that no more than {@code limit} remain. */
+    public synchronized Note add(String text, Instant createdAt, int limit) {
+        while (!notes.isEmpty() && notes.size() >= limit) notes.removeFirst();
+        Note note = new Note(++lastId, text, createdAt);
         notes.add(note);
-        events.publish(new NoteAdded(note));
         return note;
     }
 

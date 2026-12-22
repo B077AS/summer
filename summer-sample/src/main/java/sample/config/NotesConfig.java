@@ -1,4 +1,4 @@
-package sample;
+package sample.config;
 
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;

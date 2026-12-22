@@ -1,4 +1,4 @@
-package sample;
+package sample.config;
 
 import io.github.b077as.summer.core.Module;
 import io.github.b077as.summer.core.Provide;
@@ -9,7 +9,7 @@ import java.time.Clock;
 @Module
 public class Factories {
     @Provide
-    static Clock clock() {
+    public static Clock clock() {
         return Clock.systemUTC();
     }
 }

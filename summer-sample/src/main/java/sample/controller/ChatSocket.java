@@ -1,4 +1,4 @@
-package sample;
+package sample.controller;
 
 import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.WebSocket;
@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code const s = new WebSocket("ws://localhost:8080/chat"); s.onmessage = e => console.log(e.data); s.onopen = () => s.send("hi")}
  */
 @Socket("/chat")
-public class Chat implements SocketHandler {
+public class ChatSocket implements SocketHandler {
     private final Set<WebSocket> people = ConcurrentHashMap.newKeySet();
 
     @Override
