@@ -8,7 +8,7 @@ import io.github.b077as.summer.core.Use;
  * {@link io.github.b077as.summer.http.Handler} component, configured by the {@code server.*} properties.
  */
 @Module
-@Use({WebServer.class, RequestLog.class, ServerSettings.class})
+@Use({LogBridge.class, WebServer.class, RequestLog.class, ServerSettings.class})
 public class ServerModule {
     private ServerModule() { }
 }

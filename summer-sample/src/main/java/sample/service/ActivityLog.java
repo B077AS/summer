@@ -2,15 +2,15 @@ package sample.service;
 
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.On;
-import lombok.extern.slf4j.Slf4j;
+import lombok.extern.java.Log;
 import sample.model.NoteAdded;
 
 /** Reacts to events without {@link NotesService} knowing about it. */
-@Slf4j
+@Log
 @Component
 public class ActivityLog {
     @On
     public void on(NoteAdded event) {
-        log.info("note {} added", event.note().id());
+        log.info("note " + event.note().id() + " added");
     }
 }

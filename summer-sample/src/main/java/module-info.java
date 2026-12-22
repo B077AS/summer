@@ -6,7 +6,7 @@ module io.github.b077as.summer.sample {
     requires io.github.b077as.summer.openapi;
     requires io.github.b077as.summer.pages;
     requires static lombok;
-    requires org.slf4j;
+    requires java.logging;     // Lombok's @Log; Summer sends it on to SLF4J
 
     opens sample.model to io.github.b077as.json;   // json77 reads and writes the records
 }
