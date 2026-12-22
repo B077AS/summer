@@ -551,6 +551,33 @@ class SessionsTest {
         }
     }
 
+    @Test void aTopicAndASocketCanBeLimited() throws Exception {
+        Compile c = compile("{FormLogin.class, ServerModule.class, Stomp.class}", API,
+                "@Socket(\"/who\") @Limit(value = 1, per = \"1h\") public class Who implements SocketHandler { }",
+                "@Component public class Chat { private final Stomp stomp; public Chat(Stomp stomp) { this.stomp = stomp; }"
+                        + " @Topic(\"/say\") @Limit(value = 2, per = \"1h\") void say(String text) { stomp.send(\"/topic/room\", text); } }");
+        try (Container app = c.app("t.MainWiring").property("server.port", "0").start()) {
+            int port = app.get(WebServer.class).port().orElseThrow();
+            String cookie = cookieOverTheWire(port);
+            var room = new Listener();
+            WebSocket socket = stomp(port, cookie, room);
+            frame(socket, "SUBSCRIBE\nid:1\ndestination:/topic/room\n\n");
+            for (int i = 0; i < 2; i++) {
+                frame(socket, "SEND\ndestination:/say\n\nhi" + i);
+                assertTrue(room.next().contains("hi" + i));
+            }
+            frame(socket, "SEND\ndestination:/say\n\nonce too often");
+            String refused = room.next();
+            assertTrue(refused.startsWith("ERROR"), refused);
+
+            connect(port, "/who", cookie, new Listener());
+            var again = org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.CompletionException.class,
+                    () -> connect(port, "/who", cookie, new Listener()));
+            var handshake = (java.net.http.WebSocketHandshakeException) again.getCause();
+            assertEquals(429, handshake.getResponse().statusCode());
+        }
+    }
+
     private static WebSocket stomp(int port, String cookie, Listener listener) throws Exception {
         WebSocket socket = connect(port, "/stomp", cookie, listener);
         frame(socket, "CONNECT\naccept-version:1.2\nhost:x\n\n");

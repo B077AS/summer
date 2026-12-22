@@ -82,7 +82,7 @@ public final class Router implements Handler {
 
     public void add(Method method, String path, Access access, Route route) {
         // without a guard nothing would enforce it: refusing to start is better than serving it open
-        if (guard == null && (access.login() || !access.roles().isEmpty() || !access.permission().isEmpty())) {
+        if (guard == null && (access.login() || !access.roles().isEmpty() || !access.permission().isEmpty() || access.limit() != null)) {
             throw new IllegalStateException(method + " " + path + " restricts its callers, and nothing enforces that: @Use(Security.class)");
         }
         Node node = root;

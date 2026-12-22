@@ -1,6 +1,7 @@
 package io.github.b077as.summer.processor;
 
 import io.github.b077as.json.processor.NativeHints;
+import io.github.b077as.summer.core.Converters;
 
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
@@ -13,6 +14,7 @@ import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.ElementFilter;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -147,9 +149,37 @@ final class Routes {
 
     /**
      * The access argument of a registration, with its comma, or nothing if no annotation speaks. A method's annotations
-     * replace those of its class.
+     * replace those of its class; {@code @Limit} does so on its own, and is counted under {@code route}.
      */
-    private String access(TypeElement type, ExecutableElement method) {
+    private String access(TypeElement type, ExecutableElement method, String route) {
+        String who = who(type, method);
+        Element at = method != null && annotation(method, SECURITY + "Limit") != null ? method : type;
+        AnnotationMirror limit = annotation(at, SECURITY + "Limit");
+        if (limit == null) return who;
+        if (!graph.guarded) graph.error(at, "nothing enforces this annotation: add @Use(Security.class) to the application");
+        int max = 0;
+        String per = "";
+        for (var entry : limit.getElementValues().entrySet()) {
+            if (entry.getKey().getSimpleName().contentEquals("value")) max = (Integer) entry.getValue().getValue();
+            else per = (String) entry.getValue().getValue();
+        }
+        long millis = 0;
+        try {
+            Duration time = Converters.DURATION.parse().apply(per);
+            // within what RateLimiter takes, and whole milliseconds because that is what is written
+            if (time.compareTo(Duration.ofDays(3650)) <= 0 && time.equals(Duration.ofMillis(time.toMillis()))) millis = time.toMillis();
+        } catch (RuntimeException unreadable) {
+            millis = 0;
+        }
+        if (max < 1 || millis < 1 || max > millis * 1000) {
+            graph.error(at, "@Limit is at least 1 call in a positive time such as 10s or 1h, and at most one a microsecond");
+            return who;
+        }
+        String base = who.isEmpty() ? WEB + "Access.UNSAID" : who.substring(0, who.length() - 2);
+        return base + ".limited(" + WiringWriter.quote(route.strip()) + ", " + max + ", " + millis + "L), ";
+    }
+
+    private String who(TypeElement type, ExecutableElement method) {
         Element at = method != null && restricts(method) ? method : type;
         if (!restricts(at)) return "";
         AnnotationMirror open = annotation(at, SECURITY + "Public");
@@ -210,7 +240,7 @@ final class Routes {
         String previous = taken.putIfAbsent(site + " SEND " + destination, holder.typeElement.getSimpleName().toString());
         if (previous != null) graph.error(method, "two @Topic methods for " + destination + ": " + previous + " and " + holder.typeElement.getSimpleName());
         if (graph.stomp == null) return;            // reported once, for the application
-        String access = access(holder.typeElement, method);
+        String access = access(holder.typeElement, method, site + " SEND " + destination);
         String check = !graph.guarded ? "" : "router.check("
                 + (access.isEmpty() ? WEB + "Access.UNSAID" : access.substring(0, access.length() - 2)) + ", "
                 + WiringWriter.quote(destination) + "); ";
@@ -229,7 +259,7 @@ final class Routes {
         else {
             String previous = taken.putIfAbsent(site + " GET" + (path.equals("/") ? "/" : path), type.getSimpleName().toString());
             if (previous != null) graph.error(type, "two routes for GET " + path + ": " + previous + " and " + type.getSimpleName());
-            out.append("        router.socket(").append(WiringWriter.quote(path)).append(", ").append(access(type, null))
+            out.append("        router.socket(").append(WiringWriter.quote(path)).append(", ").append(access(type, null, site + " GET " + path))
                     .append(holder.field).append(");\n");
             if (graph.guarded && isA(type.asType(), STOMP)) {
                 out.append("        ").append(holder.field).append(".authorize(destination -> router.check(")
@@ -376,7 +406,7 @@ final class Routes {
             statement = "call.json(" + invocation + ");";
         }
         out.append("        router.add(").append(HTTP).append("Method.").append(verb).append(", ").append(WiringWriter.quote(path))
-                .append(", ").append(access(controller.typeElement, method)).append("call -> {\n            ").append(statement).append("\n        });\n");
+                .append(", ").append(access(controller.typeElement, method, site + " " + shape)).append("call -> {\n            ").append(statement).append("\n        });\n");
     }
 
     /** The expression that supplies one parameter of a route, or null after reporting why there is none. */

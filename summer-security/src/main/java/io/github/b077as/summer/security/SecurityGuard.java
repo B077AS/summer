@@ -8,6 +8,7 @@ import io.github.b077as.summer.core.Start;
 import io.github.b077as.summer.core.Stop;
 import io.github.b077as.summer.http.Status;
 import io.github.b077as.summer.http.BodyWriter;
+import io.github.b077as.summer.http.CidrSet;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Method;
 import io.github.b077as.summer.http.Request;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Enforces the annotations and the {@link SecurityRules}. A test can ask it which routes are open:
@@ -47,6 +49,9 @@ public class SecurityGuard implements Guard {
 
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
 
+    /** The request at hand, or the one that opened the socket: where an open route's limit finds the client's address. */
+    private static final ScopedValue<Request> REQUEST = ScopedValue.newInstance();
+
     private record Declared(Method method, String path, Access access, String site) { }
 
     private final List<Authenticator> authenticators;
@@ -62,13 +67,19 @@ public class SecurityGuard implements Guard {
     /** How many of the rules open a login page: they count on whichever site serves the login. */
     private final int loginRules;
     private final Set<String> loginSites = ConcurrentHashMap.newKeySet();
+    private final RateLimiter limits;
+    private final CidrSet proxies;
+    private final AtomicBoolean proxyWarned = new AtomicBoolean();
 
     public SecurityGuard(List<Authenticator> authenticators, Optional<SecurityRules> rules, List<LoginPage> loginPages, Events events,
+                         RateLimiter limits, @Config("web.forwarded.trusted") @Default("") List<String> proxies,
                          @Config("security.default") @Default("login") SecurityDefault fallback,
                          @Config("security.strict-paths") @Default("true") boolean strictPaths,
                          @Config("security.socket.recheck") @Default("1m") Duration recheck) {
         this.authenticators = List.copyOf(authenticators);
         this.events = events;
+        this.limits = limits;
+        this.proxies = Web.proxies(proxies);
         Rules written = new Rules();
         for (LoginPage page : loginPages) if (!page.loginPage().isEmpty()) written.open(page.loginPage());
         this.loginRules = written.list().size();
@@ -82,6 +93,13 @@ public class SecurityGuard implements Guard {
 
     @Override public void around(Exchange exchange, String[] path, Filter.Next next) throws Exception {
         if (strictPaths) refuseAmbiguous(path);
+        ScopedValue.where(REQUEST, exchange.request()).<Void, Exception>call(() -> {
+            identified(exchange, path, next);
+            return null;
+        });
+    }
+
+    private void identified(Exchange exchange, String[] path, Filter.Next next) throws Exception {
         Filter.Next then = () -> {
             next.proceed();
             exchange.response().wrapStream(writer -> protect(writer, exchange.request()));
@@ -159,13 +177,37 @@ public class SecurityGuard implements Guard {
 
     @Override public void check(Access access, String[] path) {
         Rules.Rule rule = rule(path);
-        if (!needsLogin(access, rule)) return;
-        User user = Auth.userOrNull();
-        if (user == null) throw new Unauthorized("login required");
-        boolean allowed = permits(user, access.roles(), access.permission());
-        if (allowed && rule != null) allowed = permits(user, rule.roles, rule.permission) && cameBy(rule.by);
-        if (!allowed) {
-            throw new Forbidden("not allowed");
+        User user = null;
+        if (needsLogin(access, rule)) {
+            user = Auth.userOrNull();
+            if (user == null) throw new Unauthorized("login required");
+            boolean allowed = permits(user, access.roles(), access.permission());
+            if (allowed && rule != null) allowed = permits(user, rule.roles, rule.permission) && cameBy(rule.by);
+            if (!allowed) {
+                throw new Forbidden("not allowed");
+            }
+        }
+        if (access.limit() != null) count(access.limit(), user);   // last: a refused caller uses up nothing
+    }
+
+    /** By user where the route needed one anyway, else by address, so that a limit never causes a user to be looked up. */
+    private void count(Access.Limit limit, User user) {
+        String caller;
+        if (user != null) {
+            caller = "u:" + user.id();
+        } else {
+            Request request = REQUEST.isBound() ? REQUEST.get() : null;
+            caller = "a:" + (request == null ? "" : Web.network(Web.address(request, proxies)));
+            if (request != null) warnOfProxy(request);
+        }
+        limits.check("route:" + limit.route() + ' ' + caller, limit.max(), limit.per());
+    }
+
+    private void warnOfProxy(Request request) {
+        if (request.headers().first("X-Forwarded-For") != null && !proxies.contains(request.remoteAddress())
+                && proxyWarned.compareAndSet(false, true)) {
+            LOG.log(System.Logger.Level.WARNING, "security: a limit counts by address and a request came with X-Forwarded-For "
+                    + "from a peer not in web.forwarded.trusted. Behind a proxy that is not listed, all callers share one limit");
         }
     }
 
@@ -279,7 +321,7 @@ public class SecurityGuard implements Guard {
         }
 
         private void as(Call call) throws Exception {
-            ScopedValue.where(HOW, how).<Void, Exception>call(() -> {
+            ScopedValue.where(HOW, how).where(REQUEST, request).<Void, Exception>call(() -> {
                 Auth.as(user, call::run);
                 return null;
             });

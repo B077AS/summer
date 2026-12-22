@@ -4,35 +4,69 @@ import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.When;
 
 import java.time.Duration;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 
-/** Fixed windows in memory; past 100,000 keys the one used longest ago is forgotten. */
+/**
+ * A token bucket per key in memory, one number each. Past 100,000 keys those nearest to a full bucket are forgotten first,
+ * so a flood of new keys does not release a caller who is being refused.
+ */
 @Component
 @When(missing = RateLimiter.class)
 public class MemoryRateLimiter implements RateLimiter {
     private static final int LIMIT = 100_000;
 
-    private record Count(long until, int used) { }
+    /** For each key the time its bucket is full again, in nanoseconds since {@link #start}. */
+    private final ConcurrentHashMap<String, Long> full = new ConcurrentHashMap<>();
+    private final AtomicBoolean sweeping = new AtomicBoolean();
+    private final LongSupplier clock;
+    private final long start;
+    private final int limit;
 
-    private final Map<String, Count> counts = new LinkedHashMap<>(16, 0.75f, true) {
-        private static final long serialVersionUID = 1L;
+    public MemoryRateLimiter() { this(System::nanoTime, LIMIT); }
 
-        @Override protected boolean removeEldestEntry(Map.Entry<String, Count> eldest) { return size() > LIMIT; }
-    };
+    /** With a clock and a size a test chooses. */
+    static MemoryRateLimiter timed(LongSupplier clock, int limit) { return new MemoryRateLimiter(clock, limit); }
 
-    public MemoryRateLimiter() { }
+    private MemoryRateLimiter(LongSupplier clock, int limit) {
+        this.clock = clock;
+        this.start = clock.getAsLong();
+        this.limit = limit;
+    }
 
-    @Override public synchronized void check(String key, int max, Duration window) {
-        if (max < 1 || window.toMillis() < 1) throw new IllegalArgumentException("a limit is at least 1 in a positive time");
-        long now = System.currentTimeMillis();
-        Count count = counts.get(key);
-        if (count == null || count.until <= now) {
-            counts.put(key, new Count(now + window.toMillis(), 1));
-        } else if (count.used >= max) {
-            throw new TooManyAttempts((count.until - now + 999) / 1000, "too many requests, try again later");
-        } else {
-            counts.put(key, new Count(count.until, count.used + 1));
+    @Override public void check(String key, int max, Duration window) {
+        long interval = RateLimiter.interval(max, window);
+        long burst = interval * max;
+        long now = clock.getAsLong() - start;
+        long[] wait = new long[1];
+        full.compute(key, (k, before) -> {
+            long from = before == null ? now : Math.max(before, now);
+            if (from - now <= burst - interval) return from + interval;
+            wait[0] = from - now - (burst - interval);
+            return before;
+        });
+        if (wait[0] > 0) throw new TooManyAttempts((wait[0] + 999_999_999) / 1_000_000_000, "too many requests, try again later");
+        if (full.size() > limit && sweeping.compareAndSet(false, true)) {
+            try {
+                sweep(now);
+            } finally {
+                sweeping.set(false);
+            }
         }
     }
+
+    /** Full buckets hold nothing worth keeping; if that is not enough, the fullest go until a tenth is free. */
+    private void sweep(long now) {
+        full.values().removeIf(at -> at <= now);
+        int spare = full.size() - (limit - limit / 10);
+        if (spare <= 0) return;
+        long[] times = full.values().stream().mapToLong(Long::longValue).toArray();
+        Arrays.sort(times);
+        long last = times[Math.min(spare, times.length) - 1];
+        full.values().removeIf(at -> at <= last);
+    }
+
+    int size() { return full.size(); }
 }

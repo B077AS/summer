@@ -188,9 +188,9 @@ public final class SummerProcessor extends AbstractProcessor {
         }
     }
 
-    /** A security annotation where no route would carry it protects nothing, so it must not compile. */
+    /** A security annotation or {@code @Limit} where no route would carry it protects nothing, so it must not compile. */
     private void misplaced(RoundEnvironment round) {
-        for (String name : List.of("Public", "Allow", "Can")) {
+        for (String name : List.of("Public", "Allow", "Can", "Limit")) {
             TypeElement annotation = typeNamed(Routes.SECURITY + name);
             if (annotation == null) continue;
             for (Element e : round.getElementsAnnotatedWith(annotation)) {
@@ -198,7 +198,8 @@ public final class SummerProcessor extends AbstractProcessor {
                         && (Routes.isRoute(method) && Routes.isController(method.getEnclosingElement()) || Routes.isTopic(method));
                 if (!onRoute && !(e instanceof TypeElement && Routes.isEndpoint(e))) {
                     processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@" + name + " works on a @Controller, a @Socket "
-                            + "or a route method; here it would protect nothing. In other code call Auth.require(role)", e);
+                            + "or a route method; here it would protect nothing. In other code call "
+                            + (name.equals("Limit") ? "RateLimiter.check" : "Auth.require(role)"), e);
                 }
             }
         }
