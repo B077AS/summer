@@ -3,6 +3,9 @@ package io.github.b077as.summer.processor;
 import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.http.Handler;
 import io.github.b077as.summer.http.InProcess;
+import io.github.b077as.summer.security.JdbcLoginAttempts;
+import io.github.b077as.summer.security.LoginAttempts;
+import io.github.b077as.summer.security.MemoryLoginAttempts;
 import io.github.b077as.summer.security.Passwords;
 import io.github.b077as.summer.security.SecurityGuard;
 import io.github.b077as.summer.security.Sessions;
@@ -33,16 +36,18 @@ class SessionsTest {
     private static final String IMPORTS = "import io.github.b077as.summer.web.*; import io.github.b077as.summer.security.*; "
             + "import io.github.b077as.summer.http.*; import io.github.b077as.summer.stomp.*; import io.github.b077as.summer.starter.*; ";
 
-    private static final String ACCOUNT = "public record Account(String id, String passwordHash) implements User { }";
+    private static final String ACCOUNT = "public record Account(String id, String passwordHash, Set<String> roles) implements User {"
+            + " public Account(String id, String passwordHash) { this(id, passwordHash, Set.of()); } }";
 
     /** ann has an argon2id hash, bob a bcrypt one; both have the password "secret". It counts lookups by id. */
-    private static final String STORE = "@Component public class Accounts implements UserStore, java.util.function.Supplier<String> {"
+    private static final String STORE = "@Component public class Accounts implements UserStore, java.util.function.Supplier<String>, java.util.function.Consumer<String> {"
             + " private final Map<String, Account> all = new HashMap<>(); private int reads; private String moved = \"\";"
             + " public Accounts() { all.put(\"ann\", new Account(\"ann\", Passwords.hash(\"secret\")));"
             + "                    all.put(\"bob\", new Account(\"bob\", Passwords.bcrypt(\"secret\"))); }"
             + " public synchronized Optional<Account> byId(String id) { reads++; return Optional.ofNullable(all.get(id)); }"
             + " public Optional<Account> byLogin(String login) { return Optional.ofNullable(all.get(login)); }"
             + " public void rehashed(User user, String hash) { moved += user.id() + \":\" + hash.substring(0, 9) + \";\"; }"
+            + " public synchronized void accept(String role) { all.put(\"ann\", new Account(\"ann\", all.get(\"ann\").passwordHash(), Set.of(role))); }"
             + " public String get() { return reads + \" \" + moved; } }";
 
     private static final String API = "@Controller public class Api {"
@@ -302,6 +307,114 @@ class SessionsTest {
             }).get(10, TimeUnit.SECONDS);
             assertTrue(!lines.isEmpty() && lines.getFirst().equals("data: ann"), lines.toString());
             assertEquals("closed 1008", silent.next(), "nothing was sent either way, and the session ran out");
+        }
+    }
+
+    /** Two instances of one application, each with its own user list, sharing the database. */
+    private static final String DATABASE = "@io.github.b077as.summer.core.Module public class Database {"
+            + " @io.github.b077as.summer.core.Provide javax.sql.DataSource source(@io.github.b077as.summer.core.Config(\"db.url\") String url) {"
+            + " return io.github.b077as.summer.processor.TestDb.at(url); } }";
+
+    @Test void instancesShareLoginsLogoutsAndChanges() throws Exception {
+        Compile c = compile("{FormLogin.class, JdbcStores.class, Database.class}", API, DATABASE);
+        String url = TestDb.fresh();
+        try (Container one = c.app("t.MainWiring").property("db.url", url).property("security.users.cache", "1h").start();
+             Container two = c.app("t.MainWiring").property("db.url", url).property("security.users.cache", "1h").start()) {
+            Handler a = one.get(Handler.class);
+            Handler b = two.get(Handler.class);
+            String cookie = cookie(login(a, "ann", "secret"));
+            assertEquals("ann", me(b, cookie).text(), "logged in on one, known on the other");
+            me(b, cookie);
+            assertEquals("1 ", c.value(two, "t.Accounts"));
+            one.get(Sessions.class).forget("ann");
+            me(b, cookie);
+            me(b, cookie);
+            assertEquals("2 ", c.value(two, "t.Accounts"), "a change on one empties the cache of the other, once");
+            InProcess.post("/logout").header("Cookie", cookie).send(a);
+            assertEquals(401, me(b, cookie).status());
+            String other = cookie(login(a, "ann", "secret"));
+            two.get(Sessions.class).logoutAll("ann");
+            assertEquals(401, me(a, other).status());
+        }
+    }
+
+    @Test void parallelGuessesOnSeveralInstancesStopAtTheLimit() throws Exception {
+        String url = TestDb.fresh();
+        var one = new JdbcLoginAttempts(TestDb.at(url), 5, true);
+        var two = new JdbcLoginAttempts(TestDb.at(url), 5, true);
+        var allowed = new java.util.concurrent.atomic.AtomicInteger();
+        try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < 40; i++) {
+                var attempts = i % 2 == 0 ? one : two;
+                threads.submit(() -> {
+                    if (attempts.attempt("ann", "192.0.2.1", null) == 0) allowed.incrementAndGet();
+                });
+            }
+        }
+        assertEquals(5, allowed.get());
+    }
+
+    @Test void strangersCannotLockOutABrowserThatHasLoggedIn() {
+        String url = TestDb.fresh();
+        for (LoginAttempts attempts : List.of(new MemoryLoginAttempts(2), new JdbcLoginAttempts(TestDb.at(url), 2, true))) {
+            String name = attempts.getClass().getSimpleName();
+            assertEquals(0, attempts.attempt("ann", "192.0.2.1", "mine"), name);
+            attempts.succeeded("ann", "192.0.2.1", "mine");
+            for (int i = 0; i < 40; i++) assertEquals(0, attempts.attempt("ann", "198.51.100." + i, null), name);
+            assertTrue(attempts.attempt("ann", "203.0.113.1", null) > 0, name + ": a new browser waits");
+            assertTrue(attempts.attempt("ann", "203.0.113.1", "made-up") > 0, name + ": an unknown cookie buys nothing");
+            assertEquals(0, attempts.attempt("ann", "203.0.113.1", "mine"), name);
+            assertEquals(0, attempts.attempt("ann", "203.0.113.2", "mine"), name);
+            assertTrue(attempts.attempt("ann", "203.0.113.3", "mine") > 0, name + ": a stolen cookie has its own limit");
+            for (int i = 0; i < 2; i++) attempts.attempt("bob", "192.0.2.9", "mine");
+            assertTrue(attempts.attempt("bob", "192.0.2.9", "mine") > 0, name + ": trusted for ann, not for bob");
+        }
+    }
+
+    @Test void theDeviceCookieIsSetAtLoginAndKept() throws Exception {
+        Compile c = compile("FormLogin.class", API);
+        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "2").start()) {
+            Handler h = app.get(Handler.class);
+            String set = login(h, "ann", "secret").headers().all("Set-Cookie").get(1);
+            assertTrue(set.startsWith("__Host-device=") && set.contains("; Secure") && set.contains("; HttpOnly")
+                    && set.contains("; Max-Age=7776000"), set);
+            for (int i = 0; i < 40; i++) assertEquals(401, attempt(h, new InetSocketAddress("198.51.100." + i, 1), "ann", "no").status());
+            var home = new InetSocketAddress("192.0.2.77", 1);
+            assertEquals(429, attempt(h, home, "ann", "secret").status());
+            var known = InProcess.post("/login").from(home).header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Cookie", set.split(";")[0]).body("login=ann&password=secret").send(h);
+            assertEquals(204, known.status());
+        }
+    }
+
+    @Test void withoutBcryptHashesAFailureIsQuick() throws Exception {
+        Compile c = compile("FormLogin.class", API);
+        try (Container app = c.app("t.MainWiring").property("security.login.bcrypt", "false").start()) {
+            Handler h = app.get(Handler.class);
+            login(h, "eve", "no");
+            long started = System.nanoTime();
+            for (int i = 0; i < 3; i++) assertEquals(401, login(h, "eve" + i, "no").status());
+            long each = (System.nanoTime() - started) / 3_000_000;
+            assertTrue(each < 150, each + " ms");
+        }
+    }
+
+    @Test void aChangedRoleClosesTheSocket() throws Exception {
+        Compile c = compile("{FormLogin.class, ServerModule.class}", API,
+                "@Socket(\"/who\") public class Who implements SocketHandler {"
+                        + " public void message(io.github.b077as.summer.http.WebSocket s, String text) throws Exception { s.send(Auth.id()); } }");
+        for (boolean told : new boolean[]{true, false}) {
+            try (Container app = c.app("t.MainWiring").property("server.port", "0")
+                    .property("security.socket.recheck", told ? "1h" : "100ms").start()) {
+                int port = app.get(WebServer.class).port().orElseThrow();
+                var listener = new Listener();
+                WebSocket socket = connect(port, "/who", cookieOverTheWire(port), listener);
+                socket.sendText("?", true).join();
+                assertEquals("ann", listener.next());
+                c.change(app, "t.Accounts", "admin");
+                if (told) app.get(Sessions.class).forget("ann");
+                assertEquals("closed 1008", listener.next(), told ? "after forget" : "by the periodic check");
+            }
         }
     }
 

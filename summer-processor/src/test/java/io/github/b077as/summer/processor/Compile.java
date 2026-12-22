@@ -137,6 +137,11 @@ final class Compile {
     }
 
     /** The value of a component that implements {@code Supplier}: how test applications report what happened. */
+    @SuppressWarnings("unchecked")
+    void change(Container c, String type, String to) throws Exception {
+        ((java.util.function.Consumer<String>) c.get(type(type))).accept(to);
+    }
+
     Object value(Container c, String type) throws Exception {
         return ((Supplier<?>) c.get(type(type))).get();
     }

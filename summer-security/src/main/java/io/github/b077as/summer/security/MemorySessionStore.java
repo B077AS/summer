@@ -3,16 +3,16 @@ package io.github.b077as.summer.security;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.When;
 
+import java.util.Comparator;
 import java.util.HashMap;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * At most {@code PER_USER} sessions for one user, so that no account can push the others out, and {@code LIMIT} in all.
- * Past either, the one unused longest is dropped.
+ * Past either, the ones unused longest are dropped. Reading and touching take no shared lock.
  */
 @Component
 @When(missing = SessionStore.class)
@@ -20,8 +20,8 @@ public class MemorySessionStore implements SessionStore {
     static final int LIMIT = 100_000;
     static final int PER_USER = 50;
 
-    private final Map<String, Session> sessions = new LinkedHashMap<>(64, 0.75f, true);
-    private final Map<String, Set<String>> byUser = new HashMap<>();
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> byUser = new HashMap<>();   // guarded by this
 
     public MemorySessionStore() { }
 
@@ -30,25 +30,20 @@ public class MemorySessionStore implements SessionStore {
         Set<String> keys = byUser.computeIfAbsent(session.userId(), id -> new LinkedHashSet<>());
         keys.add(key);
         if (keys.size() > PER_USER) {
-            String oldest = null;
-            long used = Long.MAX_VALUE;
-            for (Map.Entry<String, Session> entry : sessions.entrySet()) {   // in order of use
-                if (keys.contains(entry.getKey()) && entry.getValue().used() < used) {
-                    oldest = entry.getKey();
-                    used = entry.getValue().used();
-                }
-            }
-            remove(oldest);
+            keys.stream().filter(k -> !k.equals(key))
+                    .min(Comparator.comparingLong((String k) -> sessions.get(k).used()))
+                    .ifPresent(this::remove);
         }
-        if (sessions.size() > LIMIT) {
-            Iterator<String> eldest = sessions.keySet().iterator();
-            remove(eldest.next());
+        if (sessions.size() > LIMIT) {   // a hundredth at once, so that a full store does not sort on every login
+            sessions.entrySet().stream().map(e -> Map.entry(e.getKey(), e.getValue().used()))
+                    .sorted(Map.Entry.comparingByValue()).limit(LIMIT / 100).toList()
+                    .forEach(e -> remove(e.getKey()));
         }
     }
 
-    @Override public synchronized Session get(String key) { return sessions.get(key); }
+    @Override public Session get(String key) { return sessions.get(key); }
 
-    @Override public synchronized void touch(String key, long used) {
+    @Override public void touch(String key, long used) {
         sessions.computeIfPresent(key, (k, s) -> new Session(s.userId(), s.created(), used));
     }
 

@@ -3,6 +3,8 @@ package io.github.b077as.summer.security;
 import io.github.b077as.summer.http.Status;
 import io.github.b077as.summer.web.HttpError;
 
+import java.util.Map;
+
 /** 429: too many failed logins. */
 public class TooManyAttempts extends HttpError {
     private static final long serialVersionUID = 1L;
@@ -15,4 +17,6 @@ public class TooManyAttempts extends HttpError {
     }
 
     public long retrySeconds() { return retrySeconds; }
+
+    @Override public Map<String, String> headers() { return Map.of("Retry-After", Long.toString(retrySeconds)); }
 }

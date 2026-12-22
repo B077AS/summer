@@ -236,6 +236,7 @@ public final class Router implements Handler {
         body.put("detail", detail);
         if (invalid != null) body.put("errors", invalid.violations());
         byte[] bytes = json.write(body);
+        error.headers().forEach(exchange.response()::setHeader);
         exchange.response().status(status).contentType("application/problem+json").body(bytes);
     }
 }

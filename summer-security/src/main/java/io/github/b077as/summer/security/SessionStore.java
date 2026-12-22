@@ -2,20 +2,23 @@ package io.github.b077as.summer.security;
 
 /**
  * Where sessions live. The default keeps them in memory: a restart logs everyone out, and a second instance does not know
- * them. Implement this to keep them elsewhere, such as a database that all instances share. A key is the hash of a
- * cookie, so what is stored opens nothing.
+ * them. {@link JdbcStores} keeps them in a database that all instances share, or implement this yourself. A key is the hash
+ * of a cookie, so what is stored opens nothing.
  */
 public interface SessionStore {
     /**
      * @param userId  whose session it is
      * @param created when the login happened, in epoch milliseconds
      * @param used    when it was last used
+     * @param version the user's, as {@link #changed} left it; a store used by one instance only leaves it 0
      */
-    record Session(String userId, long created, long used) { }
+    record Session(String userId, long created, long used, long version) {
+        public Session(String userId, long created, long used) { this(userId, created, used, 0); }
+    }
 
     void put(String key, Session session);
 
-    /** Null when there is none. */
+    /** Null when there is none. It is asked on every authenticated request, so keep it to one lookup. */
     Session get(String key);
 
     /**
@@ -27,4 +30,10 @@ public interface SessionStore {
     void remove(String key);
 
     void removeAll(String userId);
+
+    /**
+     * The application changed this user. A shared store gives {@link #get} a new {@code version} for them from now on,
+     * which is how the other instances learn that what they cached is old.
+     */
+    default void changed(String userId) { }
 }

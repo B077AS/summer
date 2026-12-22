@@ -1,0 +1,24 @@
+package io.github.b077as.summer.security;
+
+/**
+ * What happened, for an audit log. Listen with {@code @On}, to one kind or to all of them:
+ *
+ * <pre>{@code @On void audit(SecurityEvent event) { log.info(event.toString()); } }</pre>
+ *
+ * {@code method} is {@code password} (form login), {@code basic}, {@code token} or {@code api-key}. {@code login} is what a
+ * stranger typed, with control characters replaced: treat it as data. No event holds a password, key or token. A listener
+ * that throws is logged and changes nothing.
+ */
+public sealed interface SecurityEvent {
+    record LoggedIn(String userId, String method, String address) implements SecurityEvent { }
+
+    record LoginFailed(String login, String method, String address) implements SecurityEvent { }
+
+    /** Turned away without looking at the password. */
+    record LockedOut(String login, String method, String address, long seconds) implements SecurityEvent { }
+
+    record LoggedOut(String userId) implements SecurityEvent { }
+
+    /** A refresh token was presented a second time: somebody holds a copy. Its whole login has been ended. */
+    record TokenReused(String userId) implements SecurityEvent { }
+}

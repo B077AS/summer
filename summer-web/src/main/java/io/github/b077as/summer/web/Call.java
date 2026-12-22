@@ -90,38 +90,7 @@ public final class Call {
     }
 
     /** See {@link Client}. */
-    public Client client() {
-        Request request = request();
-        var proxies = router.options.trustedProxies();
-        String address = request.remoteAddress() instanceof InetSocketAddress peer && peer.getAddress() != null
-                ? peer.getAddress().getHostAddress() : "";
-        String scheme = request.isSecure() ? "https" : "http";
-        String host = Optional.ofNullable(request.headers().first("Host")).orElse("");
-        if (proxies.isEmpty() || !proxies.contains(request.remoteAddress())) return new Client(address, scheme, host);
-        List<String> chain = forwarded("X-Forwarded-For");
-        for (int i = chain.size() - 1; i >= 0; i--) {   // each proxy appends, so only the right end can be believed
-            String hop = chain.get(i);
-            if (!io.github.b077as.summer.http.CidrSet.isAddress(hop)) break;
-            address = hop;
-            if (!proxies.containsAddress(hop)) break;
-        }
-        List<String> protocols = forwarded("X-Forwarded-Proto");
-        if (!protocols.isEmpty()) {
-            String last = protocols.getLast().toLowerCase(Locale.ROOT);
-            if (last.equals("http") || last.equals("https")) scheme = last;
-        }
-        List<String> hosts = forwarded("X-Forwarded-Host");
-        if (!hosts.isEmpty() && hosts.getLast().matches("[A-Za-z0-9.\\-:\\[\\]]{1,255}")) host = hosts.getLast();
-        return new Client(address, scheme, host);
-    }
-
-    private List<String> forwarded(String header) {
-        List<String> out = new ArrayList<>();
-        for (String line : request().headers().all(header)) {
-            for (String item : line.split(",")) if (!item.isBlank()) out.add(item.strip());
-        }
-        return out;
-    }
+    public Client client() { return Client.of(request(), router.options.trustedProxies()); }
 
     private String mediaType() {
         String contentType = request().headers().first("Content-Type");
