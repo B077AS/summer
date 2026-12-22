@@ -11,9 +11,10 @@ public interface SessionStore {
      * @param created when the login happened, in epoch milliseconds
      * @param used    when it was last used
      * @param version the user's, as {@link #changed} left it; a store used by one instance only leaves it 0
+     * @param remembered the user asked to stay logged in: it lasts {@code security.session.remember}, idle or not
      */
-    record Session(String userId, long created, long used, long version) {
-        public Session(String userId, long created, long used) { this(userId, created, used, 0); }
+    record Session(String userId, long created, long used, long version, boolean remembered) {
+        public Session(String userId, long created, long used) { this(userId, created, used, 0, false); }
     }
 
     void put(String key, Session session);

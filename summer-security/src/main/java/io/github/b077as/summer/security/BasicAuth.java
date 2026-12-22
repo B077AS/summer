@@ -38,7 +38,7 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 @Component
 @Order(-950)
-@Use({Security.class, Logins.class})
+@Use({Security.class, Https.class, Logins.class})
 public class BasicAuth implements Authenticator, Filter {
     private static final int MAX_HEADER = 8192;
     private static final int REMEMBERED = 10_000;
@@ -49,6 +49,7 @@ public class BasicAuth implements Authenticator, Filter {
     private final Logins logins;
     private final UserStore users;
     private final Events events;
+    private final Https https;
     private final long cacheFor;
     private final CidrSet proxies;
     private final List<String> trustedOrigins;
@@ -56,13 +57,14 @@ public class BasicAuth implements Authenticator, Filter {
     private final Map<String, Right> remembered = new ConcurrentHashMap<>();
     private final ReentrantLock[] stripes = new ReentrantLock[STRIPES];
 
-    public BasicAuth(Logins logins, UserStore users, Events events,
+    public BasicAuth(Logins logins, UserStore users, Events events, Https https,
                      @Config("security.basic.cache") @Default("5m") Duration cache,
                      @Config("web.forwarded.trusted") @Default("") List<String> proxies,
                      @Config("security.trusted-origins") @Default("") List<String> trustedOrigins) {
         this.logins = logins;
         this.users = users;
         this.events = events;
+        this.https = https;
         this.cacheFor = cache.toMillis();
         this.proxies = Web.proxies(proxies);
         this.trustedOrigins = List.copyOf(trustedOrigins);
@@ -75,6 +77,7 @@ public class BasicAuth implements Authenticator, Filter {
     @Override public Optional<? extends User> authenticate(Request request) {
         String encoded = Web.authorization(request, "Basic");
         if (encoded == null) return Optional.empty();
+        https.check(request);
         String pair = decode(encoded);
         int colon = pair.indexOf(':');
         if (colon < 0) throw new Unauthorized("not a Basic credential");

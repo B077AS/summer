@@ -170,6 +170,41 @@ class TokensTest {
         return ((X509TrustManager) factory.getTrustManagers()[0]).getAcceptedIssuers()[0];
     }
 
+    // ------------------------------------------------------------------ HTTPS
+
+    @Test void credentialsNeedHttpsExceptOnThisMachine() throws Exception {
+        Compile c = compile("{BasicAuth.class, TokenLogin.class}", API, ACCOUNT, STORE);
+        var away = new InetSocketAddress("192.0.2.1", 5000);
+        var here = new InetSocketAddress("127.0.0.1", 5000);
+        var tls = new TlsInfo("TLSv1.3", "TLS_AES_128_GCM_SHA256", "http/1.1", "here", List.of());
+        String right = basic("ann", "secret");
+        try (Container app = c.app("t.MainWiring").property("web.forwarded.trusted", "10.0.0.1").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals(200, me(h, "Authorization", right).status(), "in process");
+            assertEquals(403, InProcess.get("/me").from(away).header("Authorization", right).send(h).status());
+            assertEquals(403, InProcess.post("/token").from(away).header("Content-Type", "application/x-www-form-urlencoded")
+                    .body("login=ann&password=secret").send(h).status());
+            assertEquals(200, InProcess.get("/me").from(away).tls(tls).header("Authorization", right).send(h).status());
+            for (String host : List.of("localhost:8080", "127.0.0.1", "[::1]:8080", "app.localhost")) {
+                assertEquals(200, InProcess.get("/me").from(here).header("Host", host).header("Authorization", right).send(h).status(), host);
+            }
+            // a proxy on this machine must not make the internet look local
+            for (String host : List.of("shop.example", "localhost.evil.example", "127.0.0.1.nip.io")) {
+                assertEquals(403, InProcess.get("/me").from(here).header("Host", host).header("Authorization", right).send(h).status(), host);
+            }
+            assertEquals(403, InProcess.get("/me").from(here).header("Host", "localhost").header("X-Forwarded-For", "192.0.2.1")
+                    .header("Authorization", right).send(h).status());
+            var proxy = new InetSocketAddress("10.0.0.1", 5000);
+            assertEquals(200, InProcess.get("/me").from(proxy).header("X-Forwarded-Proto", "https").header("Authorization", right).send(h).status());
+            assertEquals(403, InProcess.get("/me").from(proxy).header("X-Forwarded-Proto", "http").header("Authorization", right).send(h).status());
+            assertEquals(403, InProcess.get("/me").from(away).header("X-Forwarded-Proto", "https").header("Authorization", right).send(h).status(),
+                    "only a listed proxy is believed");
+        }
+        try (Container app = c.app("t.MainWiring").property("security.require-https", "false").start()) {
+            assertEquals(200, InProcess.get("/me").from(away).header("Authorization", right).send(app.get(Handler.class)).status());
+        }
+    }
+
     // ------------------------------------------------------------------ tokens
 
     @Test void tokensAreIssuedRefreshedAndEnded() throws Exception {

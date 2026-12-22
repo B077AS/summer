@@ -33,7 +33,7 @@ import java.util.Optional;
  */
 @Component
 @Order(-900)
-@Use({Security.class, Users.class, Logins.class, MemorySessionStore.class})
+@Use({Security.class, Https.class, Users.class, Logins.class, MemorySessionStore.class})
 public class Sessions implements Authenticator, Filter {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
     private static final ScopedValue<Exchange> CURRENT = ScopedValue.newInstance();
@@ -46,13 +46,16 @@ public class Sessions implements Authenticator, Filter {
     private final Events events;
     private final long idle;
     private final long lifetime;
+    private final long remember;
     private final boolean secureCookie;
     private final CidrSet proxies;
     private final List<String> trustedOrigins;
+    private final Https https;
 
-    public Sessions(Users users, Logins logins, SessionStore store, Events events,
+    public Sessions(Users users, Logins logins, SessionStore store, Events events, Https https,
                     @Config("security.session.idle") @Default("30m") Duration idle,
                     @Config("security.session.lifetime") @Default("12h") Duration lifetime,
+                    @Config("security.session.remember") @Default("30d") Duration remember,
                     @Config("security.session.secure-cookie") @Default("true") boolean secureCookie,
                     @Config("web.forwarded.trusted") @Default("") List<String> proxies,
                     @Config("security.trusted-origins") @Default("") List<String> trustedOrigins) {
@@ -60,8 +63,10 @@ public class Sessions implements Authenticator, Filter {
         this.logins = logins;
         this.store = store;
         this.events = events;
+        this.https = https;
         this.idle = idle.toMillis();
         this.lifetime = lifetime.toMillis();
+        this.remember = remember.toMillis();
         this.secureCookie = secureCookie;
         this.proxies = Web.proxies(proxies);
         this.trustedOrigins = List.copyOf(trustedOrigins);
@@ -83,11 +88,14 @@ public class Sessions implements Authenticator, Filter {
     private Optional<? extends User> session(Request request, boolean activity) {
         String token = cookie(request, cookieName());
         if (token == null) return Optional.empty();
+        https.check(request);
         String key = Secrets.sha256(token);
         SessionStore.Session session = store.get(key);
         if (session == null) return Optional.empty();
         long now = System.currentTimeMillis();
-        if (now - session.used() > idle || now - session.created() > lifetime) {
+        boolean over = session.remembered() ? now - session.created() > remember
+                : now - session.used() > idle || now - session.created() > lifetime;
+        if (over) {
             store.remove(key);
             return Optional.empty();
         }
@@ -119,13 +127,23 @@ public class Sessions implements Authenticator, Filter {
      * @throws TooManyAttempts after too many failures
      */
     public User login(String login, String password, Client client) {
+        return login(login, password, client, false);
+    }
+
+    /**
+     * As the others; with {@code stay} the session survives closing the browser and is not ended by being idle, for
+     * {@code security.session.remember} (30 days; 0 turns it off). Logging out ends it like any other. For something
+     * that matters, such as changing a password, ask for the password again.
+     */
+    public User login(String login, String password, Client client, boolean stay) {
         Exchange exchange = current();
+        https.check(exchange.request());
         Web.refuseOtherSites(exchange.request(), trustedOrigins);
         String address = client != null ? client.address() : Web.address(exchange.request(), proxies);
         String device = cookie(exchange.request(), deviceName());
         if (device == null) device = Secrets.random(32);
         User user = logins.check(login, password, address, Secrets.sha256(device), "password").user();
-        start(user);
+        start(user, stay);
         SetCookie known = SetCookie.of(deviceName(), device).maxAge(DEVICE_KEPT);
         if (!secureCookie) known.insecure();
         known.addTo(exchange.response());
@@ -134,12 +152,21 @@ public class Sessions implements Authenticator, Filter {
 
     /** Starts a session for a user you have identified some other way, such as right after they signed up. */
     public void start(User user) {
+        start(user, false);
+    }
+
+    /** As {@link #start(User)}; {@code stay} as in {@link #login(String, String, Client, boolean)}. */
+    public void start(User user, boolean stay) {
+        boolean remembered = stay && remember > 0;
         Exchange exchange = current();
         end(exchange.request());   // a cookie that existed before the login is worth nothing after it
         String token = Secrets.random(32);
         long now = System.currentTimeMillis();
-        store.put(Secrets.sha256(token), new SessionStore.Session(user.id(), now, now));
-        cookie(token).addTo(exchange.response());
+        store.put(Secrets.sha256(token), new SessionStore.Session(user.id(), now, now, 0, remembered));
+        SetCookie issued = cookie(token);
+        if (remembered) issued.maxAge(Duration.ofMillis(remember));
+        issued.addTo(exchange.response());
+        users.closeSockets(user.id());   // a session this login pushed out takes its sockets with it
         Audit.publish(events, new SecurityEvent.LoggedIn(user.id(), "password", Web.address(exchange.request(), proxies)));
     }
 

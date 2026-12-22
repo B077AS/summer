@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 
 /**
  * {@code @Use(FormLogin.class)} adds {@code POST /login} (form fields {@code login}, {@code password} and optionally
- * {@code next}) and {@code POST /logout}. It needs a {@link UserStore}.
+ * {@code next} and {@code remember}, a checkbox to stay logged in) and {@code POST /logout}. It needs a {@link UserStore}.
  * <p>
  * The login page is the application's own, at {@code security.login.page} ({@code /login}), and open without saying so. A
  * browser that asks for a protected page is sent there with {@code ?next=}; a form there without an {@code action} posts
@@ -71,7 +71,8 @@ public class FormLogin implements Filter, LoginPage {
     public void login(Form form, Optional<String> next, Client client, Request request, Response response) {
         String wanted = form.field("next").or(() -> next).filter(n -> LOCAL.matcher(n).matches()).orElse(null);
         try {
-            sessions.login(form.field("login").orElse(""), form.field("password").orElse(""), client);
+            boolean stay = form.field("remember").filter(v -> !v.equals("false")).isPresent();
+            sessions.login(form.field("login").orElse(""), form.field("password").orElse(""), client, stay);
         } catch (Unauthorized e) {
             if (!browser(request) || page.isEmpty()) throw e;
             response.status(Status.SEE_OTHER).setHeader("Location",

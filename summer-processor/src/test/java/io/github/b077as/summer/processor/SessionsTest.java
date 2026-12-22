@@ -157,7 +157,7 @@ class SessionsTest {
 
     @Test void guessingStopsAfterAFewTries() throws Exception {
         Compile c = compile("FormLogin.class", API);
-        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "3").start()) {
+        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "3").property("security.require-https", "false").start()) {
             Handler h = app.get(Handler.class);
             var here = new InetSocketAddress("192.0.2.1", 5000);
             var elsewhere = new InetSocketAddress("192.0.2.2", 5000);
@@ -266,7 +266,7 @@ class SessionsTest {
 
     @Test void whatIsTooLongIsNeitherKeptNorHashedAndAnIpv6NetworkCountsAsOne() throws Exception {
         Compile c = compile("FormLogin.class", API);
-        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "3").start()) {
+        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "3").property("security.require-https", "false").start()) {
             Handler h = app.get(Handler.class);
             assertEquals(401, login(h, "a".repeat(10_000), "x").status());
             for (int i = 1; i <= 3; i++) assertEquals(401, attempt(h, new InetSocketAddress("2001:db8::" + i, 1), "ann", "no").status());
@@ -276,7 +276,7 @@ class SessionsTest {
     }
 
     @Test void oneAccountCannotCrowdOutTheOthers() {
-        var store = new io.github.b077as.summer.security.MemorySessionStore();
+        var store = new io.github.b077as.summer.security.MemorySessionStore(50);
         store.put("victim", new io.github.b077as.summer.security.SessionStore.Session("v", 0, 0));
         for (int i = 0; i < 200; i++) store.put("k" + i, new io.github.b077as.summer.security.SessionStore.Session("greedy", i, i));
         assertTrue(store.get("victim") != null && store.get("k199") != null && store.get("k0") == null);
@@ -373,7 +373,7 @@ class SessionsTest {
 
     @Test void theDeviceCookieIsSetAtLoginAndKept() throws Exception {
         Compile c = compile("FormLogin.class", API);
-        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "2").start()) {
+        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "2").property("security.require-https", "false").start()) {
             Handler h = app.get(Handler.class);
             String set = login(h, "ann", "secret").headers().all("Set-Cookie").get(1);
             assertTrue(set.startsWith("__Host-device=") && set.contains("; Secure") && set.contains("; HttpOnly")
@@ -414,6 +414,53 @@ class SessionsTest {
                 c.change(app, "t.Accounts", "admin");
                 if (told) app.get(Sessions.class).forget("ann");
                 assertEquals("closed 1008", listener.next(), told ? "after forget" : "by the periodic check");
+            }
+        }
+    }
+
+    @Test void stayingLoggedInOutlastsIdlingButNotLoggingOut() throws Exception {
+        Compile c = compile("{FormLogin.class, JdbcStores.class, Database.class}", API, DATABASE);
+        Compile memory = compile("FormLogin.class", API);
+        for (Compile app_ : List.of(memory, c)) {
+            var builder = app_.app("t.MainWiring").property("security.session.idle", "200ms")
+                    .property("security.session.remember", "2s");
+            if (app_ == c) builder.property("db.url", TestDb.fresh());
+            try (Container app = builder.start()) {
+                Handler h = app.get(Handler.class);
+                var short_ = login(h, "ann", "secret");
+                var stayed = InProcess.post("/login").header("Content-Type", "application/x-www-form-urlencoded")
+                        .body("login=ann&password=secret&remember=on").send(h);
+                assertTrue(!short_.header("Set-Cookie").contains("Max-Age"), short_.header("Set-Cookie"));
+                assertTrue(stayed.header("Set-Cookie").contains("; Max-Age=2;"), stayed.header("Set-Cookie"));
+                Thread.sleep(500);
+                assertEquals(401, me(h, cookie(short_)).status());
+                assertEquals(200, me(h, cookie(stayed)).status());
+                app.get(Sessions.class).logoutAll("ann");
+                assertEquals(401, me(h, cookie(stayed)).status());
+                String again = cookie(InProcess.post("/login").header("Content-Type", "application/x-www-form-urlencoded")
+                        .body("login=ann&password=secret&remember=on").send(h));
+                Thread.sleep(2200);
+                assertEquals(401, me(h, again).status(), "remembering ends too");
+            }
+        }
+    }
+
+    @Test void aNewLoginPushesOutTheOldestPastTheLimit() throws Exception {
+        Compile c = compile("{FormLogin.class, JdbcStores.class, Database.class}", API, DATABASE);
+        Compile memory = compile("FormLogin.class", API);
+        for (Compile app_ : List.of(memory, c)) {
+            var builder = app_.app("t.MainWiring").property("security.session.max-per-user", "2");
+            if (app_ == c) builder.property("db.url", TestDb.fresh());
+            try (Container app = builder.start()) {
+                Handler h = app.get(Handler.class);
+                String first = cookie(login(h, "ann", "secret"));
+                Thread.sleep(20);
+                String second = cookie(login(h, "ann", "secret"));
+                Thread.sleep(20);
+                String third = cookie(login(h, "ann", "secret"));
+                assertEquals(401, me(h, first).status());
+                assertEquals(200, me(h, second).status());
+                assertEquals(200, me(h, third).status());
             }
         }
     }

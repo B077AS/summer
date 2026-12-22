@@ -1,6 +1,8 @@
 package io.github.b077as.summer.security;
 
 import io.github.b077as.summer.core.Component;
+import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.When;
 
 import java.util.Comparator;
@@ -11,25 +13,28 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * At most {@code PER_USER} sessions for one user, so that no account can push the others out, and {@code LIMIT} in all.
- * Past either, the ones unused longest are dropped. Reading and touching take no shared lock.
+ * At most {@code security.session.max-per-user} sessions for one user (50; 1 means a new login ends the previous one),
+ * so that no account can push the others out, and {@code LIMIT} in all. Past either, the ones unused longest are dropped. Reading and touching take no shared lock.
  */
 @Component
 @When(missing = SessionStore.class)
 public class MemorySessionStore implements SessionStore {
     static final int LIMIT = 100_000;
-    static final int PER_USER = 50;
+    private final int perUser;
 
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> byUser = new HashMap<>();   // guarded by this
 
-    public MemorySessionStore() { }
+    public MemorySessionStore(@Config("security.session.max-per-user") @Default("50") int perUser) {
+        if (perUser < 1) throw new IllegalArgumentException("security.session.max-per-user is at least 1");
+        this.perUser = perUser;
+    }
 
     @Override public synchronized void put(String key, Session session) {
         sessions.put(key, session);
         Set<String> keys = byUser.computeIfAbsent(session.userId(), id -> new LinkedHashSet<>());
         keys.add(key);
-        if (keys.size() > PER_USER) {
+        if (keys.size() > perUser) {
             keys.stream().filter(k -> !k.equals(key))
                     .min(Comparator.comparingLong((String k) -> sessions.get(k).used()))
                     .ifPresent(this::remove);
@@ -44,7 +49,7 @@ public class MemorySessionStore implements SessionStore {
     @Override public Session get(String key) { return sessions.get(key); }
 
     @Override public void touch(String key, long used) {
-        sessions.computeIfPresent(key, (k, s) -> new Session(s.userId(), s.created(), used));
+        sessions.computeIfPresent(key, (k, s) -> new Session(s.userId(), s.created(), used, s.version(), s.remembered()));
     }
 
     @Override public synchronized void remove(String key) {

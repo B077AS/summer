@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
  */
 @Component
 @Order(-950)
-@Use(Security.class)
+@Use({Security.class, Https.class})
 public class ApiKeys implements Authenticator {
     private static final Pattern SHAPE = Pattern.compile("key_[A-Za-z0-9_-]{43}");
 
@@ -31,13 +31,15 @@ public class ApiKeys implements Authenticator {
 
     private final ApiKeyStore store;
     private final Events events;
+    private final Https https;
     private final String header;
     private final CidrSet proxies;
 
-    public ApiKeys(ApiKeyStore store, Events events, @Config("security.api-keys.header") @Default("X-API-Key") String header,
+    public ApiKeys(ApiKeyStore store, Events events, Https https, @Config("security.api-keys.header") @Default("X-API-Key") String header,
                    @Config("web.forwarded.trusted") @Default("") List<String> proxies) {
         this.store = store;
         this.events = events;
+        this.https = https;
         this.header = header;
         this.proxies = Web.proxies(proxies);
     }
@@ -52,6 +54,7 @@ public class ApiKeys implements Authenticator {
     @Override public Optional<? extends User> authenticate(Request request) {
         List<String> sent = request.headers().all(header);
         if (sent.isEmpty()) return Optional.empty();
+        https.check(request);
         if (sent.size() == 1 && SHAPE.matcher(sent.getFirst()).matches()) {
             Optional<? extends User> user = store.byKeyHash(hash(sent.getFirst()));
             if (user.isPresent()) return user;

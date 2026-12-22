@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
  */
 @Component
 @Order(-950)
-@Use({Security.class, Users.class, Logins.class, MemoryRefreshStore.class})
+@Use({Security.class, Https.class, Users.class, Logins.class, MemoryRefreshStore.class})
 public class Tokens implements Authenticator, Filter {
     private static final Pattern REFRESH = Pattern.compile("([A-Za-z0-9_-]{22})\\.([A-Za-z0-9_-]{43})");
 
@@ -44,12 +44,13 @@ public class Tokens implements Authenticator, Filter {
     private final Logins logins;
     private final RefreshStore store;
     private final Events events;
+    private final Https https;
     private final Jwt jwt;
     private final long accessSeconds;
     private final long refreshMillis;
     private final CidrSet proxies;
 
-    public Tokens(Users users, Logins logins, RefreshStore store, Events events,
+    public Tokens(Users users, Logins logins, RefreshStore store, Events events, Https https,
                   @Config("security.jwt.algorithm") @Default("HS256") String algorithm,
                   @Config("security.jwt.secret") @Default("") String secret,
                   @Config("security.jwt.private-key") @Default("") String privateKey,
@@ -63,6 +64,7 @@ public class Tokens implements Authenticator, Filter {
         this.logins = logins;
         this.store = store;
         this.events = events;
+        this.https = https;
         this.jwt = new Jwt(algorithm, secret, privateKey, publicKey, issuer, audience);
         this.accessSeconds = accessLifetime.toSeconds();
         this.refreshMillis = refreshLifetime.toMillis();
@@ -75,19 +77,21 @@ public class Tokens implements Authenticator, Filter {
     @Override public Optional<? extends User> authenticate(Request request) {
         String token = Web.authorization(request, "Bearer");
         // something else's opaque token is another Authenticator's business
-        if (token == null || token.indexOf('.') < 0) return Optional.empty();
+        if (token == null || token.indexOf('.') < 0 || jwt.foreign(token)) return Optional.empty();
+        https.check(request);
         return users.byId(jwt.subject(token, System.currentTimeMillis() / 1000));
     }
 
     @Override public void filter(Exchange exchange, Next next) throws Exception {
         next.proceed();
-        if (exchange.response().status() == Status.UNAUTHORIZED.code()) exchange.response().header("WWW-Authenticate", "Bearer");
+        if (exchange.response().status() == Status.UNAUTHORIZED.code()) exchange.response().setHeader("WWW-Authenticate", "Bearer");
     }
 
     // ------------------------------------------------------------------ issuing
 
     /** Checks the password and issues tokens, with the limits of every other login. */
     public Issued login(String login, String password, Request request) {
+        https.check(request);
         String address = Web.address(request, proxies);
         User user = logins.check(login, password, address, null, "token").user();
         Issued issued = issue(user);

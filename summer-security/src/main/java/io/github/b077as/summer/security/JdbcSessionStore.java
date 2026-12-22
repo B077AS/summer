@@ -20,42 +20,47 @@ public class JdbcSessionStore implements SessionStore {
     private static final long PURGE_EVERY = 10 * 60_000L;
 
     private final Jdbc jdbc;
-    private final long lifetime;
+    private final long longest;
+    private final int perUser;
     private final AtomicLong purged = new AtomicLong();
 
     public JdbcSessionStore(DataSource source, @Config("security.session.lifetime") @Default("12h") Duration lifetime,
+                            @Config("security.session.remember") @Default("30d") Duration remember,
+                            @Config("security.session.max-per-user") @Default("50") int perUser,
                             @Config("security.jdbc.create-tables") @Default("true") boolean create) {
         this.jdbc = new Jdbc(source);
-        this.lifetime = lifetime.toMillis();
+        this.longest = Math.max(lifetime.toMillis(), remember.toMillis());
+        if (perUser < 1) throw new IllegalArgumentException("security.session.max-per-user is at least 1");
+        this.perUser = perUser;
         if (create) {
             jdbc.create("summer_sessions", "id VARCHAR(64) NOT NULL PRIMARY KEY, user_id VARCHAR(255) NOT NULL, "
-                    + "created BIGINT NOT NULL, used BIGINT NOT NULL");
+                    + "created BIGINT NOT NULL, used BIGINT NOT NULL, remembered INT NOT NULL");
             jdbc.create("summer_user_versions", "user_id VARCHAR(255) NOT NULL PRIMARY KEY, version BIGINT NOT NULL");
         }
     }
 
     @Override public void put(String key, Session session) {
         jdbc.with(connection -> {
-            Jdbc.update(connection, "INSERT INTO summer_sessions (id, user_id, created, used) VALUES (?, ?, ?, ?)",
-                    key, session.userId(), session.created(), session.used());
+            Jdbc.update(connection, "INSERT INTO summer_sessions (id, user_id, created, used, remembered) VALUES (?, ?, ?, ?, ?)",
+                    key, session.userId(), session.created(), session.used(), session.remembered() ? 1 : 0);
             List<String> keys = Jdbc.query(connection, "SELECT id FROM summer_sessions WHERE user_id = ? AND id <> ? ORDER BY used DESC",
                     rows -> rows.getString(1), session.userId(), key);
-            for (int i = MemorySessionStore.PER_USER - 1; i < keys.size(); i++) {
+            for (int i = perUser - 1; i < keys.size(); i++) {
                 Jdbc.update(connection, "DELETE FROM summer_sessions WHERE id = ?", keys.get(i));
             }
             long now = System.currentTimeMillis();
             long last = purged.get();
             if (now - last > PURGE_EVERY && purged.compareAndSet(last, now)) {
-                Jdbc.update(connection, "DELETE FROM summer_sessions WHERE created < ?", now - lifetime);
+                Jdbc.update(connection, "DELETE FROM summer_sessions WHERE created < ?", now - longest);
             }
             return null;
         });
     }
 
     @Override public Session get(String key) {
-        return jdbc.with(connection -> Jdbc.query(connection, "SELECT s.user_id, s.created, s.used, v.version FROM summer_sessions s "
+        return jdbc.with(connection -> Jdbc.query(connection, "SELECT s.user_id, s.created, s.used, v.version, s.remembered FROM summer_sessions s "
                         + "LEFT JOIN summer_user_versions v ON v.user_id = s.user_id WHERE s.id = ?",
-                rows -> new Session(rows.getString(1), rows.getLong(2), rows.getLong(3), rows.getLong(4)), key)
+                rows -> new Session(rows.getString(1), rows.getLong(2), rows.getLong(3), rows.getLong(4), rows.getInt(5) == 1), key)
                 .stream().findFirst().orElse(null));
     }
 

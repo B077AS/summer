@@ -1,8 +1,6 @@
 package io.github.b077as.summer.security;
 
 import io.github.b077as.json.Json77;
-import io.github.b077as.json.TypeRef;
-import io.github.b077as.summer.web.Unauthorized;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -23,7 +21,6 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -31,8 +28,6 @@ import java.util.Map;
  * The token only has to agree: what it says about them is never used to choose.
  */
 final class Jwt {
-    private static final int MAX_TOKEN = 8192;
-    private static final long SKEW = 30;
     private static final String TYPE = "at+jwt";
 
     private final Json77 json = Json77.builder().build();
@@ -114,37 +109,28 @@ final class Jwt {
 
     /** The subject of a token that is ours, unchanged and in time. */
     String subject(String token, long now) {
-        if (token.length() > MAX_TOKEN || token.indexOf('=') >= 0) throw invalid();
-        String[] parts = token.split("\\.", -1);
-        if (parts.length != 3) throw invalid();
+        String[] parts = Jose.parts(token);
+        Map<String, Object> header = Jose.object(parts[0]);
+        if (!algorithm.equals(header.get("alg")) || !TYPE.equals(header.get("typ")) || header.containsKey("crit")) throw Jose.invalid();
+        boolean signed = secret != null ? mac(parts[0] + "." + parts[1], parts[2])
+                : Jose.verifies(algorithm, verifying, parts[0] + "." + parts[1], parts[2]);
+        if (!signed) throw Jose.invalid();
+        return Jose.subject(Jose.object(parts[1]), issuer, audience, now);
+    }
+
+    /** Whether the token says it is another issuer's: somebody else's to check then. */
+    boolean foreign(String token) {
+        String claimed = Jose.claimedIssuer(token);
+        return claimed != null && !claimed.equals(issuer);
+    }
+
+    private boolean mac(String input, String given) {
         try {
-            Map<String, Object> header = object(parts[0]);
-            if (!algorithm.equals(header.get("alg")) || !TYPE.equals(header.get("typ")) || header.containsKey("crit")) throw invalid();
-            if (!verifies(parts[0] + "." + parts[1], Base64.getUrlDecoder().decode(parts[2]))) throw invalid();
-            Map<String, Object> claims = object(parts[1]);
-            Object to = claims.get("aud");
-            if (!issuer.equals(claims.get("iss")) || !(audience.equals(to) || to instanceof List<?> many && many.contains(audience))) {
-                throw invalid();
-            }
-            if (!(claims.get("exp") instanceof Number expires) || expires.longValue() + SKEW <= now) throw invalid();
-            if (claims.containsKey("nbf") && !(claims.get("nbf") instanceof Number from && from.longValue() - SKEW <= now)) throw invalid();
-            if (!(claims.get("sub") instanceof String subject) || subject.isEmpty()) throw invalid();
-            return subject;
-        } catch (Unauthorized e) {
-            throw e;
-        } catch (RuntimeException e) {   // not base64, not JSON, the same member twice
-            throw invalid();
+            return MessageDigest.isEqual(signature(input), Base64.getUrlDecoder().decode(given));
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
-
-    private Map<String, Object> object(String part) {
-        String text = new String(Base64.getUrlDecoder().decode(part), StandardCharsets.UTF_8);
-        Map<String, Object> object = json.read(text, new TypeRef<Map<String, Object>>() { });
-        if (object == null) throw invalid();
-        return object;
-    }
-
-    private static Unauthorized invalid() { return new Unauthorized("invalid or expired token"); }
 
     private byte[] signature(String input) {
         try {
@@ -154,32 +140,12 @@ final class Jwt {
                 mac.init(secret);
                 return mac.doFinal(bytes);
             }
-            Signature signer = signer();
+            Signature signer = Jose.signature(algorithm);
             signer.initSign(signing);
             signer.update(bytes);
             return signer.sign();
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException(e);
         }
-    }
-
-    private boolean verifies(String input, byte[] given) {
-        if (secret != null) return MessageDigest.isEqual(signature(input), given);
-        try {
-            Signature verifier = signer();
-            verifier.initVerify(verifying);
-            verifier.update(input.getBytes(StandardCharsets.UTF_8));
-            return verifier.verify(given);
-        } catch (GeneralSecurityException e) {
-            return false;
-        }
-    }
-
-    private Signature signer() throws GeneralSecurityException {
-        return Signature.getInstance(switch (algorithm) {
-            case "RS256" -> "SHA256withRSA";
-            case "ES256" -> "SHA256withECDSAinP1363Format";   // JOSE sends r and s bare, not as DER
-            default -> "Ed25519";
-        });
     }
 }

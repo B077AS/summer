@@ -20,8 +20,11 @@ import java.util.Map;
 public class TokenLogin {
     private final Tokens tokens;
 
-    public TokenLogin(Tokens tokens) {
+    private final Https https;
+
+    public TokenLogin(Tokens tokens, Https https) {
         this.tokens = tokens;
+        this.https = https;
     }
 
     @Post("/token") @Public
@@ -30,7 +33,8 @@ public class TokenLogin {
     }
 
     @Post("/token/refresh") @Public
-    public Map<String, Object> refresh(Form form, Response response) {
+    public Map<String, Object> refresh(Form form, Request request, Response response) {
+        https.check(request);
         return answer(response, tokens.refresh(form.field("refresh_token").orElse("")));
     }
 
@@ -46,7 +50,8 @@ public class TokenLogin {
     }
 
     @Post("/token/revoke") @Public
-    public void revoke(Form form, Response response) {
+    public void revoke(Form form, Request request, Response response) {
+        https.check(request);
         tokens.revoke(form.field("refresh_token").orElse(""));
         response.status(Status.NO_CONTENT);
     }
