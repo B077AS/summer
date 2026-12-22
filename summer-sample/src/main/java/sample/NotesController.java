@@ -30,6 +30,7 @@ public class NotesController {
         return notes.add(body.text());
     }
 
+    /** @throws NotFound there is no note with that number */
     @Delete("/{id}")
     void remove(long id) {
         if (!notes.remove(id)) throw new NotFound("no note " + id);

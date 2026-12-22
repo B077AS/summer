@@ -631,7 +631,7 @@ final class Graph {
         return ". Is it missing @Component, or in a library that needs @Use?";
     }
 
-    private List<Node> candidates(TypeMirror want) {
+    List<Node> candidates(TypeMirror want) {
         if (want.getKind() != TypeKind.DECLARED) return new ArrayList<>();
         if (((DeclaredType) want).asElement() instanceof TypeElement t && t.getAnnotation(Config.class) != null) {
             Node b = configNode(t);   // a library's @Config type is bound when something asks for it
@@ -642,7 +642,7 @@ final class Graph {
         return out;
     }
 
-    private static TypeMirror typeArgument(TypeMirror t) {
+    static TypeMirror typeArgument(TypeMirror t) {
         if (!(t instanceof DeclaredType d) || d.getTypeArguments().size() != 1) return null;
         TypeMirror a = d.getTypeArguments().getFirst();
         if (a instanceof WildcardType w) return w.getExtendsBound();

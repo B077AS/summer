@@ -59,6 +59,8 @@ final class WiringWriter {
         return name + "Wiring";
     }
 
+    Routes routes() { return routes; }
+
     String qualifiedName() { return packageName().isEmpty() ? simpleName() : packageName() + "." + simpleName(); }
 
     String write() {
@@ -204,8 +206,11 @@ final class WiringWriter {
         methods.append("    }\n");
         routes.resolvers.putAll(b.resolvers);
         for (Node controller : routing ? b.controllers : List.<Node>of()) {
+            String load = !controller.typeElement.getQualifiedName().contentEquals(ApiSpec.PACKAGE + "ApiDocs") ? ""
+                    : "        " + controller.field + ".load(" + simpleName() + ".class.getResourceAsStream("
+                    + quote("/META-INF/summer/openapi/" + qualifiedName() + ".json") + "));\n";
             methods.append("\n    /** ").append(controller.describe()).append(" */\n    private void routes_").append(controller.field)
-                    .append('(').append(type).append(" router) {\n").append(routes.register(controller)).append("    }\n");
+                    .append('(').append(type).append(" router) {\n").append(load).append(routes.register(controller)).append("    }\n");
             methods.append(routes.validators.take());
         }
     }

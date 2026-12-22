@@ -85,6 +85,31 @@ final class Routes {
         return VERBS.stream().anyMatch(v -> annotation(method, WEB + v) != null);
     }
 
+    /** One value a route takes: where from, under which name, and whether it must be there. */
+    record Param(String name, String in, TypeMirror type, boolean required, VariableElement element) { }
+
+    /** A route as registered: what the API description is made of. */
+    record Described(Node controller, ExecutableElement method, String verb, String path, List<Param> params, boolean takesResponse) { }
+
+    final List<Described> described = new ArrayList<>();
+    /** By the name of each exception a {@code @Catch} takes: what its method returns. */
+    final Map<String, TypeMirror> caught = new HashMap<>();
+    private List<Param> params;
+
+    private void param(VariableElement p, String name, String in, boolean required) {
+        params.add(new Param(name, in, p.asType(), required, p));
+    }
+
+    /** {@code public}, {@code restricted} to roles or a permission, or {@code unsaid}: anyone logged in, or the path rules. */
+    String accessKind(TypeElement type, ExecutableElement method) {
+        Element at = restricts(method) ? method : type;
+        if (!restricts(at)) return "unsaid";
+        if (annotation(at, SECURITY + "Public") != null) return "public";
+        AnnotationMirror allow = annotation(at, SECURITY + "Allow");
+        boolean roles = allow != null && !allow.getElementValues().isEmpty();
+        return roles || annotation(at, SECURITY + "Can") != null ? "restricted" : "unsaid";
+    }
+
     /** The registrations for one controller, as statements on {@code router}. */
     String register(Node controller) {
         TypeElement type = controller.typeElement;
@@ -262,6 +287,7 @@ final class Routes {
 
         String invocation = holder.field + "." + method.getSimpleName() + arguments;
         TypeMirror returns = method.getReturnType();
+        caught.put(thrown.getQualifiedName().toString(), returns);
         String statement;
         if (isA(returns, WEB + "HttpError")) {
             statement = "throw " + invocation + ";";
@@ -309,6 +335,9 @@ final class Routes {
         Set<String> unused = new LinkedHashSet<>(variables);
         boolean[] body = {false};
         boolean takesResponse = false;
+        params = new ArrayList<>();
+        described.add(new Described(controller, method, verb, path, params, method.getParameters().stream()
+                .anyMatch(p -> graph.types.erasure(p.asType()).toString().equals(HTTP + "Response"))));
         for (VariableElement p : method.getParameters()) {
             takesResponse |= graph.types.erasure(p.asType()).toString().equals(HTTP + "Response");
             String argument = bind(p, verb, variables, unused, body);
@@ -347,6 +376,7 @@ final class Routes {
         if (header != null || cookie != null) {
             String source = header != null ? "header" : "cookie";
             String key = WiringWriter.quote(value(header != null ? header : cookie));
+            param(p, value(header != null ? header : cookie), source, is(t, "java.lang.String"));
             if (is(t, "java.lang.String")) return checked("call." + source + "(" + key + ")", t, p, name);
             if (raw.equals("java.util.Optional") && is(argument(t), "java.lang.String")) {
                 return checked("call.optional" + Character.toUpperCase(source.charAt(0)) + source.substring(1) + "(" + key + ")", t, p, name);
@@ -362,6 +392,7 @@ final class Routes {
         boolean optionalUpload = raw.equals("java.util.Optional") && is(argument(t), WEB + "Upload");
         if (raw.equals(WEB + "Form") || upload || uploads || optionalUpload) {
             if (verb.equals("GET") || verb.equals("DELETE")) graph.error(p, verb + " has no body to read a form from");
+            param(p, name, upload || optionalUpload ? "file" : uploads ? "files" : "form", upload);
             if (upload) return "call.upload(" + WiringWriter.quote(name) + ")";
             if (uploads) return "call.form().files(" + WiringWriter.quote(name) + ")";
             if (optionalUpload) return "call.form().file(" + WiringWriter.quote(name) + ")";
@@ -371,11 +402,16 @@ final class Routes {
             unused.remove(name);
             String converter = scalar(t);
             if (converter == null) graph.error(p, "a path variable must be a String, number, boolean, enum, UUID or Duration");
+            param(p, name, "path", true);
             return checked("call.path(" + WiringWriter.quote(name) + ", " + converter + ".parse())", t, p, name);
         }
         Node resolver = resolvers.get(raw);
         if (resolver != null) return resolver.field + ".resolve(call)";
-        if (scalar(t) != null) return checked("call.query(" + WiringWriter.quote(name) + ", " + scalar(t) + ".parse())", t, p, name);
+        if (scalar(t) != null) {
+            param(p, name, "query", true);
+            return checked("call.query(" + WiringWriter.quote(name) + ", " + scalar(t) + ".parse())", t, p, name);
+        }
+        if ((raw.equals("java.util.Optional") || raw.equals("java.util.List")) && scalar(argument(t)) != null) param(p, name, "query", false);
         if (raw.equals("java.util.Optional") && scalar(argument(t)) != null) {
             return checked("call.optionalQuery(" + WiringWriter.quote(name) + ", " + scalar(argument(t)) + ".parse())", t, p, name);
         }
@@ -391,6 +427,7 @@ final class Routes {
             graph.error(p, "cannot bind " + t);
         } else {
             body[0] = true;
+            param(p, name, "body", true);
             hints.add(t);
             String read = "(" + writer.type(t) + ") call.body(" + typeExpression(t, p) + ")";
             String check = validators.lambda(t, p, "");

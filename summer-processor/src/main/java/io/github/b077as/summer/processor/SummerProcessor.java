@@ -59,7 +59,8 @@ public final class SummerProcessor extends AbstractProcessor {
                 if (e instanceof TypeElement t) found.add(t);
             }
         }
-        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET, ScheduledJobs.PACKAGE + "Job")) {
+        saveDocs(round);
+        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET, ScheduledJobs.PACKAGE + "Job", ApiSpec.PACKAGE + "DocsFor")) {
             TypeElement endpoint = processingEnv.getElementUtils().getAllTypeElements(annotation).stream().findFirst().orElse(null);
             if (endpoint == null) continue;
             for (Element e : round.getElementsAnnotatedWith(endpoint)) {   // a @Job method is inside a component found above
@@ -104,10 +105,48 @@ public final class SummerProcessor extends AbstractProcessor {
                 w.write(source);
             }
             writer.writeHints();
+            if (describesItsApi(graph)) {
+                new ApiSpec(processingEnv, graph, writer.routes(), docs(), output()).write(writer.qualifiedName(), found);
+            }
         } catch (IOException e) {
             processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot write the wiring: " + e.getMessage(), app);
         }
         return false;
+    }
+
+    private DocStore docs;
+
+    private Path output() throws IOException {
+        Path index = indexPath();   // <output>/META-INF/summer/index
+        if (index == null) throw new IOException("the compiler does not write to a folder");
+        return index.getParent().getParent().getParent();
+    }
+
+    private DocStore docs() throws IOException {
+        if (docs == null) docs = new DocStore(processingEnv, output());
+        return docs;
+    }
+
+    private boolean describesItsApi(Graph graph) {
+        TypeElement serving = typeNamed(ApiSpec.PACKAGE + "ApiDocs");
+        return serving != null && !graph.candidates(serving.asType()).isEmpty();
+    }
+
+    /**
+     * Keeps the comments of what is compiled, in an application or a library that has summer-openapi: a later partial
+     * compile, or another module, only sees class files.
+     */
+    private void saveDocs(RoundEnvironment round) {
+        if (typeNamed(ApiSpec.PACKAGE + "OpenApi") == null) return;
+        for (Element root : round.getRootElements()) {
+            // generated code has nothing worth keeping
+            if (!(root instanceof TypeElement t) || t.getSimpleName().toString().endsWith("Wiring")) continue;
+            try {
+                docs().save(t);
+            } catch (IOException e) {
+                processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "cannot keep the comments: " + e.getMessage(), t);
+            }
+        }
     }
 
     /** A security annotation where no route would carry it protects nothing, so it must not compile. */
@@ -145,7 +184,8 @@ public final class SummerProcessor extends AbstractProcessor {
         return (t.getKind() == ElementKind.CLASS || t.getKind() == ElementKind.RECORD)
                 && (t.getAnnotation(App.class) != null || t.getAnnotation(Component.class) != null || t.getAnnotation(Use.class) != null
                 || t.getAnnotation(Config.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null
-                || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null);
+                || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null)
+                || t.getAnnotationMirrors().stream().anyMatch(m -> m.getAnnotationType().toString().equals(ApiSpec.PACKAGE + "DocsFor"));
     }
 
     private TypeElement typeNamed(String name) {
@@ -155,15 +195,17 @@ public final class SummerProcessor extends AbstractProcessor {
 
     // The Filer forbids reading and then creating the same resource, so the index is read through its path.
     private Path indexPath() throws IOException {
-        FileObject f = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, "", INDEX);
-        indexFile = f;
-        return "file".equals(f.toUri().getScheme()) ? Path.of(f.toUri()) : null;
+        // once only: the Filer refuses to create it again
+        if (indexFile == null) indexFile = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, "", INDEX);
+        return "file".equals(indexFile.toUri().getScheme()) ? Path.of(indexFile.toUri()) : null;
     }
 
     private FileObject indexFile;
+    private boolean indexRead;
 
     private List<String> readIndex() {
-        if (indexFile != null) return List.of();
+        if (indexRead) return List.of();
+        indexRead = true;
         try {
             Path path = indexPath();
             return path != null && Files.isRegularFile(path) ? Files.readAllLines(path, StandardCharsets.UTF_8) : List.of();
