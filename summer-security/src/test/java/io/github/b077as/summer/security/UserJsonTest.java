@@ -20,7 +20,14 @@ class UserJsonTest {
         public final String name = "Ann";
     }
 
+    interface Staff extends User { }
+
+    interface Lead extends Staff { }
+
+    public record Admin(String id, String passwordHash) implements Lead { }
+
     @Test void theHashIsNeverWritten() {
+        assertFalse(Json77.builder().build().write(new Admin("root", "top-secret")).contains("top-secret"));
         Json77 json = Json77.builder().build();
         String record = json.write(new Account("ann", "top-secret"));
         assertTrue(record.contains("ann"), record);

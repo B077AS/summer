@@ -222,6 +222,89 @@ class SessionsTest {
         }
     }
 
+    @Test void aBrowserIsSentToTheLoginPageAndBack() throws Exception {
+        Compile c = compile("FormLogin.class", API, "@Controller public class Pages { @Get(\"/login\") String page() { return \"form\"; } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            var away = InProcess.get("/me?a=b").header("Accept", "text/html").send(h);
+            assertEquals(303, away.status());
+            assertEquals("/login?next=%2Fme%3Fa%3Db", away.header("Location"));
+            assertEquals(401, InProcess.get("/me").header("Accept", "application/json").send(h).status());
+            assertEquals("form", InProcess.get("/login?next=%2Fme").send(h).text());
+            var back = InProcess.post("/login?next=%2Fme").header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Accept", "text/html").body("login=ann&password=secret").send(h);
+            assertEquals("/me", back.header("Location"));
+            var wrong = InProcess.post("/login?next=%2Fme").header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Accept", "text/html").body("login=ann&password=no").send(h);
+            assertEquals("/login?error&next=%2Fme", wrong.header("Location"));
+        }
+    }
+
+    @Test void anUnknownLoginTakesAsLongAsAWrongPassword() throws Exception {
+        Compile c = compile("FormLogin.class", API);
+        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "100").start()) {
+            Handler h = app.get(Handler.class);
+            long bcrypt = 0;
+            long unknown = 0;
+            login(h, "bob", "no");   // the slower kind of hash has now been seen
+            for (int i = 0; i < 3; i++) {
+                long started = System.nanoTime();
+                assertEquals(401, login(h, "bob", "no").status());
+                long middle = System.nanoTime();
+                assertEquals(401, login(h, "eve" + i, "no").status());
+                bcrypt += middle - started;
+                unknown += System.nanoTime() - middle;
+            }
+            assertTrue(unknown > bcrypt * 0.7 && unknown < bcrypt * 1.5, "bcrypt " + bcrypt / 3_000_000 + " ms, unknown " + unknown / 3_000_000 + " ms");
+        }
+    }
+
+    @Test void whatIsTooLongIsNeitherKeptNorHashedAndAnIpv6NetworkCountsAsOne() throws Exception {
+        Compile c = compile("FormLogin.class", API);
+        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "3").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals(401, login(h, "a".repeat(10_000), "x").status());
+            for (int i = 1; i <= 3; i++) assertEquals(401, attempt(h, new InetSocketAddress("2001:db8::" + i, 1), "ann", "no").status());
+            assertEquals(429, attempt(h, new InetSocketAddress("2001:db8::ffff", 1), "ann", "secret").status());
+            assertEquals(204, attempt(h, new InetSocketAddress("2001:db8:0:1::1", 1), "ann", "secret").status());
+        }
+    }
+
+    @Test void oneAccountCannotCrowdOutTheOthers() {
+        var store = new io.github.b077as.summer.security.MemorySessionStore();
+        store.put("victim", new io.github.b077as.summer.security.SessionStore.Session("v", 0, 0));
+        for (int i = 0; i < 200; i++) store.put("k" + i, new io.github.b077as.summer.security.SessionStore.Session("greedy", i, i));
+        assertTrue(store.get("victim") != null && store.get("k199") != null && store.get("k0") == null);
+        store.remove("k199");
+        store.touch("k199", 5);
+        assertTrue(store.get("k199") == null, "a session that was logged out must not come back");
+    }
+
+    @Test void anEventStreamAndASocketEndWithTheirSession() throws Exception {
+        Compile c = compile("{FormLogin.class, ServerModule.class}", API,
+                "@Controller public class Ticks { @Get(\"/ticks\") void ticks(Response r) {"
+                        + " r.events(e -> { while (true) { e.send(Auth.id()); Thread.sleep(50); } }); } }",
+                "@Socket(\"/who\") public class Who implements SocketHandler { }");
+        try (Container app = c.app("t.MainWiring").property("server.port", "0").property("security.socket.recheck", "100ms")
+                .property("security.session.lifetime", "1s").start()) {
+            int port = app.get(WebServer.class).port().orElseThrow();
+            String cookie = cookieOverTheWire(port);
+            var silent = new Listener();
+            connect(port, "/who", cookie, silent);
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/ticks")).header("Cookie", cookie).build();
+            var stream = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofLines());
+            List<String> lines = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try {
+                    return stream.body().filter(l -> !l.isEmpty()).toList();
+                } catch (java.io.UncheckedIOException cutOff) {
+                    return List.of("data: ann");
+                }
+            }).get(10, TimeUnit.SECONDS);
+            assertTrue(!lines.isEmpty() && lines.getFirst().equals("data: ann"), lines.toString());
+            assertEquals("closed 1008", silent.next(), "nothing was sent either way, and the session ran out");
+        }
+    }
+
     /** Collects what a socket receives; a close arrives as {@code closed <code>}. */
     private static final class Listener implements WebSocket.Listener {
         final LinkedBlockingQueue<String> received = new LinkedBlockingQueue<>();

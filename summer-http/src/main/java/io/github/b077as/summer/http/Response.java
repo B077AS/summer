@@ -88,6 +88,15 @@ public final class Response {
 
     public byte[] body() { return body; }
 
+    /**
+     * Puts something around the writer of a streamed body (event streams included), if there is one: to watch what is
+     * written, or to run it with something bound.
+     */
+    public Response wrapStream(java.util.function.UnaryOperator<BodyWriter> around) {
+        if (streamWriter != null) streamWriter = java.util.Objects.requireNonNull(around.apply(streamWriter));
+        return this;
+    }
+
     /** Answers with a stream of server-sent events that lasts until {@code source} returns. */
     public Response events(EventStream.Source source) {
         java.util.Objects.requireNonNull(source);

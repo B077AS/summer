@@ -1,58 +1,91 @@
 package io.github.b077as.summer.security;
 
+import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Use;
+import io.github.b077as.summer.http.Exchange;
+import io.github.b077as.summer.http.Method;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.Response;
 import io.github.b077as.summer.http.Status;
 import io.github.b077as.summer.web.Client;
 import io.github.b077as.summer.web.Controller;
+import io.github.b077as.summer.web.Filter;
 import io.github.b077as.summer.web.Form;
 import io.github.b077as.summer.web.Post;
 import io.github.b077as.summer.web.Unauthorized;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
  * {@code @Use(FormLogin.class)} adds {@code POST /login} (form fields {@code login}, {@code password} and optionally
- * {@code next}) and {@code POST /logout}. The login page is the application's own. A browser is sent on to {@code next} or
- * {@code /}, and back to {@code /login?error} when wrong; other clients get 204 or 401. It needs a {@link UserStore}.
+ * {@code next}) and {@code POST /logout}. It needs a {@link UserStore}.
+ * <p>
+ * The login page is the application's own, at {@code security.login.page} ({@code /login}), and open without saying so. A
+ * browser that asks for a protected page is sent there with {@code ?next=}; a form there without an {@code action} posts
+ * that back. After logging in it goes on to {@code next} or {@code /}, and back to the page with {@code ?error} when wrong.
+ * Other clients get 204 or 401.
  */
 @Controller
 @Use(Sessions.class)
-public class FormLogin {
+public class FormLogin implements Filter, LoginPage {
     /** A path on this site: not {@code //host}, not {@code /\host}, nothing a browser would read as another site. */
     private static final Pattern LOCAL = Pattern.compile("/(?![/\\\\])[\\x21-\\x5b\\x5d-\\x7e]*");
 
     private final Sessions sessions;
 
-    public FormLogin(Sessions sessions) {
+    private final String page;
+
+    public FormLogin(Sessions sessions, @Config("security.login.page") @Default("/login") String page) {
         this.sessions = sessions;
+        if (!page.isEmpty() && !LOCAL.matcher(page).matches()) {
+            throw new IllegalArgumentException("security.login.page is a path on this site, such as /login: " + page);
+        }
+        this.page = page;
+    }
+
+    @Override public String loginPage() { return page; }
+
+    /** A person with a browser is better served by the login page than by a bare 401. */
+    @Override public void filter(Exchange exchange, Next next) throws Exception {
+        next.proceed();
+        Request request = exchange.request();
+        Response response = exchange.response();
+        if (page.isEmpty() || response.status() != Status.UNAUTHORIZED.code() || !browser(request)
+                || request.method() != Method.GET && request.method() != Method.HEAD) {
+            return;
+        }
+        response.status(Status.SEE_OTHER).body((byte[]) null)
+                .setHeader("Location", page + "?next=" + URLEncoder.encode(request.target(), StandardCharsets.UTF_8));
+    }
+
+    private static boolean browser(Request request) {
+        String accept = request.headers().first("Accept");
+        return accept != null && accept.contains("text/html");
     }
 
     @Post("/login") @Public
-    public void login(Form form, Client client, Request request, Response response) {
-        String accept = request.headers().first("Accept");
-        boolean browser = accept != null && accept.contains("text/html");
+    public void login(Form form, Optional<String> next, Client client, Request request, Response response) {
+        String wanted = form.field("next").or(() -> next).filter(n -> LOCAL.matcher(n).matches()).orElse(null);
         try {
             sessions.login(form.field("login").orElse(""), form.field("password").orElse(""), client);
         } catch (Unauthorized e) {
-            if (!browser) throw e;
-            response.status(Status.SEE_OTHER).setHeader("Location", "/login?error");
+            if (!browser(request) || page.isEmpty()) throw e;
+            response.status(Status.SEE_OTHER).setHeader("Location",
+                    page + "?error" + (wanted == null ? "" : "&next=" + URLEncoder.encode(wanted, StandardCharsets.UTF_8)));
             return;
         }
-        if (browser) {
-            String next = form.field("next").filter(n -> LOCAL.matcher(n).matches()).orElse("/");
-            response.status(Status.SEE_OTHER).setHeader("Location", next);
-        } else {
-            response.status(Status.NO_CONTENT);
-        }
+        if (browser(request)) response.status(Status.SEE_OTHER).setHeader("Location", wanted == null ? "/" : wanted);
+        else response.status(Status.NO_CONTENT);
     }
 
     @Post("/logout") @Public
     public void logout(Request request, Response response) {
         sessions.logout();
-        String accept = request.headers().first("Accept");
-        if (accept != null && accept.contains("text/html")) response.status(Status.SEE_OTHER).setHeader("Location", "/");
+        if (browser(request)) response.status(Status.SEE_OTHER).setHeader("Location", "/");
         else response.status(Status.NO_CONTENT);
     }
 }

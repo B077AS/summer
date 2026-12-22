@@ -16,6 +16,7 @@ import io.github.b077as.summer.web.Forbidden;
 import io.github.b077as.summer.web.SetCookie;
 import io.github.b077as.summer.web.Unauthorized;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -23,6 +24,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -44,7 +46,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 @Component
 @Order(-900)
-@Use({Security.class, MemorySessionStore.class})
+@Use({Security.class, MemorySessionStore.class, MemoryLoginAttempts.class})
 public class Sessions implements Authenticator, Filter {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
     private static final int USERS_CACHED = 10_000;
@@ -61,9 +63,14 @@ public class Sessions implements Authenticator, Filter {
     private final boolean secureCookie;
     private final long cacheFor;
     private final List<String> trustedOrigins;
-    private final LoginThrottle throttle;
+    private final LoginAttempts attempts;
+    /** How long a check of a password has taken lately: every failure lasts this long. */
+    private volatile long slowest;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
     private final AtomicLong forgotten = new AtomicLong();
+    private static final int MAX_LOGIN = 256;
+    private static final long MAX_PADDING = 2_000_000_000L;
+
     /** Verified against when there is no such user, so that the answer takes as long. Nothing matches it. */
     private static final String DECOY = "$argon2id$v=19$m=19456,t=2,p=1$" + "A".repeat(22) + "$" + "A".repeat(43);
 
@@ -73,7 +80,7 @@ public class Sessions implements Authenticator, Filter {
                     @Config("security.session.secure-cookie") @Default("true") boolean secureCookie,
                     @Config("security.users.cache") @Default("0s") Duration usersCache,
                     @Config("security.trusted-origins") @Default("") List<String> trustedOrigins,
-                    @Config("security.login.attempts") @Default("5") int attempts) {
+                    LoginAttempts attempts) {
         this.users = users;
         this.store = store;
         this.guard = guard;
@@ -82,12 +89,17 @@ public class Sessions implements Authenticator, Filter {
         this.secureCookie = secureCookie;
         this.cacheFor = usersCache.toMillis();
         this.trustedOrigins = List.copyOf(trustedOrigins);
-        if (attempts < 1) throw new IllegalArgumentException("security.login.attempts is at least 1");
-        this.throttle = new LoginThrottle(attempts);
+        this.attempts = attempts;
     }
 
     @Start
     public void report() {
+        // both kinds of hash once, aside: from the first login on, a failure takes as long as the slower one
+        Thread.ofVirtual().name("summer-security-timing").start(() -> {
+            long started = System.nanoTime();
+            Passwords.verify("x", Passwords.bcrypt("y"));
+            took((System.nanoTime() - started) / 2);
+        });
         LOG.log(System.Logger.Level.INFO, "security: sessions; users are " + (cacheFor == 0 ? "read on each request that needs them"
                 : "cached for " + Duration.ofMillis(cacheFor) + " on this instance"));
         if (!secureCookie) LOG.log(System.Logger.Level.WARNING, "security: the session cookie is sent over plain HTTP too (security.session.secure-cookie=false)");
@@ -97,7 +109,11 @@ public class Sessions implements Authenticator, Filter {
 
     // ------------------------------------------------------------------ every request
 
-    @Override public Optional<? extends User> authenticate(Request request) {
+    @Override public Optional<? extends User> authenticate(Request request) { return session(request, true); }
+
+    @Override public Optional<? extends User> recheck(Request request) { return session(request, false); }
+
+    private Optional<? extends User> session(Request request, boolean activity) {
         String token = cookie(request);
         if (token == null) return Optional.empty();
         String key = key(token);
@@ -109,7 +125,7 @@ public class Sessions implements Authenticator, Filter {
             return Optional.empty();
         }
         // not on every request: a remote store would be written to each time
-        if (now - session.used() > idle / 20) store.put(key, new SessionStore.Session(session.userId(), session.created(), now));
+        if (activity && now - session.used() > idle / 20) store.touch(key, now);
         return user(session.userId());
     }
 
@@ -172,24 +188,60 @@ public class Sessions implements Authenticator, Filter {
     public User login(String login, String password, Client client) {
         Exchange exchange = current();
         refuseOtherSites(exchange.request());
-        String address = client != null ? client.address()
+        String address = network(client != null ? client.address()
                 : exchange.request().remoteAddress() instanceof InetSocketAddress peer && peer.getAddress() != null
-                        ? peer.getAddress().getHostAddress() : "";
+                        ? peer.getAddress().getHostAddress() : "");
+        // nothing this long is a login or a password, and neither should be kept or hashed
+        if (login.length() > MAX_LOGIN || password.length() > Passwords.MAX_PASSWORD) throw new Unauthorized("wrong login or password");
         String name = login.strip().toLowerCase(Locale.ROOT);
-        try {
-            throttle.attempt(name, address);
-        } catch (TooManyAttempts e) {
-            exchange.response().setHeader("Retry-After", Long.toString(e.retrySeconds()));
-            throw e;
+        long wait = attempts.attempt(name, address);
+        if (wait > 0) {
+            exchange.response().setHeader("Retry-After", Long.toString(wait));
+            throw new TooManyAttempts(wait);
         }
+        long started = System.nanoTime();
         User user = users.byLogin(login).orElse(null);
         String stored = user == null ? null : user.passwordHash();
         boolean right = Passwords.verify(password, stored != null ? stored : DECOY);
-        if (stored == null || !right) throw new Unauthorized("wrong login or password");
-        throttle.succeeded(name, address);
+        took(System.nanoTime() - started);
+        if (stored == null || !right) {
+            pad(started);
+            throw new Unauthorized("wrong login or password");
+        }
+        attempts.succeeded(name, address);
         if (Passwords.needsRehash(stored)) users.rehashed(user, Passwords.hash(password));
         start(user);
         return user;
+    }
+
+    private void took(long nanos) {
+        // forgets slowly, so that one stall does not slow every failure from then on
+        slowest = Math.min(MAX_PADDING, Math.max(nanos, slowest - slowest / 100));
+    }
+
+    /**
+     * An unknown login is checked against an argon2id decoy, a known one against whatever it has, bcrypt included. Failures
+     * all wait until the slower of the two would be done, so the time does not tell which logins exist.
+     */
+    private void pad(long started) {
+        long left = started + slowest - System.nanoTime();
+        if (left <= 0) return;
+        try {
+            Thread.sleep(Duration.ofNanos(left));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** An IPv6 client owns a whole /64, so that is what gets counted. */
+    static String network(String address) {
+        if (address.indexOf(':') < 0) return address;
+        try {
+            byte[] bytes = InetAddress.ofLiteral(address).getAddress();   // never asks the DNS
+            return bytes.length == 16 ? HexFormat.of().formatHex(bytes, 0, 8) + "/64" : address;
+        } catch (IllegalArgumentException odd) {
+            return address;
+        }
     }
 
     /** Starts a session for a user you have identified some other way, such as right after they signed up. */

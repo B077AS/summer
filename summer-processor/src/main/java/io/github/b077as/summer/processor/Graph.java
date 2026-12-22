@@ -465,6 +465,10 @@ final class Graph {
             }
         }
         guarded = !guards.isEmpty();
+        if (!guarded && !elements.getAllTypeElements(Routes.SECURITY + "Security").isEmpty()) {
+            error(app, "summer-security is on the class path and nothing uses it, so every route would be open: "
+                    + "add @Use(Security.class), or remove the dependency");
+        }
         router.deps.add(guardDep);
         resolvers(router);
         components.add(router);

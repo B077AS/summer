@@ -18,6 +18,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.stream.Collectors;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -68,7 +70,10 @@ final class Compile {
         Files.createDirectories(out);
         var collector = new DiagnosticCollector<JavaFileObject>();
         var compiler = ToolProvider.getSystemJavaCompiler();
-        StringBuilder path = new StringBuilder(System.getProperty("java.class.path"));
+        // an application that does not use security does not have the jar
+        boolean secured = Arrays.stream(bodies).anyMatch(b -> b.contains("summer.security"));
+        StringBuilder path = new StringBuilder(Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator))
+                .filter(p -> secured || !p.contains("summer-security")).collect(Collectors.joining(File.pathSeparator)));
         path.append(File.pathSeparator).append(out);
         for (Path lib : libraries) path.append(File.pathSeparator).append(lib);
         try (var manager = compiler.getStandardFileManager(collector, null, StandardCharsets.UTF_8)) {

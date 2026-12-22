@@ -15,4 +15,10 @@ import java.util.Optional;
 @FunctionalInterface
 public interface Authenticator {
     Optional<? extends User> authenticate(Request request) throws Exception;
+
+    /**
+     * Who the opening request of a socket or event stream stands for now. It is asked from time to time while that stays
+     * open, and must not count as activity of the user: override it where {@link #authenticate} extends a lifetime.
+     */
+    default Optional<? extends User> recheck(Request request) throws Exception { return authenticate(request); }
 }

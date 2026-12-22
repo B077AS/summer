@@ -33,7 +33,7 @@ public final class Passwords {
     private static final int MAX_PASSES = 10;
     private static final int MAX_LANES = 8;
     private static final int MAX_BCRYPT_COST = 15;
-    private static final int MAX_PASSWORD = 1024;
+    static final int MAX_PASSWORD = 1024;
 
     private static final Pattern ARGON = Pattern.compile(
             "\\$argon2id\\$v=19\\$m=(\\d{1,7}),t=(\\d{1,3}),p=(\\d{1,3})\\$([A-Za-z0-9+/]{11,86})\\$([A-Za-z0-9+/]{16,86})");

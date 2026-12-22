@@ -1,5 +1,7 @@
 package io.github.b077as.summer.gson;
 
+import com.google.gson.ExclusionStrategy;
+import com.google.gson.FieldAttributes;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
@@ -13,6 +15,7 @@ import com.google.gson.stream.JsonWriter;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.web.BadRequest;
 import io.github.b077as.summer.web.JsonCodec;
+import io.github.b077as.summer.web.PasswordHolder;
 
 import java.io.IOException;
 import java.io.StringReader;
@@ -42,7 +45,16 @@ public class GsonCodec implements JsonCodec {
     private final Gson gson;
 
     public GsonCodec(Optional<Gson> gson) {
-        this.gson = gson.orElseGet(GsonCodec::standard);
+        this.gson = gson.orElseGet(GsonCodec::standard).newBuilder().addSerializationExclusionStrategy(new HidesHash()).create();
+    }
+
+    /** An application's own Gson keeps password hashes to itself too. */
+    private static final class HidesHash implements ExclusionStrategy {
+        @Override public boolean shouldSkipField(FieldAttributes field) {
+            return field.getName().equals("passwordHash") && PasswordHolder.class.isAssignableFrom(field.getDeclaringClass());
+        }
+
+        @Override public boolean shouldSkipClass(Class<?> type) { return false; }
     }
 
     private static Gson standard() {

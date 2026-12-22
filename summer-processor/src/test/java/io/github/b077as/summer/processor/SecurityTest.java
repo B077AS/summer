@@ -102,7 +102,10 @@ class SecurityTest {
                 assertTrue(status == 400 || status == 404 || status == 401, path + " " + status);
             }
             assertEquals(200, get(h, "/things/x", null));
-            assertEquals(200, get(h, "/things/a%2Fb", null));
+            for (String path : List.of("/things/a%2Fb", "/things/a%5Cb", "/things/a%00", "/things/a%0D%0A", "/things/a%2541",
+                    "/things/a%E2%80%A8")) {
+                assertEquals(400, get(h, path, null), path);
+            }
             assertEquals(401, status(h, Method.POST, "/things", null));
         }
     }
@@ -220,5 +223,7 @@ class SecurityTest {
         fails("would protect nothing", APP, API, "@Allow public abstract class Base { }");
         fails("a blank one", APP, "@Controller public class Api { @Get @Allow(\"\") String a() { return \"\"; } }");
         fails("nothing would be protected", APP);
+        fails("every route would be open", "@App public class Main { }",
+                "@Controller public class Api { @Get String a() { return String.valueOf(Auth.userOrNull()); } }");
     }
 }
