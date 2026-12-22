@@ -8,6 +8,7 @@ import io.github.b077as.summer.core.Start;
 import io.github.b077as.summer.core.Use;
 import io.github.b077as.summer.web.Unauthorized;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
 
@@ -81,8 +82,24 @@ public class Logins {
             throw new Unauthorized("wrong login or password");
         }
         attempts.succeeded(name, network, device);
-        if (Passwords.needsRehash(stored)) users.rehashed(user, Passwords.hash(password));
+        boolean cut = stored.startsWith("$2") && password.getBytes(StandardCharsets.UTF_8).length > 72;
+        if (!cut && Passwords.needsRehash(stored)) users.rehashed(user, Passwords.hash(password));
         return new Verified(user, stored);
+    }
+
+    /** The password of somebody already logged in, asked again before something that matters. Guesses are limited. */
+    boolean confirm(User user, String password, String address) {
+        String name = "confirm:" + user.id();
+        String network = Web.network(address);
+        long wait = attempts.attempt(name, network, null);
+        if (wait > 0) throw new TooManyAttempts(wait);
+        String stored = user.passwordHash();
+        if (stored == null || !Passwords.verify(password, stored)) {
+            Audit.publish(events, new SecurityEvent.LoginFailed(Audit.clean(user.id()), "confirm", address));
+            return false;
+        }
+        attempts.succeeded(name, network, null);
+        return true;
     }
 
     private void took(long nanos) {

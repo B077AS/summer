@@ -16,6 +16,10 @@ import io.github.b077as.summer.web.SetCookie;
 import io.github.b077as.summer.web.Unauthorized;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.Map;
+import java.util.Objects;
 import java.util.List;
 import java.util.Optional;
 
@@ -182,10 +186,69 @@ public class Sessions implements Authenticator, Filter {
         SetCookie expired = SetCookie.expired(cookieName());
         if (!secureCookie) expired.insecure();
         expired.addTo(exchange.response());
+        // what the browser kept of the pages just seen goes too
+        exchange.response().setHeader("Clear-Site-Data", "\"cache\", \"storage\"");
         if (userId != null) {
             users.closeSockets(userId);
             Audit.publish(events, new SecurityEvent.LoggedOut(userId));
         }
+    }
+
+    /** One login of the current user. {@code id} ends it with {@link #end}; it is not the cookie and opens nothing. */
+    public record Active(String id, Instant created, Instant used, boolean remembered, boolean current) { }
+
+    /** Where the current user is logged in, newest first. */
+    public List<Active> list() {
+        Exchange exchange = current();
+        String own = Secrets.sha256(Objects.requireNonNullElse(cookie(exchange.request(), cookieName()), ""));
+        SessionStore.Session here = mine(exchange.request());
+        return store.list(here.userId()).entrySet().stream()
+                .sorted(Comparator.comparingLong((Map.Entry<String, SessionStore.Session> e) -> e.getValue().created()).reversed())
+                .map(e -> new Active(e.getKey(), Instant.ofEpochMilli(e.getValue().created()), Instant.ofEpochMilli(e.getValue().used()),
+                        e.getValue().remembered(), e.getKey().equals(own)))
+                .toList();
+    }
+
+    /** Ends one of the current user's sessions, by the id {@link #list} gave. False when there is no such one of theirs. */
+    public boolean end(String id) {
+        Exchange exchange = current();
+        Web.refuseOtherSites(exchange.request(), trustedOrigins);
+        String userId = mine(exchange.request()).userId();
+        SessionStore.Session other = store.get(id);
+        if (other == null || !other.userId().equals(userId)) return false;
+        store.remove(id);
+        users.closeSockets(userId);
+        Audit.publish(events, new SecurityEvent.LoggedOut(userId));
+        return true;
+    }
+
+    /** Ends every other session and refresh token of the current user: call after they changed their password. */
+    public void logoutOthers() {
+        Exchange exchange = current();
+        Web.refuseOtherSites(exchange.request(), trustedOrigins);
+        SessionStore.Session here = mine(exchange.request());
+        User user = users.byId(here.userId()).orElseThrow(() -> new Unauthorized("login required"));
+        users.logoutAll(user.id());
+        start(user, here.remembered());
+    }
+
+    /**
+     * Whether this is the current user's password, asked again before changing it or an e-mail address. Guessing is
+     * limited as for a login.
+     *
+     * @throws TooManyAttempts after too many wrong ones
+     */
+    public boolean confirmPassword(String password) {
+        Exchange exchange = current();
+        Web.refuseOtherSites(exchange.request(), trustedOrigins);
+        User user = users.byId(mine(exchange.request()).userId()).orElseThrow(() -> new Unauthorized("login required"));
+        return logins.confirm(user, password, Web.address(exchange.request(), proxies));
+    }
+
+    /** The session of this request, which has to be a live one. */
+    private SessionStore.Session mine(Request request) {
+        if (session(request, false).isEmpty()) throw new Unauthorized("login required");
+        return store.get(Secrets.sha256(cookie(request, cookieName())));
     }
 
     /** {@link Users#logoutAll}. */

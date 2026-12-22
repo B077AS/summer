@@ -43,6 +43,16 @@ public final class Rules {
             return this;
         }
 
+        /**
+         * The caller has to have been identified by one of these, so that an API key opens no dashboard and a browser
+         * session no service API: {@code .by(Sessions.class)}, {@code .by(ApiKeys.class)}.
+         */
+        public Group by(Class<?>... authenticators) {
+            if (authenticators.length == 0 || !rule.by.isEmpty()) throw new IllegalStateException("name them in one by() call: " + rule.pattern);
+            rule.by = List.of(authenticators);
+            return this;
+        }
+
         /** The caller needs this permission, {@code @Public} routes included. */
         public Group can(String permission) {
             if (permission.isBlank() || !rule.permission.isEmpty()) throw new IllegalStateException("one permission per group: " + rule.pattern);
@@ -56,6 +66,7 @@ public final class Rules {
         final boolean open;
         List<String> roles = List.of();
         String permission = "";
+        List<Class<?>> by = List.of();
 
         private Rule(PathPattern pattern, boolean open) {
             this.pattern = pattern;

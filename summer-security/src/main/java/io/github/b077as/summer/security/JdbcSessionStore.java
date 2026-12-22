@@ -6,7 +6,9 @@ import io.github.b077as.summer.core.Default;
 
 import javax.sql.DataSource;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -74,6 +76,19 @@ public class JdbcSessionStore implements SessionStore {
 
     @Override public void removeAll(String userId) {
         jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_sessions WHERE user_id = ?", userId));
+    }
+
+    @Override public Map<String, Session> list(String userId) {
+        return jdbc.with(connection -> {
+            Map<String, Session> own = new HashMap<>();
+            Jdbc.query(connection, "SELECT id, created, used, remembered FROM summer_sessions WHERE user_id = ?", rows -> own.put(
+                    rows.getString(1), new Session(userId, rows.getLong(2), rows.getLong(3), 0, rows.getInt(4) == 1)), userId);
+            return own;
+        });
+    }
+
+    @Override public void clear() {
+        jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_sessions"));
     }
 
     @Override public void changed(String userId) {

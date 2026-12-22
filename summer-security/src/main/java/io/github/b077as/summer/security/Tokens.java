@@ -79,7 +79,14 @@ public class Tokens implements Authenticator, Filter {
         // something else's opaque token is another Authenticator's business
         if (token == null || token.indexOf('.') < 0 || jwt.foreign(token)) return Optional.empty();
         https.check(request);
-        return users.byId(jwt.subject(token, System.currentTimeMillis() / 1000));
+        String subject;
+        try {
+            subject = jwt.subject(token, System.currentTimeMillis() / 1000);
+        } catch (Unauthorized refused) {
+            Audit.publish(events, new SecurityEvent.LoginFailed("", "token", Web.address(request, proxies)));
+            throw refused;
+        }
+        return users.byId(subject);
     }
 
     @Override public void filter(Exchange exchange, Next next) throws Exception {
@@ -122,6 +129,7 @@ public class Tokens implements Authenticator, Filter {
                 Audit.publish(events, new SecurityEvent.TokenReused(owner));
                 users.closeSockets(owner);
             }
+            if (owner == null) Audit.publish(events, new SecurityEvent.LoginFailed("", "refresh", ""));
             throw new Unauthorized("invalid refresh token");
         }
         if (users.byId(userId).isEmpty()) {

@@ -49,6 +49,11 @@ public class MemoryRefreshStore implements RefreshStore {
         if (own != null) own.keySet().forEach(logins::remove);
     }
 
+    @Override public synchronized void clear() {
+        logins.clear();
+        byUser.clear();
+    }
+
     private Entry remove(String login) {
         Entry gone = logins.remove(login);
         if (gone != null) {

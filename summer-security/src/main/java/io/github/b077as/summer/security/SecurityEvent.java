@@ -5,7 +5,7 @@ package io.github.b077as.summer.security;
  *
  * <pre>{@code @On void audit(SecurityEvent event) { log.info(event.toString()); } }</pre>
  *
- * {@code method} is {@code password} (form login), {@code basic}, {@code token}, {@code api-key} or {@code openid}. {@code login} is what a
+ * {@code method} is {@code password} (form login), {@code basic}, {@code token}, {@code api-key}, {@code openid} or {@code confirm}. {@code login} is what a
  * stranger typed, with control characters replaced: treat it as data. No event holds a password, key or token. A listener
  * that throws is logged and changes nothing.
  */
@@ -18,6 +18,9 @@ public sealed interface SecurityEvent {
     record LockedOut(String login, String method, String address, long seconds) implements SecurityEvent { }
 
     record LoggedOut(String userId) implements SecurityEvent { }
+
+    /** Logged in, but not allowed to do this. */
+    record Denied(String userId, String method, String path) implements SecurityEvent { }
 
     /** A refresh token was presented a second time: somebody holds a copy. Its whole login has been ended. */
     record TokenReused(String userId) implements SecurityEvent { }

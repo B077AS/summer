@@ -63,6 +63,10 @@ public class JdbcRefreshStore implements RefreshStore {
         });
     }
 
+    @Override public void clear() {
+        jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_refresh"));
+    }
+
     @Override public void revokeAll(String userId) {
         jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_refresh WHERE user_id = ?", userId));
     }

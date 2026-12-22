@@ -22,7 +22,7 @@ public final class TestDb implements DataSource {
         String real = System.getProperty("summer.test.jdbc");
         if (real == null) return "jdbc:h2:mem:t" + System.nanoTime() + ";DB_CLOSE_DELAY=-1";
         try (Connection c = DriverManager.getConnection(real)) {
-            for (String table : new String[]{"sessions", "user_versions", "login_counts", "devices", "refresh"}) {
+            for (String table : new String[]{"sessions", "user_versions", "login_counts", "devices", "refresh", "limits"}) {
                 c.createStatement().execute("DROP TABLE IF EXISTS summer_" + table);
             }
         } catch (SQLException e) {

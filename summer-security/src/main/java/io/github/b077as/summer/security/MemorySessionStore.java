@@ -61,6 +61,17 @@ public class MemorySessionStore implements SessionStore {
         });
     }
 
+    @Override public synchronized Map<String, Session> list(String userId) {
+        Map<String, Session> own = new HashMap<>();
+        for (String key : byUser.getOrDefault(userId, Set.of())) own.put(key, sessions.get(key));
+        return own;
+    }
+
+    @Override public synchronized void clear() {
+        sessions.clear();
+        byUser.clear();
+    }
+
     @Override public synchronized void removeAll(String userId) {
         Set<String> keys = byUser.remove(userId);
         if (keys != null) keys.forEach(sessions::remove);

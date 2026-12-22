@@ -5,14 +5,16 @@ import io.github.b077as.summer.web.HttpError;
 
 import java.util.Map;
 
-/** 429: too many failed logins. */
+/** 429: too many failed logins, or past a {@link RateLimiter}. */
 public class TooManyAttempts extends HttpError {
     private static final long serialVersionUID = 1L;
 
     private final long retrySeconds;
 
-    TooManyAttempts(long retrySeconds) {
-        super(Status.TOO_MANY_REQUESTS, "too many failed logins, try again later");
+    TooManyAttempts(long retrySeconds) { this(retrySeconds, "too many failed logins, try again later"); }
+
+    TooManyAttempts(long retrySeconds, String detail) {
+        super(Status.TOO_MANY_REQUESTS, detail);
         this.retrySeconds = retrySeconds;
     }
 

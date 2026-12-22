@@ -50,7 +50,10 @@ final class Web {
         } else {
             other = false;   // not a browser: there is nothing to abuse
         }
-        if (other) throw new Forbidden("request from another site");
+        if (other) {
+            System.getLogger("io.github.b077as.summer.security.audit").log(System.Logger.Level.INFO, "refused: request from another site");
+            throw new Forbidden("request from another site");
+        }
     }
 
     /** An IPv6 client owns a whole /64, so that is what gets counted. */

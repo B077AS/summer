@@ -1,5 +1,7 @@
 package io.github.b077as.summer.security;
 
+import java.util.Map;
+
 /**
  * Where sessions live. The default keeps them in memory: a restart logs everyone out, and a second instance does not know
  * them. {@link JdbcStores} keeps them in a database that all instances share, or implement this yourself. A key is the hash
@@ -31,6 +33,12 @@ public interface SessionStore {
     void remove(String key);
 
     void removeAll(String userId);
+
+    /** The sessions of one user, by key. */
+    Map<String, Session> list(String userId);
+
+    /** Ends everybody's. */
+    void clear();
 
     /**
      * The application changed this user. A shared store gives {@link #get} a new {@code version} for them from now on,

@@ -251,6 +251,20 @@ class TokensTest {
         return input + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(input.getBytes(StandardCharsets.US_ASCII)));
     }
 
+    @Test void rejectedTokensAreRecorded() throws Exception {
+        Compile c = compile("TokenLogin.class", API, ACCOUNT, STORE, LOG);
+        try (Container app = c.app("t.MainWiring").property("security.jwt.secret", SECRET).start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals(401, me(h, "Authorization", "Bearer a.b.c").status());
+            var refused = InProcess.post("/token/refresh").header("Content-Type", "application/x-www-form-urlencoded")
+                    .body("refresh_token=" + "A".repeat(22) + "." + "B".repeat(43)).send(h);
+            assertEquals(401, refused.status(), refused.text());
+            String seen = c.value(app, "t.Log").toString();
+            assertTrue(seen.contains("LoginFailed[login=, method=token"), seen);
+            assertTrue(seen.contains("LoginFailed[login=, method=refresh"), seen);
+        }
+    }
+
     @Test void onlyOurOwnUnchangedTokenInTimeIsAccepted() throws Exception {
         Compile c = compile("Tokens.class", API, ACCOUNT, STORE);
         try (Container app = c.app("t.MainWiring").property("security.jwt.secret", SECRET).start()) {

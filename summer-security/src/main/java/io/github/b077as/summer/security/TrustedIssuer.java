@@ -3,12 +3,15 @@ package io.github.b077as.summer.security;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.Events;
+import io.github.b077as.summer.http.CidrSet;
 import io.github.b077as.summer.core.Order;
 import io.github.b077as.summer.core.Use;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.Status;
 import io.github.b077as.summer.web.Filter;
+import io.github.b077as.summer.web.Unauthorized;
 
 import java.time.Duration;
 import java.util.LinkedHashSet;
@@ -43,7 +46,11 @@ public class TrustedIssuer implements Authenticator, Filter {
     private final String rolesClaim;
     private final KeySet keys;
 
-    public TrustedIssuer(Https https, Optional<IssuerUsers> users,
+    private final Events events;
+    private final CidrSet proxies;
+
+    public TrustedIssuer(Https https, Optional<IssuerUsers> users, Events events,
+                         @Config("web.forwarded.trusted") @Default("") List<String> proxies,
                          @Config("security.issuer.url") @Default("") String issuer,
                          @Config("security.issuer.audience") @Default("") String audience,
                          @Config("security.issuer.jwks") @Default("") String jwks,
@@ -58,6 +65,8 @@ public class TrustedIssuer implements Authenticator, Filter {
         }
         this.https = https;
         this.users = users;
+        this.events = events;
+        this.proxies = Web.proxies(proxies);
         this.issuer = issuer;
         this.audience = audience;
         this.algorithms = Set.copyOf(algorithms);
@@ -68,11 +77,20 @@ public class TrustedIssuer implements Authenticator, Filter {
         this.keys = new KeySet(issuer, jwks, !requireHttps, refresh, pause, maxStale);
     }
 
-    @Override public Optional<? extends User> authenticate(Request request) {
+    @Override public Optional<? extends User> authenticate(Request request) throws Exception {
         String token = Web.authorization(request, "Bearer");
         // a token of another issuer is another Authenticator's business
         if (token == null || !issuer.equals(Jose.claimedIssuer(token))) return Optional.empty();
         https.check(request);
+        try {
+            return verified(token);
+        } catch (Unauthorized refused) {
+            Audit.publish(events, new SecurityEvent.LoginFailed("", "issuer", Web.address(request, proxies)));
+            throw refused;
+        }
+    }
+
+    private Optional<? extends User> verified(String token) throws Exception {
         String[] parts = Jose.parts(token);
         Map<String, Object> header = Jose.object(parts[0]);
         Object type = header.get("typ");

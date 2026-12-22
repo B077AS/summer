@@ -1,5 +1,7 @@
 package io.github.b077as.summer.security;
 
+import java.util.Optional;
+import java.util.Locale;
 import io.github.b077as.summer.http.Status;
 import io.github.b077as.summer.web.HttpError;
 
@@ -51,6 +53,24 @@ public final class Passwords {
         Base64.Encoder base64 = Base64.getEncoder().withoutPadding();
         return "$argon2id$v=19$m=" + MEMORY + ",t=" + PASSES + ",p=" + LANES + "$" + base64.encodeToString(salt)
                 + "$" + base64.encodeToString(hash);
+    }
+
+    /**
+     * Why a password someone is choosing should not be accepted, or empty when it will do: at least 8 characters (15 is
+     * better; ask for that yourself), not one of the 10,000 most common, and not built around a word of the context, such
+     * as the name of the site or of the user. No rules about digits or symbols: they make worse passwords.
+     */
+    public static Optional<String> weakness(String password, String... context) {
+        if (password.codePointCount(0, password.length()) < 8) return Optional.of("use at least 8 characters");
+        if (password.length() > MAX_PASSWORD) return Optional.of("use at most " + MAX_PASSWORD + " characters");
+        String lower = password.toLowerCase(Locale.ROOT);
+        if (CommonPasswords.ALL.contains(lower)) return Optional.of("this password is too common");
+        for (String word : context) {
+            if (word != null && word.length() >= 4 && lower.contains(word.toLowerCase(Locale.ROOT))) {
+                return Optional.of("do not build the password around " + word);
+            }
+        }
+        return Optional.empty();
     }
 
     /** A new bcrypt hash, for a column other software reads too. bcrypt ignores what comes after 72 bytes, so more is refused. */

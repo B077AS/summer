@@ -3,8 +3,10 @@ package io.github.b077as.summer.security;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.Start;
 import io.github.b077as.summer.core.Stop;
+import io.github.b077as.summer.http.Status;
 import io.github.b077as.summer.http.BodyWriter;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Method;
@@ -39,11 +41,15 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Component
 public class SecurityGuard implements Guard {
+    /** Which authenticator identified the caller of the request or socket at hand; filled when somebody asks who it is. */
+    private static final ScopedValue<Class<?>[]> HOW = ScopedValue.newInstance();
+
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
 
     private record Declared(Method method, String path, Access access) { }
 
     private final List<Authenticator> authenticators;
+    private final Events events;
     private final List<Rules.Rule> rules;
     private final SecurityDefault fallback;
     private final boolean strictPaths;
@@ -52,11 +58,12 @@ public class SecurityGuard implements Guard {
     private final Set<Live> live = ConcurrentHashMap.newKeySet();
     private volatile Thread sweeper;
 
-    public SecurityGuard(List<Authenticator> authenticators, Optional<SecurityRules> rules, List<LoginPage> loginPages,
+    public SecurityGuard(List<Authenticator> authenticators, Optional<SecurityRules> rules, List<LoginPage> loginPages, Events events,
                          @Config("security.default") @Default("login") SecurityDefault fallback,
                          @Config("security.strict-paths") @Default("true") boolean strictPaths,
                          @Config("security.socket.recheck") @Default("1m") Duration recheck) {
         this.authenticators = List.copyOf(authenticators);
+        this.events = events;
         Rules written = new Rules();
         for (LoginPage page : loginPages) if (!page.loginPage().isEmpty()) written.open(page.loginPage());
         rules.ifPresent(r -> r.rules(written));
@@ -77,7 +84,25 @@ public class SecurityGuard implements Guard {
             then.proceed();
             return;
         }
-        Auth.lookingUp(() -> identify(exchange.request(), false), then::proceed);
+        Class<?>[] how = new Class<?>[1];
+        ScopedValue.where(HOW, how).<Void, Exception>call(() -> {
+            Auth.lookingUp(() -> identify(exchange.request(), false, how), () -> {
+                try {
+                    then.proceed();
+                } catch (Forbidden refused) {   // nobody caught it on the way
+                    denied(path);
+                    throw refused;
+                }
+                if (how[0] != null && exchange.response().status() == Status.FORBIDDEN.code()) denied(path);
+            });
+            return null;
+        });
+        // an answer to somebody in particular is not for a shared cache, whatever their credential was
+        if (how[0] != null) {
+            String cache = exchange.response().headers().first("Cache-Control");
+            if (cache == null) exchange.response().setHeader("Cache-Control", "no-store");
+            else if (!cache.contains("private") && !cache.contains("no-store")) exchange.response().setHeader("Cache-Control", "private, " + cache);
+        }
     }
 
     /**
@@ -95,10 +120,12 @@ public class SecurityGuard implements Guard {
         }
     }
 
-    private User identify(Request request, boolean passive) throws Exception {
+    private User identify(Request request, boolean passive, Class<?>[] how) throws Exception {
         for (Authenticator authenticator : authenticators) {
             User user = (passive ? authenticator.recheck(request) : authenticator.authenticate(request)).orElse(null);
-            if (user != null) return user;
+            if (user == null) continue;
+            if (how != null) how[0] = authenticator.getClass();
+            return user;
         }
         return null;
     }
@@ -120,15 +147,28 @@ public class SecurityGuard implements Guard {
         if (!needsLogin(access, rule)) return;
         User user = Auth.userOrNull();
         if (user == null) throw new Unauthorized("login required");
-        require(user, access.roles(), access.permission());
-        if (rule != null) require(user, rule.roles, rule.permission);
-    }
-
-    private static void require(User user, List<String> anyRole, String permission) {
-        if (!anyRole.isEmpty() && Collections.disjoint(user.roles(), anyRole)
-                || !permission.isEmpty() && !user.permissions().contains(permission)) {
+        boolean allowed = permits(user, access.roles(), access.permission());
+        if (allowed && rule != null) allowed = permits(user, rule.roles, rule.permission) && cameBy(rule.by);
+        if (!allowed) {
             throw new Forbidden("not allowed");
         }
+    }
+
+    private void denied(String[] path) {
+        User user = Auth.userOrNull();
+        if (user != null) Audit.publish(events, new SecurityEvent.Denied(user.id(), "route", Audit.clean("/" + String.join("/", path))));
+    }
+
+    /** Nothing is let through a rule about how to log in unless it is known how that was. */
+    private static boolean cameBy(List<Class<?>> wanted) {
+        if (wanted.isEmpty()) return true;
+        Class<?> how = HOW.isBound() ? HOW.get()[0] : null;
+        return how != null && wanted.stream().anyMatch(w -> w.isAssignableFrom(how));
+    }
+
+    private static boolean permits(User user, List<String> anyRole, String permission) {
+        return (anyRole.isEmpty() || !Collections.disjoint(user.roles(), anyRole))
+                && (permission.isEmpty() || user.permissions().contains(permission));
     }
 
     // ------------------------------------------------------------------ what stays open
@@ -138,6 +178,7 @@ public class SecurityGuard implements Guard {
         final Request request;
         volatile User user;
         volatile boolean revoked;
+        final Class<?>[] how = {HOW.isBound() ? HOW.get()[0] : null};
         private volatile long active = System.nanoTime();
 
         Live(Request request, User user) {
@@ -150,7 +191,7 @@ public class SecurityGuard implements Guard {
             User before = user;
             if (revoked || before == null) return;
             try {
-                User now = identify(request, passive);
+                User now = identify(request, passive, null);
                 if (now == null || !now.id().equals(before.id()) || !now.roles().equals(before.roles())
                         || !now.permissions().equals(before.permissions())) {
                     revoke();
@@ -202,22 +243,29 @@ public class SecurityGuard implements Guard {
             socket = opened;
             live.add(this);
             verify(true);   // a logout during the handshake came before anyone could tell us
-            if (!revoked) Auth.as(user, () -> handler.open(opened));
+            if (!revoked) as(() -> handler.open(opened));
         }
 
         @Override public void message(WebSocket from, String text) throws Exception {
             used();
-            if (!revoked) Auth.as(user, () -> handler.message(from, text));
+            if (!revoked) as(() -> handler.message(from, text));
         }
 
         @Override public void message(WebSocket from, byte[] binary) throws Exception {
             used();
-            if (!revoked) Auth.as(user, () -> handler.message(from, binary));
+            if (!revoked) as(() -> handler.message(from, binary));
         }
 
         @Override public void closed(WebSocket gone, int code, String reason) throws Exception {
             live.remove(this);
-            Auth.as(user, () -> handler.closed(gone, code, reason));
+            as(() -> handler.closed(gone, code, reason));
+        }
+
+        private void as(Call call) throws Exception {
+            ScopedValue.where(HOW, how).<Void, Exception>call(() -> {
+                Auth.as(user, call::run);
+                return null;
+            });
         }
 
         @Override public List<String> protocols() { return handler.protocols(); }
@@ -225,6 +273,10 @@ public class SecurityGuard implements Guard {
         @Override public boolean compression() { return handler.compression(); }
 
         @Override public boolean allowOrigin(String origin, Request opening) { return handler.allowOrigin(origin, opening); }
+    }
+
+    private interface Call {
+        void run() throws Exception;
     }
 
     /** A streamed body written with the caller bound; once their login is gone, writing fails and the stream ends. */
@@ -283,6 +335,11 @@ public class SecurityGuard implements Guard {
             User user = open.user;
             if (user != null && user.id().equals(userId)) open.verify(true);
         }
+    }
+
+    /** Looks again at everything anybody holds open. */
+    public void recheckSockets() {
+        for (Live open : live) open.verify(true);
     }
 
     // ------------------------------------------------------------------ life

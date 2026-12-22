@@ -38,9 +38,14 @@ final class ResponseSender {
             server.handler.handle(ex);
         } catch (Throwable t) {
             LOG.log(System.Logger.Level.WARNING, "handler failed for " + req + ": " + t, t);
-            return new Response().status(500).text("Internal Server Error");   // never leaks details
+            return failure();
         }
         return ex.response();
+    }
+
+    /** Says nothing about what went wrong; whatever the route had set on its own response is gone with it. */
+    static Response failure() {
+        return new Response().status(500).text("Internal Server Error").header("X-Content-Type-Options", "nosniff");
     }
 
     /** @return true if the connection must be closed after this response */

@@ -78,5 +78,14 @@ public class Users {
         guard.get().recheckSockets(userId);
     }
 
+    /** Ends every session and refresh token there is: after a leaked database, say. */
+    public void logoutEveryone() {
+        sessions.ifPresent(SessionStore::clear);
+        refreshTokens.ifPresent(RefreshStore::clear);
+        forgotten.incrementAndGet();
+        cache.clear();
+        guard.get().recheckSockets();
+    }
+
     void closeSockets(String userId) { guard.get().recheckSockets(userId); }
 }

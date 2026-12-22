@@ -57,7 +57,7 @@ public class JdbcLoginAttempts implements LoginAttempts {
             }
             List<String> counted = new ArrayList<>();
             for (int i = 0; i < keys.length; i++) {
-                long wait = count(connection, keys[i], limits[i], now);
+                long wait = count(connection, "summer_login_counts", keys[i], limits[i], now, MemoryLoginAttempts.WINDOW);
                 if (wait > 0) {
                     for (String key : counted) uncount(connection, key);
                     return (wait + 999) / 1000;
@@ -69,21 +69,21 @@ public class JdbcLoginAttempts implements LoginAttempts {
     }
 
     /** 0 when counted, else the milliseconds until there is room. */
-    private static long count(Connection connection, String key, long limit, long now) throws SQLException {
-        long expired = now - MemoryLoginAttempts.WINDOW;
+    static long count(Connection connection, String table, String key, long limit, long now, long window) throws SQLException {
+        long expired = now - window;
         for (int tries = 0; tries < 5; tries++) {
-            if (Jdbc.update(connection, "UPDATE summer_login_counts SET attempts = attempts + 1 WHERE id = ? AND since > ? AND attempts < ?",
+            if (Jdbc.update(connection, "UPDATE " + table + " SET attempts = attempts + 1 WHERE id = ? AND since > ? AND attempts < ?",
                     key, expired, limit) == 1) {
                 return 0;
             }
-            if (Jdbc.update(connection, "UPDATE summer_login_counts SET since = ?, attempts = 1 WHERE id = ? AND since <= ?",
+            if (Jdbc.update(connection, "UPDATE " + table + " SET since = ?, attempts = 1 WHERE id = ? AND since <= ?",
                     now, key, expired) == 1) {
                 return 0;
             }
-            List<long[]> found = Jdbc.query(connection, "SELECT since, attempts FROM summer_login_counts WHERE id = ?",
+            List<long[]> found = Jdbc.query(connection, "SELECT since, attempts FROM " + table + " WHERE id = ?",
                     rows -> new long[]{rows.getLong(1), rows.getLong(2)}, key);
             if (found.isEmpty()) {
-                if (Jdbc.insert(connection, "INSERT INTO summer_login_counts (id, since, attempts) VALUES (?, ?, 1)", key, now)) return 0;
+                if (Jdbc.insert(connection, "INSERT INTO " + table + " (id, since, attempts) VALUES (?, ?, 1)", key, now)) return 0;
             } else if (found.getFirst()[0] > expired && found.getFirst()[1] >= limit) {
                 return found.getFirst()[0] - expired;
             }

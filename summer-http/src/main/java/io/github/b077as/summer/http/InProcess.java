@@ -51,7 +51,7 @@ public final class InProcess {
             try {
                 handler.handle(ex);
             } catch (Throwable t) {
-                res = new Response().status(500).text("Internal Server Error");
+                res = ResponseSender.failure();
             }
             return new Result(res.status(), res.headers(), method == Method.HEAD ? new byte[0] : bytes(res));
         }

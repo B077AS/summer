@@ -17,4 +17,7 @@ public interface RefreshStore {
     String revoke(String login, long now);
 
     void revokeAll(String userId);
+
+    /** Ends everybody's. */
+    void clear();
 }
