@@ -246,23 +246,31 @@ public final class HttpServer implements AutoCloseable {
 
     private static void closeQuietly(SocketChannel ch) { try { ch.close(); } catch (IOException ignored) { } }
 
+    /** The HTTP/2 code for one connection: ours, or the replacement the configuration names. */
+    Protocol.Session http2(java.io.InputStream in, java.io.OutputStream out, Runnable abort, SocketAddress remote, TlsInfo info)
+            throws IOException {
+        if (cfg.http2Protocol == null) return new H2Connection(this, cfg, in, out, abort, remote, info);
+        return cfg.http2Protocol.serve(new ProtocolHost(this, cfg, in, out, abort, remote, info));
+    }
+
     /**
      * A plaintext connection that opened with the HTTP/2 preface leaves its selector loop and becomes blocking code.
      * {@code read} is what was already taken from the socket.
      */
     void serveHttp2(SocketChannel ch, byte[] read, SocketAddress remote) {
         Thread.startVirtualThread(() -> {
-            H2Connection connection = null;
+            Swept sweeping = null;
             try {
                 ch.configureBlocking(true);
                 java.io.InputStream in = new java.io.SequenceInputStream(new java.io.ByteArrayInputStream(read), ch.socket().getInputStream());
-                connection = new H2Connection(this, cfg, in, ch.socket().getOutputStream(), () -> closeQuietly(ch), remote, null);
-                swept.add(connection);
-                connection.run();
+                Protocol.Session session = http2(in, ch.socket().getOutputStream(), () -> closeQuietly(ch), remote, null);
+                sweeping = Swept.of(session);
+                swept.add(sweeping);
+                session.run();
             } catch (IOException | RuntimeException e) {
                 LOG.log(System.Logger.Level.DEBUG, "HTTP/2 connection with {0} ended: {1}", remote, e.toString());
             } finally {
-                if (connection != null) swept.remove(connection);
+                if (sweeping != null) swept.remove(sweeping);
                 closeQuietly(ch);
                 notifyClosed(remote);
                 connectionClosed();
@@ -299,7 +307,13 @@ public final class HttpServer implements AutoCloseable {
         while (!closed) {
             try { Thread.sleep(250); } catch (InterruptedException e) { return; }
             long now = System.nanoTime();
-            for (Swept c : swept) c.sweep(now);
+            for (Swept c : swept) {
+                try {
+                    c.sweep(now);
+                } catch (RuntimeException e) {      // a replacement Protocol must not take every deadline with it
+                    LOG.log(System.Logger.Level.WARNING, "sweep failed: " + e, e);
+                }
+            }
             if (reloadNanos > 0 && now - lastReload >= reloadNanos) { lastReload = now; tls.reloadIfChanged(); }
         }
     }

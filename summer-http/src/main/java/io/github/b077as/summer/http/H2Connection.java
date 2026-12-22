@@ -28,7 +28,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * Everything a client can make us do is bounded: streams in work (a reset stream counts until its handler returns), resets
  * and control frames per time window, buffered request bytes, header blocks, and the time a write may make no progress.
  */
-final class H2Connection implements Swept {
+final class H2Connection implements Protocol.Session, Swept {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
     static final byte[] PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
@@ -132,7 +132,7 @@ final class H2Connection implements Swept {
     }
 
     /** Serves the connection until it ends. The caller closes the socket. */
-    void run() throws IOException {
+    @Override public void run() throws IOException {
         wakeups.readingThread();
         try {
             serve();

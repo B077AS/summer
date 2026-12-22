@@ -71,7 +71,7 @@ public class WebServer {
         if (!settings.trustedProxies().isEmpty()) b.proxyProtocol(settings.trustedProxies().toArray(String[]::new));
         settings.tls().ifPresent(tls -> b.tls(tls.toConfig()).plaintext(tls.plaintext()));
         if (!listeners.isEmpty()) b.listener(new Listeners(listeners));
-        customizers.forEach(c -> c.customize(b));
+        customizers.forEach(c -> c.customize(b));      // ServerCustomizer is also how a replacement Protocol is set
         return b.build();
     }
 

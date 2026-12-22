@@ -18,6 +18,7 @@ public final class ServerConfig {
     final int maxBodyBytes;
     final int maxPipeline;
     final boolean http2;
+    final Protocol http2Protocol;   // null = our own
     final int maxConcurrentStreams;
     final int maxMessageBytes;
     final int maxUnsentBytes;
@@ -41,7 +42,7 @@ public final class ServerConfig {
         host = b.host; port = b.port; backlog = b.backlog; maxConnections = b.maxConnections;
         maxRequestLine = b.maxRequestLine; maxHeaderBytes = b.maxHeaderBytes; maxHeaderCount = b.maxHeaderCount;
         maxBodyBytes = b.maxBodyBytes; maxPipeline = b.maxPipeline;
-        http2 = b.http2; maxConcurrentStreams = b.maxConcurrentStreams;
+        http2 = b.http2; http2Protocol = b.http2Protocol; maxConcurrentStreams = b.maxConcurrentStreams;
         maxMessageBytes = b.maxMessageBytes; maxUnsentBytes = b.maxUnsentBytes;
         headerTimeoutNanos = b.headerTimeout.toNanos(); bodyTimeoutNanos = b.bodyTimeout.toNanos();
         idleTimeoutNanos = b.idleTimeout.toNanos(); writeTimeoutNanos = b.writeTimeout.toNanos();
@@ -69,6 +70,7 @@ public final class ServerConfig {
         private int maxBodyBytes = 1024 * 1024;
         private int maxPipeline = 16;                      // complete requests queued on one connection
         private boolean http2 = true;
+        private Protocol http2Protocol;
         private int maxConcurrentStreams = 100;
         private int maxMessageBytes = 1024 * 1024;
         private int maxUnsentBytes = 1024 * 1024;
@@ -97,6 +99,8 @@ public final class ServerConfig {
         public Builder maxPipeline(int v) { this.maxPipeline = positive(v, 1, 1024, "maxPipeline"); return this; }
         /** HTTP/2 on the same port: offered through ALPN with TLS, and by prior knowledge (h2c) without. Default on. */
         public Builder http2(boolean v) { this.http2 = v; return this; }
+        /** Serves HTTP/2 with another implementation instead of ours; see {@link Protocol}. */
+        public Builder http2(Protocol p) { this.http2Protocol = java.util.Objects.requireNonNull(p); return this; }
         /** Requests one HTTP/2 connection may have in work at once. */
         public Builder maxConcurrentStreams(int v) { this.maxConcurrentStreams = positive(v, 1, 10_000, "maxConcurrentStreams"); return this; }
         /** The largest WebSocket message accepted, after decompression. */

@@ -7,4 +7,11 @@ interface Swept {
 
     /** Any thread: cut the connection now. */
     void abort();
+
+    static Swept of(Protocol.Session session) {
+        return new Swept() {
+            @Override public void sweep(long now) { session.sweep(now); }
+            @Override public void abort() { session.abort(); }
+        };
+    }
 }

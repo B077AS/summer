@@ -52,7 +52,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     private volatile long lastActive = System.nanoTime();
     private boolean opened;
     private boolean h2;
-    private volatile H2Connection http2;
+    private volatile Protocol.Session http2;
     private volatile WsSession socket;
 
     TlsConnection(HttpServer server, ServerConfig cfg, SocketChannel raw, byte[] firstBytes, SocketAddress remote) {
@@ -97,7 +97,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         server.tlsHandshakes.increment();
         out = ssl.getOutputStream();
         h2 = "h2".equals(info.applicationProtocol());
-        if (h2) http2 = new H2Connection(server, cfg, ssl.getInputStream(), out, this::abort, remote, info);
+        if (h2) http2 = server.http2(ssl.getInputStream(), out, this::abort, remote, info);
         else assembler = new RequestAssembler(cfg, this, () -> remote, info);
         opened = true;
         server.notifyOpened(remote);
@@ -187,7 +187,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     @Override public void sweep(long now) {
         if (closed) return;
         if (handshaking) { if (now - acceptedAt > cfg.headerTimeoutNanos) { server.timeouts.increment(); server.notifyTimedOut(remote, "handshake"); abort(); } return; }
-        H2Connection h = http2;
+        Protocol.Session h = http2;
         if (h != null) { h.sweep(now); return; }
         WsSession w = socket;
         if (w != null) { w.sweep(now); return; }

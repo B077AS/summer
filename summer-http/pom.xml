@@ -25,6 +25,8 @@
         <dependency><groupId>com.code-intelligence</groupId><artifactId>jazzer-junit</artifactId><version>0.30.0</version><scope>test</scope></dependency>
         <!-- DifferentialTest compares our parser with these two. Test scope: users of summer-http never get them. -->
         <dependency><groupId>io.netty</groupId><artifactId>netty-codec-http</artifactId><version>4.2.22.Final</version><scope>test</scope></dependency>
+        <!-- ProtocolTest puts Netty's HTTP/2 codec behind the Protocol SPI: the fallback has to work, not only exist -->
+        <dependency><groupId>io.netty</groupId><artifactId>netty-codec-http2</artifactId><version>4.2.22.Final</version><scope>test</scope></dependency>
         <dependency><groupId>io.netty</groupId><artifactId>netty-transport</artifactId><version>4.2.22.Final</version><scope>test</scope></dependency>
         <dependency><groupId>org.eclipse.jetty</groupId><artifactId>jetty-http</artifactId><version>12.1.16</version><scope>test</scope></dependency>
         <dependency>
