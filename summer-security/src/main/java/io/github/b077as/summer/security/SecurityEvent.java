@@ -19,6 +19,14 @@ public sealed interface SecurityEvent {
 
     record LoggedOut(String userId) implements SecurityEvent { }
 
+    record FactorEnrolled(String userId) implements SecurityEvent { }
+
+    record FactorRemoved(String userId) implements SecurityEvent { }
+
+    record RecoveryCodeUsed(String userId) implements SecurityEvent { }
+
+    record PasswordReset(String userId) implements SecurityEvent { }
+
     /** Logged in, but not allowed to do this. */
     record Denied(String userId, String method, String path) implements SecurityEvent { }
 

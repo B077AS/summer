@@ -23,4 +23,9 @@ public interface UserStore {
      * same password. Save it to move old accounts over; the default keeps the old one.
      */
     default void rehashed(User user, String hash) { }
+
+    /** Save the hash of a new password. Needed by {@link PasswordReset} only. */
+    default void passwordChanged(User user, String hash) {
+        throw new UnsupportedOperationException("override UserStore.passwordChanged to let passwords be reset");
+    }
 }

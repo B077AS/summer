@@ -35,6 +35,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * Hashing a password on every request would be slow on purpose, so a login that was right is remembered for
  * {@code security.basic.cache} (5 minutes; 0 turns it off) under a keyed hash that only this process can make. The user is
  * still read on each request, and a changed password hash counts at once.
+ * <p>
+ * With {@link Totp}, a user who has a second factor (or has to have one) cannot use Basic at all: a browser would send the
+ * same code again. The answer is that of a wrong password.
  */
 @Component
 @Order(-950)
@@ -50,6 +53,7 @@ public class BasicAuth implements Authenticator, Filter {
     private final UserStore users;
     private final Events events;
     private final Https https;
+    private final Optional<Totp> totp;
     private final long cacheFor;
     private final CidrSet proxies;
     private final List<String> trustedOrigins;
@@ -57,7 +61,7 @@ public class BasicAuth implements Authenticator, Filter {
     private final Map<String, Right> remembered = new ConcurrentHashMap<>();
     private final ReentrantLock[] stripes = new ReentrantLock[STRIPES];
 
-    public BasicAuth(Logins logins, UserStore users, Events events, Https https,
+    public BasicAuth(Logins logins, UserStore users, Events events, Https https, Optional<Totp> totp,
                      @Config("security.basic.cache") @Default("5m") Duration cache,
                      @Config("web.forwarded.trusted") @Default("") List<String> proxies,
                      @Config("security.trusted-origins") @Default("") List<String> trustedOrigins) {
@@ -65,6 +69,7 @@ public class BasicAuth implements Authenticator, Filter {
         this.users = users;
         this.events = events;
         this.https = https;
+        this.totp = totp;
         this.cacheFor = cache.toMillis();
         this.proxies = Web.proxies(proxies);
         this.trustedOrigins = List.copyOf(trustedOrigins);
@@ -83,19 +88,19 @@ public class BasicAuth implements Authenticator, Filter {
         if (colon < 0) throw new Unauthorized("not a Basic credential");
         String login = pair.substring(0, colon);
         String password = pair.substring(colon + 1);
-        if (cacheFor == 0) return Optional.of(logins.check(login, password, Web.address(request, proxies), null, "basic").user());
+        if (cacheFor == 0) return Optional.of(alone(logins.check(login, password, Web.address(request, proxies), null, "basic").user()));
         String id = mac(pair);
         User known = remembered(id, login);
-        if (known != null) return Optional.of(known);
+        if (known != null) return Optional.of(alone(known));
         // one at a time for one credential: a burst of first requests must not look like a burst of guesses
         ReentrantLock lock = stripes[Math.floorMod(id.hashCode(), STRIPES)];
         lock.lock();
         try {
             known = remembered(id, login);
-            if (known != null) return Optional.of(known);
+            if (known != null) return Optional.of(alone(known));
             String address = Web.address(request, proxies);
             Logins.Verified verified = logins.check(login, password, address, null, "basic");
-            User user = verified.user();
+            User user = alone(verified.user());
             if (remembered.size() >= REMEMBERED) remembered.clear();
             remembered.put(id, new Right(verified.hash(), System.currentTimeMillis() + cacheFor));
             Audit.publish(events, new SecurityEvent.LoggedIn(user.id(), "basic", address));
@@ -103,6 +108,14 @@ public class BasicAuth implements Authenticator, Filter {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** The user, if a password alone is enough for them. */
+    private User alone(User user) {
+        if (totp.isPresent() && (totp.get().required() || totp.get().enrolled(user.id()))) {
+            throw new Unauthorized("wrong login or password");
+        }
+        return user;
     }
 
     private User remembered(String id, String login) {

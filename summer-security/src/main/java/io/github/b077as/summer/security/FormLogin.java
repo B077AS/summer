@@ -28,6 +28,9 @@ import java.util.regex.Pattern;
  * browser that asks for a protected page is sent there with {@code ?next=}; a form there without an {@code action} posts
  * that back. After logging in it goes on to {@code next} or {@code /}, and back to the page with {@code ?error} when wrong.
  * Other clients get 204 or 401.
+ * <p>
+ * With {@link Totp} and a second factor enrolled, {@code /login} gives no session: it answers 202, and a browser is sent to
+ * the login page with {@code ?code}, whose form posts the field {@code code} (and {@code next}) to {@code /login/code}.
  */
 @Controller
 @Use(Sessions.class)
@@ -70,17 +73,48 @@ public class FormLogin implements Filter, LoginPage {
     @Post("/login") @Public
     public void login(Form form, Optional<String> next, Client client, Request request, Response response) {
         String wanted = form.field("next").or(() -> next).filter(n -> LOCAL.matcher(n).matches()).orElse(null);
+        User user;
         try {
             boolean stay = form.field("remember").filter(v -> !v.equals("false")).isPresent();
-            sessions.login(form.field("login").orElse(""), form.field("password").orElse(""), client, stay);
+            user = sessions.login(form.field("login").orElse(""), form.field("password").orElse(""), client, stay);
+        } catch (SecondFactorRequired e) {
+            if (browser(request) && !page.isEmpty()) sendBack(response, "?code", wanted);
+            else response.status(Status.ACCEPTED);
+            return;
         } catch (Unauthorized e) {
             if (!browser(request) || page.isEmpty()) throw e;
-            response.status(Status.SEE_OTHER).setHeader("Location",
-                    page + "?error" + (wanted == null ? "" : "&next=" + URLEncoder.encode(wanted, StandardCharsets.UTF_8)));
+            sendBack(response, "?error", wanted);
             return;
         }
-        if (browser(request)) response.status(Status.SEE_OTHER).setHeader("Location", wanted == null ? "/" : wanted);
-        else response.status(Status.NO_CONTENT);
+        loggedIn(user, wanted, request, response);
+    }
+
+    @Post("/login/code") @Public
+    public void code(Form form, Optional<String> next, Client client, Request request, Response response) {
+        String wanted = form.field("next").or(() -> next).filter(n -> LOCAL.matcher(n).matches()).orElse(null);
+        User user;
+        try {
+            user = sessions.loginCode(form.field("code").orElse(""), client);
+        } catch (Unauthorized e) {
+            if (!browser(request) || page.isEmpty()) throw e;
+            sendBack(response, "?code&error", wanted);
+            return;
+        }
+        loggedIn(user, wanted, request, response);
+    }
+
+    private void sendBack(Response response, String query, String next) {
+        response.status(Status.SEE_OTHER).setHeader("Location",
+                page + query + (next == null ? "" : "&next=" + URLEncoder.encode(next, StandardCharsets.UTF_8)));
+    }
+
+    private void loggedIn(User user, String wanted, Request request, Response response) {
+        if (!browser(request)) {
+            response.status(Status.NO_CONTENT);
+            return;
+        }
+        String enrol = sessions.enrolPage(user);
+        response.status(Status.SEE_OTHER).setHeader("Location", enrol != null ? enrol : wanted == null ? "/" : wanted);
     }
 
     @Post("/logout") @Public

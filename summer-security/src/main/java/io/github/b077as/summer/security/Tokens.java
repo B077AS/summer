@@ -49,6 +49,7 @@ public class Tokens implements Authenticator, Filter {
     private final long accessSeconds;
     private final long refreshMillis;
     private final CidrSet proxies;
+    private final Optional<Totp> totp;
 
     public Tokens(Users users, Logins logins, RefreshStore store, Events events, Https https,
                   @Config("security.jwt.algorithm") @Default("HS256") String algorithm,
@@ -59,7 +60,8 @@ public class Tokens implements Authenticator, Filter {
                   @Config("security.jwt.audience") @Default("") String audience,
                   @Config("security.jwt.access-lifetime") @Default("5m") Duration accessLifetime,
                   @Config("security.jwt.refresh-lifetime") @Default("30d") Duration refreshLifetime,
-                  @Config("web.forwarded.trusted") @Default("") List<String> proxies) {
+                  @Config("web.forwarded.trusted") @Default("") List<String> proxies, Optional<Totp> totp) {
+        this.totp = totp;
         this.users = users;
         this.logins = logins;
         this.store = store;
@@ -98,12 +100,30 @@ public class Tokens implements Authenticator, Filter {
 
     /** Checks the password and issues tokens, with the limits of every other login. */
     public Issued login(String login, String password, Request request) {
+        return login(login, password, null, request);
+    }
+
+    /** As the other; {@code code} is that of the second factor, for a user who has one. */
+    public Issued login(String login, String password, String code, Request request) {
         https.check(request);
         String address = Web.address(request, proxies);
         User user = logins.check(login, password, address, null, "token").user();
+        if (totp.isPresent()) secondFactor(totp.get(), user, code, address);
         Issued issued = issue(user);
         Audit.publish(events, new SecurityEvent.LoggedIn(user.id(), "token", address));
         return issued;
+    }
+
+    private void secondFactor(Totp second, User user, String code, String address) {
+        if (!second.enrolled(user.id())) {
+            if (second.required()) throw new Unauthorized("set up a second factor first");
+            return;
+        }
+        if (code == null || code.isEmpty()) throw new Unauthorized("a code is required");
+        if (!second.verify(user.id(), code)) {
+            Audit.publish(events, new SecurityEvent.LoginFailed(Audit.clean(user.id()), "code", address));
+            throw new Unauthorized("wrong code");
+        }
     }
 
     /** Tokens for a user you have identified some other way. */

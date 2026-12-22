@@ -65,7 +65,10 @@ public class Users {
 
     /** Ends every session and refresh token of a user and closes their sockets: after a ban, or a changed password. */
     public void logoutAll(String userId) {
-        sessions.ifPresent(s -> s.removeAll(userId));
+        sessions.ifPresent(s -> {
+            s.removeAll(userId);
+            s.removeAll(Sessions.ENROL + userId);
+        });
         refreshTokens.ifPresent(s -> s.revokeAll(userId));
         forget(userId);
     }

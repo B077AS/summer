@@ -5,7 +5,7 @@ import io.github.b077as.summer.core.Use;
 
 /**
  * For more than one instance: {@code @Use(JdbcStores.class)} keeps sessions, refresh tokens, failed logins, known
- * devices and rate limits in your
+ * devices, rate limits, second factors and password resets in your
  * database. The application provides the {@link javax.sql.DataSource}, a pooled one:
  *
  * <pre>{@code
@@ -18,7 +18,8 @@ import io.github.b077as.summer.core.Use;
  * PostgreSQL and H2.
  */
 @Module
-@Use({JdbcSessionStore.class, JdbcLoginAttempts.class, JdbcRefreshStore.class, JdbcRateLimiter.class})
+@Use({JdbcSessionStore.class, JdbcLoginAttempts.class, JdbcRefreshStore.class, JdbcRateLimiter.class,
+        JdbcSecondFactorStore.class, JdbcResetStore.class})
 public class JdbcStores {
     private JdbcStores() { }
 }

@@ -55,8 +55,13 @@ public class Sessions implements Authenticator, Filter {
     private final CidrSet proxies;
     private final List<String> trustedOrigins;
     private final Https https;
+    private final Optional<Totp> totp;
 
-    public Sessions(Users users, Logins logins, SessionStore store, Events events, Https https,
+    /** In front of the user id of a session that may only enrol a second factor. No user id starts with a control character. */
+    static final String ENROL = "\u0001enrol:";
+    private static final Duration DEVICE_COOKIE_LOGIN = Duration.ofMinutes(5);
+
+    public Sessions(Users users, Logins logins, SessionStore store, Events events, Https https, Optional<Totp> totp,
                     @Config("security.session.idle") @Default("30m") Duration idle,
                     @Config("security.session.lifetime") @Default("12h") Duration lifetime,
                     @Config("security.session.remember") @Default("30d") Duration remember,
@@ -68,6 +73,7 @@ public class Sessions implements Authenticator, Filter {
         this.store = store;
         this.events = events;
         this.https = https;
+        this.totp = totp;
         this.idle = idle.toMillis();
         this.lifetime = lifetime.toMillis();
         this.remember = remember.toMillis();
@@ -105,6 +111,11 @@ public class Sessions implements Authenticator, Filter {
         }
         // not on every request: a remote store would be written to each time
         if (activity && now - session.used() > idle / 20) store.touch(key, now);
+        if (session.userId().startsWith(ENROL)) {
+            // somebody who has to enrol a second factor is nobody anywhere else
+            boolean enrolling = totp.isPresent() && totp.get().enrolPath(request.rawPath());
+            return enrolling ? users.byId(session.userId().substring(ENROL.length())) : Optional.empty();
+        }
         return users.byId(session.userId(), session.version());
     }
 
@@ -129,6 +140,7 @@ public class Sessions implements Authenticator, Filter {
      * request on; this returns it. A wrong login and a wrong password are the same {@link Unauthorized}.
      *
      * @throws TooManyAttempts after too many failures
+     * @throws SecondFactorRequired the password was right: finish with {@link #loginCode}
      */
     public User login(String login, String password, Client client) {
         return login(login, password, client, false);
@@ -147,12 +159,66 @@ public class Sessions implements Authenticator, Filter {
         String device = cookie(exchange.request(), deviceName());
         if (device == null) device = Secrets.random(32);
         User user = logins.check(login, password, address, Secrets.sha256(device), "password").user();
-        start(user, stay);
         SetCookie known = SetCookie.of(deviceName(), device).maxAge(DEVICE_KEPT);
         if (!secureCookie) known.insecure();
+        if (totp.isPresent() && totp.get().enrolled(user.id())) {
+            known.addTo(exchange.response());
+            SetCookie half = SetCookie.of(pendingName(), totp.get().pending(user, stay)).maxAge(DEVICE_COOKIE_LOGIN);
+            if (!secureCookie) half.insecure();
+            half.addTo(exchange.response());
+            throw new SecondFactorRequired();
+        }
+        start(user, stay);
         known.addTo(exchange.response());
         return user;
     }
+
+    /**
+     * The second half of a login: a code of the authenticator app, or a recovery code, from the browser that sent the right
+     * password in the last five minutes.
+     *
+     * @throws TooManyAttempts after too many wrong codes
+     */
+    public User loginCode(String code, Client client) {
+        Exchange exchange = current();
+        https.check(exchange.request());
+        Web.refuseOtherSites(exchange.request(), trustedOrigins);
+        String address = client != null ? client.address() : Web.address(exchange.request(), proxies);
+        Totp second = totp.orElseThrow(() -> new Unauthorized("login required"));
+        Totp.Pending pending = second.pending(cookie(exchange.request(), pendingName()));
+        if (pending == null) throw new Unauthorized("enter the password again");
+        if (!second.verify(pending.user().id(), code)) {
+            Audit.publish(events, new SecurityEvent.LoginFailed(Audit.clean(pending.user().id()), "code", address));
+            throw new Unauthorized("wrong code");
+        }
+        SetCookie used = SetCookie.expired(pendingName());
+        if (!secureCookie) used.insecure();
+        used.addTo(exchange.response());
+        start(pending.user(), pending.stay(), "password");
+        return pending.user();
+    }
+
+    /** Where a browser that has just logged in has to go to enrol, or null. */
+    String enrolPage(User user) {
+        return mustEnrol(user.id()) ? totp.orElseThrow().enrolPage() : null;
+    }
+
+    private boolean mustEnrol(String userId) {
+        return totp.isPresent() && totp.get().required() && !totp.get().enrolled(userId);
+    }
+
+    /** After the second factor was set up or removed: every other login of this user ends, this one starts anew. */
+    void credentialsChanged(String userId) {
+        Exchange exchange = current();
+        String token = cookie(exchange.request(), cookieName());
+        SessionStore.Session here = token == null ? null : store.get(Secrets.sha256(token));
+        users.logoutAll(userId);
+        if (here == null || !here.userId().endsWith(userId)) return;
+        users.byId(userId).ifPresent(user -> start(user, here.remembered()));
+    }
+
+    /** The client of the current request, as the limits count it. */
+    String address() { return Web.address(current().request(), proxies); }
 
     /** Starts a session for a user you have identified some other way, such as right after they signed up. */
     public void start(User user) {
@@ -165,12 +231,13 @@ public class Sessions implements Authenticator, Filter {
     }
 
     void start(User user, boolean stay, String method) {
-        boolean remembered = stay && remember > 0;
+        boolean enrolOnly = method.equals("password") && mustEnrol(user.id());
+        boolean remembered = stay && remember > 0 && !enrolOnly;
         Exchange exchange = current();
         end(exchange.request());   // a cookie that existed before the login is worth nothing after it
         String token = Secrets.random(32);
         long now = System.currentTimeMillis();
-        store.put(Secrets.sha256(token), new SessionStore.Session(user.id(), now, now, 0, remembered));
+        store.put(Secrets.sha256(token), new SessionStore.Session((enrolOnly ? ENROL : "") + user.id(), now, now, 0, remembered));
         SetCookie issued = cookie(token);
         if (remembered) issued.maxAge(Duration.ofMillis(remember));
         issued.addTo(exchange.response());
@@ -263,7 +330,9 @@ public class Sessions implements Authenticator, Filter {
         String key = Secrets.sha256(token);
         SessionStore.Session session = store.get(key);
         store.remove(key);
-        return session == null ? null : session.userId();
+        if (session == null) return null;
+        String userId = session.userId();
+        return userId.startsWith(ENROL) ? userId.substring(ENROL.length()) : userId;
     }
 
     private static Exchange current() {
@@ -277,6 +346,8 @@ public class Sessions implements Authenticator, Filter {
     }
 
     private String deviceName() { return secureCookie ? "__Host-device" : "device"; }
+
+    private String pendingName() { return secureCookie ? "__Host-login" : "login"; }
 
     private static String cookie(Request request, String name) {
         String wanted = name + "=";

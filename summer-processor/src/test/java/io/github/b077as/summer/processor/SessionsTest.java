@@ -103,7 +103,7 @@ class SessionsTest {
             assertEquals(204, out.status());
             assertTrue(out.header("Set-Cookie").contains("Max-Age=0"));
             assertEquals(401, me(h, second).status());
-            assertEquals(List.of("GET /open", "POST /login", "POST /logout"), app.get(SecurityGuard.class).publicRoutes());
+            assertEquals(List.of("GET /open", "POST /login", "POST /login/code", "POST /logout"), app.get(SecurityGuard.class).publicRoutes());
         }
     }
 

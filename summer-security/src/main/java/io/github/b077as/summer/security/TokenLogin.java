@@ -12,7 +12,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * {@code @Use(TokenLogin.class)} adds {@code POST /token} (form fields {@code login} and {@code password}),
+ * {@code @Use(TokenLogin.class)} adds {@code POST /token} (form fields {@code login}, {@code password} and, with a second
+ * factor enrolled, {@code code}),
  * {@code POST /token/refresh} and {@code POST /token/revoke} (field {@code refresh_token}). See {@link Tokens}.
  */
 @Controller
@@ -29,7 +30,8 @@ public class TokenLogin {
 
     @Post("/token") @Public
     public Map<String, Object> token(Form form, Request request, Response response) {
-        return answer(response, tokens.login(form.field("login").orElse(""), form.field("password").orElse(""), request));
+        return answer(response, tokens.login(form.field("login").orElse(""), form.field("password").orElse(""),
+                form.field("code").orElse(null), request));
     }
 
     @Post("/token/refresh") @Public
