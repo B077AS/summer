@@ -47,6 +47,21 @@ public final class Pool implements DataSource, AutoCloseable {
     private final ConcurrentLinkedDeque<Physical> idle = new ConcurrentLinkedDeque<>();
     private final Set<PooledConnection> borrowed = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
+    /** SQLite has one writer. Its own way of waiting polls and is not fair, so under load some callers never get a turn. */
+    private final Semaphore writer = new Semaphore(1, true);
+
+    void lockWriter() throws SQLException {
+        try {
+            if (writer.tryAcquire(wait, TimeUnit.NANOSECONDS)) return;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SQLException("interrupted while waiting to write", e);
+        }
+        throw new SQLTransientConnectionException("SQLite has one writer and it was busy for " + wait / 1_000_000
+                + " ms. A Transaction.separately inside a transaction that writes cannot get a turn");
+    }
+
+    void unlockWriter() { writer.release(); }
 
     public Pool(@Config("db.url") String url, @Config("db.user") @Default("") String user,
                 @Config("db.password") @Default("") String password, @Config("db.pool.size") @Default("10") int size,
@@ -54,6 +69,8 @@ public final class Pool implements DataSource, AutoCloseable {
         if (size < 1) throw new IllegalArgumentException("db.pool.size is at least 1");
         this.url = url.startsWith("jdbc:h2:") && !url.toUpperCase(java.util.Locale.ROOT).contains("DATABASE_TO_") ? url + ";DATABASE_TO_LOWER=TRUE" : url;
         url = this.url;
+        // the server's "Detail: Key (email)=(...) already exists" would put people's data into logs
+        if (url.startsWith("jdbc:postgresql:") && !url.contains("logServerErrorDetail")) properties.setProperty("logServerErrorDetail", "false");
         if (!user.isEmpty()) properties.setProperty("user", user);
         if (!password.isEmpty()) properties.setProperty("password", password);
         this.size = size;
@@ -114,8 +131,6 @@ public final class Pool implements DataSource, AutoCloseable {
             if (now - p.opened < lifetime && (now - p.returned < CHECK_AFTER || p.connection.isValid(2))) return p;
             discard(p.connection);
         }
-        // SQLite has one writer: a transaction that only asks for the lock at its first write fails instead of waiting
-        if (sqlite()) properties.putIfAbsent("transaction_mode", "IMMEDIATE");
         Connection opened = driver.connect(url, properties);
         if (opened == null) throw new SQLException("the driver does not take " + kind());
         if (sqlite()) {

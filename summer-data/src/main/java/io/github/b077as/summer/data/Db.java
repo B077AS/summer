@@ -43,7 +43,10 @@ public class Db {
         T read(Cursor row) throws SQLException;
     }
 
-    private record Checked(String sql, String[] names) { }
+    private record Checked(String sql, String[] names, Class<?>[] types) { }
+
+    /** A null that knows what it would have been: PostgreSQL cannot plan {@code :x is null} without that. */
+    private record Null(Class<?> type) { }
 
     private final Pool pool;
     private final String mode;
@@ -91,16 +94,17 @@ public class Db {
     }
 
     /** For the generated wiring: a repository's query, to be tried against the database at startup. */
-    public void check(String sql, String... names) { queries.add(new Checked(sql, names)); }
+    public void check(String sql, String[] names, Class<?>[] types) { queries.add(new Checked(sql, names, types)); }
 
     /** For the generated wiring, once everything is registered: brings the schema up to date and tries every query. */
     public void ready() {
         if (!mode.equals("off")) new Schema(pool, List.copyOf(models.values()), models, mode.equals("apply"), drop, changes, pending).run();
         for (Checked q : queries) {
             Map<String, Object> bound = new LinkedHashMap<>();
-            for (String name : q.names()) bound.put(name, null);
+            for (int i = 0; i < q.names().length; i++) bound.put(q.names()[i], q.types()[i] == null ? null : new Null(q.types()[i]));
             NamedSql named = NamedSql.of(q.sql(), bound);
             try (Connection c = pool.getConnection(); PreparedStatement s = c.prepareStatement(named.sql())) {
+                set(s, named.values());
                 s.getParameterMetaData();           // PostgreSQL only looks at a statement when asked about it
             } catch (SQLException e) {
                 throw DataException.of(q.sql(), e);
@@ -189,6 +193,12 @@ public class Db {
             return this;
         }
 
+        /** As {@link #bind(String, Object)}, saying what type a null has: {@code :x is null or name = :x} needs it. */
+        public Sql bind(String name, Object value, Class<?> type) {
+            bound.put(name, value == null ? new Null(type) : value);
+            return this;
+        }
+
         /** Every row. A single column can be read as {@code String}, {@code Long} and the like. */
         public <T> List<T> list(Class<T> type) { return query(text, reader(type), Integer.MAX_VALUE); }
 
@@ -218,7 +228,7 @@ public class Db {
         /** Runs an insert, update, delete or a schema statement, and says how many rows changed. */
         public int update() {
             NamedSql named = NamedSql.of(text, bound);
-            return run(text, c -> {
+            return write(text, c -> {
                 try (PreparedStatement s = c.prepareStatement(named.sql())) {
                     set(s, named.values());
                     return s.executeUpdate();
@@ -229,7 +239,7 @@ public class Db {
         long insertReturningKey(String column) {
             boolean h2 = pool.kind().equals("jdbc:h2");
             NamedSql named = NamedSql.of(h2 ? text : text + " returning \"" + column + "\"", bound);
-            return run(text, c -> {
+            return write(text, c -> {
                 try (PreparedStatement s = h2 ? c.prepareStatement(named.sql(), new String[] {column}) : c.prepareStatement(named.sql())) {
                     set(s, named.values());
                     if (h2) s.executeUpdate();
@@ -261,6 +271,20 @@ public class Db {
         T with(Connection c) throws SQLException;
     }
 
+    private <T> T write(String sql, Call<T> call) {
+        if (!pool.sqlite() || Transaction.active()) return run(sql, call);
+        try {
+            pool.lockWriter();
+        } catch (SQLException e) {
+            throw DataException.of(sql, e);
+        }
+        try {
+            return run(sql, call);
+        } finally {
+            pool.unlockWriter();
+        }
+    }
+
     private <T> T run(String sql, Call<T> call) {
         try {
             Connection joined = Transaction.connection(pool);
@@ -281,7 +305,27 @@ public class Db {
     }
 
     private void set(PreparedStatement s, List<Object> values) throws SQLException {
-        for (int i = 0; i < values.size(); i++) s.setObject(i + 1, stored(values.get(i)));
+        for (int i = 0; i < values.size(); i++) {
+            if (values.get(i) instanceof Null none) setNull(s, i + 1, none.type());
+            else s.setObject(i + 1, stored(values.get(i)));
+        }
+    }
+
+    private void setNull(PreparedStatement s, int at, Class<?> type) throws SQLException {
+        String name = !pool.kind().equals("jdbc:postgresql") ? null
+                : type == String.class || type.isEnum() ? "text"
+                : type == Long.class ? "int8"
+                : type == Integer.class || type == Short.class ? "int4"
+                : type == Boolean.class ? "bool"
+                : type == Double.class || type == Float.class ? "float8"
+                : type == BigDecimal.class ? "numeric"
+                : type == UUID.class ? "uuid"
+                : type == LocalDate.class ? "date"
+                : type == LocalTime.class ? "time"
+                : type == LocalDateTime.class ? "timestamp"
+                : type == Instant.class || type == OffsetDateTime.class ? "timestamptz" : null;
+        if (name == null) s.setObject(at, null);
+        else s.setNull(at, java.sql.Types.OTHER, name);
     }
 
     /** What the driver is given. */

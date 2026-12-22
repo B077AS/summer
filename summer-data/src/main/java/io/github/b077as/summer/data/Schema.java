@@ -85,7 +85,7 @@ final class Schema {
     void run() {
         if (models.isEmpty() && !Files.isDirectory(changeFiles)) return;
         try (Connection c = pool.getConnection()) {
-            if (postgres) execute(c, "select pg_advisory_lock(7358301)");       // one instance at a time
+            if (postgres) lock(c);       // one instance at a time
             try {
                 sync(c);
             } finally {
@@ -96,6 +96,23 @@ final class Schema {
             }
         } catch (SQLException e) {
             throw new DataException("cannot bring the schema up to date: " + e.getMessage(), e);
+        }
+    }
+
+    private static void lock(Connection c) throws SQLException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
+        while (true) {
+            try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("select pg_try_advisory_lock(7358301)")) {
+                r.next();
+                if (r.getBoolean(1)) return;
+            }
+            if (System.nanoTime() > deadline) throw new DataException("another instance has been changing the schema for 5 minutes");
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new DataException("interrupted while waiting to change the schema", e);
+            }
         }
     }
 
@@ -645,9 +662,8 @@ final class Schema {
                 end = script.indexOf("*/", i + 2);
                 i = end < 0 ? script.length() : end + 2;
                 continue;
-            } else if (script.startsWith("$$", i)) {
-                end = script.indexOf("$$", i + 2);
-                end = end < 0 ? script.length() : end + 2;
+            } else if (c == '$' && NamedSql.dollarQuoted(script, i) > 0) {
+                end = NamedSql.dollarQuoted(script, i);
             }
             if (end >= 0) {
                 current.append(script, i, end);

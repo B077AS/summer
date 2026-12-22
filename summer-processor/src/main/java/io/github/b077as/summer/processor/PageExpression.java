@@ -269,6 +269,7 @@ final class PageExpression {
             security("user");
             return new Value(AUTH + ".userOrNull()", type("io.github.b077as.summer.security.User"));
         }
+        if (token.equals("null")) throw fail("there is no null: {x} alone means it is there, {not x} that it is not");
         throw fail("unknown name " + token + "; known here: " + String.join(", ", scope.keySet()));
     }
 

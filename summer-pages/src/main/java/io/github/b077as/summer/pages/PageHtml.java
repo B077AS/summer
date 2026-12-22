@@ -66,18 +66,22 @@ public final class PageHtml {
     }
 
     private void escape(String s) {
+        int plain = 0;          // where the run of characters that need nothing began
         for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '&' -> out.append("&amp;");
-                case '<' -> out.append("&lt;");
-                case '>' -> out.append("&gt;");
-                case '"' -> out.append("&quot;");
-                case '\'' -> out.append("&#39;");
-                case 0 -> out.append('\uFFFD');
-                default -> out.append(c);
-            }
+            String entity = switch (s.charAt(i)) {
+                case '&' -> "&amp;";
+                case '<' -> "&lt;";
+                case '>' -> "&gt;";
+                case '"' -> "&quot;";
+                case '\'' -> "&#39;";
+                case 0 -> "\uFFFD";
+                default -> null;
+            };
+            if (entity == null) continue;
+            out.append(s, plain, i).append(entity);
+            plain = i + 1;
         }
+        out.append(s, plain, s.length());
     }
 
     /** An attribute that is one value: left out when there is none. */
@@ -101,12 +105,30 @@ public final class PageHtml {
 
     /** A value placed inside a URL that the template wrote: it cannot add a segment, a parameter or a scheme. */
     public static String part(Object value) {
-        String encoded = URLEncoder.encode(PageRuntime.str(value), StandardCharsets.UTF_8).replace("+", "%20");
+        String text = PageRuntime.str(value);
+        if (needsNoEncoding(text)) return text;
+        String encoded = URLEncoder.encode(text, StandardCharsets.UTF_8).replace("+", "%20");
         return encoded.equals(".") || encoded.equals("..") ? encoded.replace(".", "%252E") : encoded;
+    }
+
+    /** An id or a word, as most are. Dots are left to the long way, which watches for {@code ..}. */
+    private static boolean needsNoEncoding(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_')) return false;
+        }
+        return true;
     }
 
     /** Relative addresses, http, https, mailto and tel; anything else, {@code javascript:} included, goes nowhere. */
     public static String safeUrl(String url) {
+        // no scheme to judge: there is no colon, or a path, query or fragment begins before it
+        for (int i = 0; ; i++) {
+            if (i == url.length()) return url;
+            char c = url.charAt(i);
+            if (c == '/' || c == '?' || c == '#') return url;
+            if (c == ':') break;
+        }
         StringBuilder bare = new StringBuilder();
         for (int i = 0; i < url.length(); i++) {
             char c = url.charAt(i);

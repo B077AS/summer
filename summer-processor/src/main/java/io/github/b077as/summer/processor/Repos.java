@@ -217,11 +217,21 @@ final class Repos {
                 "java.time.OffsetDateTime").contains(name);
     }
 
+    /** The class a null of this parameter has, or null where it cannot matter. */
+    private static String typeOfNull(TypeMirror t) {
+        if (!(t instanceof DeclaredType d) || !(d.asElement() instanceof TypeElement e)) return null;
+        String name = e.getQualifiedName().toString();
+        if (e.getKind() == ElementKind.ENUM) return "java.lang.String";
+        return name.startsWith("java.lang.") || name.startsWith("java.time.") || name.equals("java.util.UUID") || name.equals("java.math.BigDecimal")
+                ? name : null;
+    }
+
     private String query(Entities.Entity entity, ExecutableElement m, ExecutableType type, AnnotationMirror annotation, StringBuilder setup) {
         String sql = (String) Annotations.value(annotation, "value");
         List<String> used = names(sql, m);
         if (used == null) return null;
         List<String> bound = new ArrayList<>();
+        List<String> types = new ArrayList<>();
         String page = null;
         StringBuilder binds = new StringBuilder();
         for (int i = 0; i < m.getParameters().size(); i++) {
@@ -236,7 +246,11 @@ final class Repos {
                 return null;
             }
             bound.add(parameter);
-            binds.append(".bind(\"").append(parameter).append("\", ").append(parameter).append(')');
+            TypeMirror as = type.getParameterTypes().get(i);
+            String kind = as.getKind().isPrimitive() ? null : typeOfNull(as);
+            types.add(kind);
+            binds.append(".bind(\"").append(parameter).append("\", ").append(parameter)
+                    .append(kind == null ? "" : ", " + kind + ".class").append(')');
         }
         for (String n : used) {
             if (!bound.contains(n)) {
@@ -244,9 +258,9 @@ final class Repos {
                 return null;
             }
         }
-        StringJoiner names = new StringJoiner("");
-        bound.forEach(n -> names.add(", " + WiringWriter.quote(n)));
-        setup.append("        db.check(").append(WiringWriter.quote(sql)).append(names).append(");\n");
+        setup.append("        db.check(").append(WiringWriter.quote(sql)).append(", new java.lang.String[] {")
+                .append(String.join(", ", bound.stream().map(WiringWriter::quote).toList())).append("}, new java.lang.Class<?>[] {")
+                .append(String.join(", ", types.stream().map(t -> t == null ? "null" : t + ".class").toList())).append("});\n");
 
         String statement = "db.sql(" + WiringWriter.quote(sql) + ")" + binds;
         TypeMirror returns = type.getReturnType();
@@ -312,6 +326,17 @@ final class Repos {
         return signature(m, type) + body + "    }\n";
     }
 
+    private static int dollarQuoted(String text, int i) {
+        if (i > 0 && Character.isJavaIdentifierPart(text.charAt(i - 1))) return 0;
+        int open = i + 1;
+        while (open < text.length() && (Character.isLetter(text.charAt(open)) || text.charAt(open) == '_'
+                || open > i + 1 && Character.isDigit(text.charAt(open)))) open++;
+        if (open >= text.length() || text.charAt(open) != '$') return 0;
+        String tag = text.substring(i, open + 1);
+        int close = text.indexOf(tag, open + 1);
+        return close < 0 ? text.length() : close + tag.length();
+    }
+
     /** The {@code :name}s of a statement, skipping what is in quotes and comments, as the runtime does. */
     private List<String> names(String text, ExecutableElement at) {
         Set<String> out = new LinkedHashSet<>();
@@ -329,9 +354,8 @@ final class Repos {
             } else if (c == '/' && next == '*') {
                 end = text.indexOf("*/", i + 2);
                 end = end < 0 ? text.length() : end + 2;
-            } else if (c == '$' && next == '$') {
-                end = text.indexOf("$$", i + 2);
-                end = end < 0 ? text.length() : end + 2;
+            } else if (c == '$' && dollarQuoted(text, i) > 0) {
+                end = dollarQuoted(text, i);
             } else if (c == ':' && next == ':') {
                 end = i + 2;
             } else if (c == ':' && Character.isJavaIdentifierStart(next)) {

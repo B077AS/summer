@@ -10,7 +10,40 @@ import java.util.regex.Pattern;
 record NamedSql(String sql, List<Object> values) {
     private static final Pattern NOT_IN = Pattern.compile("(?is).*\\bnot\\s+in\\s*\\(\\s*");
 
+    /** Where the text quoted by {@code $$} or {@code $tag$} at {@code i} ends, or 0 if no such quote starts there. */
+    static int dollarQuoted(String text, int i) {
+        if (i > 0 && Character.isJavaIdentifierPart(text.charAt(i - 1))) return 0;
+        int open = i + 1;
+        while (open < text.length() && (Character.isLetter(text.charAt(open)) || text.charAt(open) == '_'
+                || open > i + 1 && Character.isDigit(text.charAt(open)))) open++;
+        if (open >= text.length() || text.charAt(open) != '$') return 0;
+        String tag = text.substring(i, open + 1);
+        int close = text.indexOf(tag, open + 1);
+        return close < 0 ? text.length() : close + tag.length();
+    }
+
+    /** A statement without lists, already parsed: the JDBC text, the name behind each ? and how many names there are. */
+    private record Parsed(String sql, String[] names, int distinct) { }
+
+    /** Bounded: code that builds its SQL text anew each time must not fill the memory. */
+    private static final int REMEMBERED = 2000;
+    private static final Map<String, Parsed> PARSED = new java.util.concurrent.ConcurrentHashMap<>();
+
     static NamedSql of(String text, Map<String, Object> bound) {
+        boolean plain = true;
+        for (Object value : bound.values()) if (value instanceof Collection<?>) plain = false;
+        Parsed known = plain ? PARSED.get(text) : null;
+        if (known != null && known.distinct() == bound.size()) {
+            Object[] values = new Object[known.names().length];
+            boolean all = true;
+            for (int i = 0; i < values.length; i++) {
+                values[i] = bound.get(known.names()[i]);
+                if (values[i] == null && !bound.containsKey(known.names()[i])) all = false;
+            }
+            // anything that does not fit goes the long way, which says what is wrong
+            if (all) return new NamedSql(known.sql(), java.util.Arrays.asList(values));
+        }
+        List<String> order = new ArrayList<>();
         StringBuilder out = new StringBuilder(text.length());
         List<Object> values = new ArrayList<>();
         var unused = new java.util.LinkedHashSet<>(bound.keySet());
@@ -29,9 +62,8 @@ record NamedSql(String sql, List<Object> values) {
             } else if (c == '/' && next == '*') {
                 end = text.indexOf("*/", i + 2);
                 end = end < 0 ? text.length() : end + 2;
-            } else if (c == '$' && next == '$') {
-                end = text.indexOf("$$", i + 2);
-                end = end < 0 ? text.length() : end + 2;
+            } else if (c == '$' && dollarQuoted(text, i) > 0) {
+                end = dollarQuoted(text, i);
             } else if (c == ':' && next == ':') {
                 end = i + 2;
             }
@@ -51,6 +83,7 @@ record NamedSql(String sql, List<Object> values) {
             String name = text.substring(i + 1, stop);
             if (!bound.containsKey(name)) throw new DataException("nothing is bound to :" + name + " in: " + text);
             unused.remove(name);
+            order.add(name);
             Object value = bound.get(name);
             if (value instanceof Collection<?> many) {
                 if (many.isEmpty()) {
@@ -73,6 +106,8 @@ record NamedSql(String sql, List<Object> values) {
             i = stop;
         }
         if (!unused.isEmpty()) throw new DataException("the SQL has no :" + unused.iterator().next() + ": " + text);
-        return new NamedSql(out.toString(), values);
+        String sql = out.toString();
+        if (plain && PARSED.size() < REMEMBERED) PARSED.put(text, new Parsed(sql, order.toArray(String[]::new), bound.size()));
+        return new NamedSql(sql, values);
     }
 }

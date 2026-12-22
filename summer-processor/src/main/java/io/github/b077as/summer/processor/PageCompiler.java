@@ -36,6 +36,8 @@ final class PageCompiler {
     private static final String RT = PageExpression.RT;
     private static final Set<String> DIRECTIVES = Set.of("sm-if", "sm-else", "sm-each", "sm-empty", "sm-match", "sm-case", "sm-show",
             "sm-fragment", "sm-modal", "sm-close", "sm-slot");
+    private static final Set<String> ANIMATIONS = Set.of("animate", "set", "animatetransform", "animatemotion");
+    private static final Set<String> ANIMATED = Set.of("attributename", "to", "from", "values", "by");
     private static final Set<String> URLS = Set.of("href", "src", "action", "formaction", "poster", "cite", "data", "background",
             "xlink:href", "ping", "hx-get", "hx-post", "hx-put", "hx-patch", "hx-delete", "hx-push-url", "hx-replace-url");
     private static final Set<String> FLAGS = Set.of("disabled", "checked", "selected", "readonly", "required", "multiple", "hidden",
@@ -476,7 +478,9 @@ final class PageCompiler {
     private static boolean forbidden(Element e, String attribute) {
         return attribute.startsWith("on") || attribute.startsWith("hx-on") || attribute.equals("style") || attribute.equals("srcdoc")
                 || attribute.equals("hx-vals") || attribute.equals("hx-headers") || attribute.equals("hx-vars") || attribute.equals("hx-request")
-                || e.name().equalsIgnoreCase("meta") && attribute.equals("content") && e.attributes().containsKey("http-equiv");
+                || e.name().equalsIgnoreCase("meta") && attribute.equals("content") && e.attributes().containsKey("http-equiv")
+                // an SVG animation writes attributes: to="javascript:..." on a link's href runs like any other
+                || ANIMATIONS.contains(e.name().toLowerCase(Locale.ROOT)) && ANIMATED.contains(attribute);
     }
 
     private void start(Element e, Context context) {

@@ -2,7 +2,10 @@ package io.github.b077as.summer.data;
 
 import java.sql.SQLException;
 
-/** The database refused or could not be reached. The message has the SQL and never the values bound to it. */
+/**
+ * The database refused or could not be reached. The message has the SQL, and the bound values are not added to it. A
+ * database's own message can still quote one: H2 does, PostgreSQL is told not to.
+ */
 public class DataException extends RuntimeException {
     private static final long serialVersionUID = 1L;
 

@@ -25,17 +25,64 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
     /** The key's values in the order of the id fields. */
     protected abstract Object[] parts(K key);
 
-    private Model<T> model() { return db.model(type()); }
+    /** What a repository says to the database, put together once. */
+    private record Statements<T>(Model<T> model, List<Integer> keys, int[] changed, int version, boolean generated, String find, String delete,
+                                 String all, String count, String exists, String update, String insert, String insertKeyed) { }
+
+    private volatile Statements<T> statements;
 
     private static String quoted(String name) { return '"' + name + '"'; }
 
-    private String where(Model<T> m, Db.Sql[] into, Object[] values) {
-        StringBuilder out = new StringBuilder();
+    private Statements<T> statements() {
+        Statements<T> known = statements;
+        if (known != null) return known;
+        Model<T> m = db.model(type());
         List<Integer> keys = m.keys();
+        String table = quoted(m.table());
+        StringBuilder where = new StringBuilder();
+        StringBuilder order = new StringBuilder();
         for (int k = 0; k < keys.size(); k++) {
-            out.append(k == 0 ? "" : " and ").append(quoted(m.fields().get(keys.get(k)).name())).append(" = :k").append(k);
+            String column = quoted(m.fields().get(keys.get(k)).name());
+            where.append(k == 0 ? "" : " and ").append(column).append(" = :k").append(k);
+            order.append(k == 0 ? "" : ", ").append(column);
         }
-        return out.toString();
+        StringBuilder set = new StringBuilder();
+        List<Integer> changed = new ArrayList<>();
+        int version = -1;
+        boolean generated = keys.size() == 1 && m.fields().get(keys.getFirst()).generated();
+        boolean counted = generated && !m.fields().get(keys.getFirst()).type().equals("uuid");
+        for (int i = 0; i < m.fields().size(); i++) {
+            Model.Field f = m.fields().get(i);
+            if (f.role() == Model.Role.VERSION) version = i;
+            if (f.id() || f.role() == Model.Role.CREATED) continue;
+            set.append(changed.isEmpty() ? "" : ", ").append(quoted(f.name())).append(" = :c").append(i);
+            changed.add(i);
+        }
+        String guard = version < 0 ? "" : " and " + quoted(m.fields().get(version).name()) + " = :seen";
+        known = new Statements<>(m, keys, changed.stream().mapToInt(Integer::intValue).toArray(), version, generated,
+                "select * from " + table + " where " + where,
+                "delete from " + table + " where " + where,
+                "select * from " + table + " order by " + order,
+                "select count(*) from " + table,
+                "select count(*) from " + table + " where " + where,
+                changed.isEmpty() ? null : "update " + table + " set " + set + " where " + where + guard,
+                insertText(m, false),
+                counted ? insertText(m, true) : null);
+        statements = known;
+        return known;
+    }
+
+    private static String insertText(Model<?> m, boolean withoutKey) {
+        StringBuilder names = new StringBuilder();
+        StringBuilder marks = new StringBuilder();
+        for (int i = 0; i < m.fields().size(); i++) {
+            if (withoutKey && m.fields().get(i).id()) continue;
+            String comma = names.isEmpty() ? "" : ", ";
+            names.append(comma).append(quoted(m.fields().get(i).name()));
+            marks.append(comma).append(":c").append(i);
+        }
+        return names.isEmpty() ? "insert into " + quoted(m.table()) + " default values"
+                : "insert into " + quoted(m.table()) + " (" + names + ") values (" + marks + ")";
     }
 
     private static Db.Sql keyed(Db.Sql sql, Object[] parts) {
@@ -44,35 +91,23 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
     }
 
     @Override public Optional<T> find(K key) {
-        Model<T> m = model();
-        Object[] parts = parts(key);
-        return keyed(db.sql("select * from " + quoted(m.table()) + " where " + where(m, null, parts)), parts).find(type());
+        return keyed(db.sql(statements().find()), parts(key)).find(type());
     }
 
     @Override public boolean delete(K key) {
-        Model<T> m = model();
-        Object[] parts = parts(key);
-        return keyed(db.sql("delete from " + quoted(m.table()) + " where " + where(m, null, parts)), parts).update() > 0;
-    }
-
-    private String order(Model<T> m) {
-        StringBuilder out = new StringBuilder(" order by ");
-        for (int key : m.keys()) out.append(out.length() > 10 ? ", " : "").append(quoted(m.fields().get(key).name()));
-        return out.toString();
+        return keyed(db.sql(statements().delete()), parts(key)).update() > 0;
     }
 
     @Override public List<T> all() {
-        Model<T> m = model();
-        return db.sql("select * from " + quoted(m.table()) + order(m)).list(type());
+        return db.sql(statements().all()).list(type());
     }
 
     @Override public Page<T> all(PageRequest page) {
-        Model<T> m = model();
-        List<T> items = db.sql("select * from " + quoted(m.table()) + order(m) + " limit " + page.size() + " offset " + page.offset()).list(type());
+        List<T> items = db.sql(statements().all() + " limit " + page.size() + " offset " + page.offset()).list(type());
         return new Page<>(items, page.number(), page.size(), count());
     }
 
-    @Override public long count() { return db.sql("select count(*) from " + quoted(model().table())).one(Long.class); }
+    @Override public long count() { return db.sql(statements().count()).one(Long.class); }
 
     private static boolean unset(Object value) { return value == null || value instanceof Number n && n.longValue() == 0; }
 
@@ -86,82 +121,72 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
     }
 
     @Override public T save(T row) {
-        Model<T> m = model();
+        Statements<T> st = statements();
+        Model<T> m = st.model();
         Object[] values = m.values().apply(row);
-        List<Integer> keys = m.keys();
-        boolean generated = keys.size() == 1 && m.fields().get(keys.getFirst()).generated();
-        boolean fresh = generated && unset(values[keys.getFirst()]);
-        int version = -1;
+        boolean fresh = st.generated() && unset(values[st.keys().getFirst()]);
+        boolean changed = false;
         for (int i = 0; i < values.length; i++) {
             Model.Field f = m.fields().get(i);
-            if (f.role() == Model.Role.VERSION) version = i;
-            if (f.role() == Model.Role.UPDATED) row = m.set().apply(row, i, now(f.type()));
+            if (f.role() != Model.Role.UPDATED) continue;
+            row = m.set().apply(row, i, now(f.type()));
+            changed = true;
         }
-        if (version >= 0 && unset(m.values().apply(row)[version])) fresh = true;
+        if (changed) values = m.values().apply(row);
+        if (st.version() >= 0 && unset(values[st.version()])) fresh = true;
         if (!fresh) {
-            T updated = update(m, row, version);
+            T updated = update(st, row, values);
             if (updated != null) return updated;
         }
-        return insert(m, row, version);
+        return insert(st, row, values);
     }
 
     /** Null if there is no such row yet. */
-    private T update(Model<T> m, T row, int version) {
-        Object[] values = m.values().apply(row);
-        StringBuilder set = new StringBuilder();
-        List<Integer> changed = new ArrayList<>();
-        for (int i = 0; i < values.length; i++) {
-            Model.Field f = m.fields().get(i);
-            if (f.id() || f.role() == Model.Role.CREATED) continue;
-            set.append(changed.isEmpty() ? "" : ", ").append(quoted(f.name())).append(" = :c").append(i);
-            changed.add(i);
-        }
-        List<Integer> keys = m.keys();
-        Object[] parts = keys.stream().map(k -> values[k]).toArray();
-        String where = where(m, null, parts);
-        if (changed.isEmpty()) {
-            return keyed(db.sql("select count(*) from " + quoted(m.table()) + " where " + where), parts).one(Long.class) > 0 ? row : null;
-        }
-        String guard = version < 0 ? "" : " and " + quoted(m.fields().get(version).name()) + " = :seen";
-        Db.Sql sql = keyed(db.sql("update " + quoted(m.table()) + " set " + set + " where " + where + guard), parts);
+    private T update(Statements<T> st, T row, Object[] values) {
+        Model<T> m = st.model();
+        Object[] parts = new Object[st.keys().size()];
+        for (int k = 0; k < parts.length; k++) parts[k] = values[st.keys().get(k)];
+        if (st.update() == null) return keyed(db.sql(st.exists()), parts).one(Long.class) > 0 ? row : null;
+        int version = st.version();
+        Db.Sql sql = keyed(db.sql(st.update()), parts);
         long seen = version < 0 ? 0 : ((Number) values[version]).longValue();
-        for (int i : changed) sql.bind("c" + i, i == version ? seen + 1 : values[i]);
+        for (int i : st.changed()) sql.bind("c" + i, i == version ? seen + 1 : values[i]);
         if (version >= 0) sql.bind("seen", seen);
         if (sql.update() > 0) return version < 0 ? row : m.set().apply(row, version, seen + 1);
-        if (version >= 0 && keyed(db.sql("select count(*) from " + quoted(m.table()) + " where " + where), parts).one(Long.class) > 0) {
+        if (version >= 0 && keyed(db.sql(st.exists()), parts).one(Long.class) > 0) {
             throw new DataException.Conflict(m.table() + ": the row was saved by someone else since it was read");
         }
         return null;
     }
 
-    private T insert(Model<T> m, T row, int version) {
-        List<Integer> keys = m.keys();
+    private T insert(Statements<T> st, T row, Object[] values) {
+        Model<T> m = st.model();
         boolean identity = false;
-        for (int i = 0; i < m.fields().size(); i++) {
+        boolean changed = false;
+        for (int i = 0; i < values.length; i++) {
             Model.Field f = m.fields().get(i);
-            Object value = m.values().apply(row)[i];
-            if (f.role() == Model.Role.CREATED && value == null) row = m.set().apply(row, i, now(f.type()));
-            if (f.role() == Model.Role.VERSION) row = m.set().apply(row, i, 1L);
-            if (f.generated() && keys.size() == 1 && unset(value)) {
-                if (f.type().equals("uuid")) row = m.set().apply(row, i, UUID.randomUUID());
-                else identity = true;
+            if (f.role() == Model.Role.CREATED && values[i] == null) {
+                row = m.set().apply(row, i, now(f.type()));
+                changed = true;
+            }
+            if (f.role() == Model.Role.VERSION) {
+                row = m.set().apply(row, i, 1L);
+                changed = true;
+            }
+            if (st.generated() && f.id() && unset(values[i])) {
+                if (f.type().equals("uuid")) {
+                    row = m.set().apply(row, i, UUID.randomUUID());
+                    changed = true;
+                } else {
+                    identity = true;
+                }
             }
         }
-        Object[] values = m.values().apply(row);
-        StringBuilder names = new StringBuilder();
-        StringBuilder marks = new StringBuilder();
-        for (int i = 0; i < values.length; i++) {
-            if (identity && m.fields().get(i).id()) continue;
-            String comma = names.isEmpty() ? "" : ", ";
-            names.append(comma).append(quoted(m.fields().get(i).name()));
-            marks.append(comma).append(":c").append(i);
-        }
-        String text = names.isEmpty() ? "insert into " + quoted(m.table()) + " default values"
-                : "insert into " + quoted(m.table()) + " (" + names + ") values (" + marks + ")";
-        Db.Sql sql = db.sql(text);
+        if (changed) values = m.values().apply(row);
+        Db.Sql sql = db.sql(identity ? st.insertKeyed() : st.insert());
         for (int i = 0; i < values.length; i++) if (!(identity && m.fields().get(i).id())) sql.bind("c" + i, values[i]);
         if (identity) {
-            int key = keys.getFirst();
+            int key = st.keys().getFirst();
             long made = sql.insertReturningKey(m.fields().get(key).name());
             return m.set().apply(row, key, made);
         }

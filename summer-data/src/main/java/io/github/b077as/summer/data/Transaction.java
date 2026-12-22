@@ -2,6 +2,7 @@ package io.github.b077as.summer.data;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -73,14 +74,34 @@ public final class Transaction {
         try {
             result = ScopedValue.where(CURRENT, context).<T, Exception>call(work::call);
             if (context.doomed) throw new DataException("rolled back: a transaction inside this one failed");
-            for (Connection c : context.connections.values()) c.commit();
+            for (var joined : context.connections.entrySet()) {
+                try {
+                    if (joined.getKey().sqlite()) execute(joined.getValue(), "commit");
+                    else joined.getValue().commit();
+                } catch (SQLException e) {
+                    throw DataException.of("commit", e);
+                }
+            }
             committed = true;
+            for (var joined : context.connections.entrySet()) {
+                try {
+                    // otherwise the pool finds a transaction mode still on and rolls back what was just committed
+                    if (!joined.getKey().sqlite()) joined.getValue().setAutoCommit(true);
+                } catch (SQLException e) {
+                    LOG.log(System.Logger.Level.DEBUG, "ending transaction mode failed", e);    // the pool sorts it out
+                }
+            }
         } catch (Exception e) {
             throw Transaction.<RuntimeException>unchecked(e);
         } finally {
-            for (Connection c : context.connections.values()) {
+            for (var joined : context.connections.entrySet()) {
+                Pool pool = joined.getKey();
+                Connection c = joined.getValue();
                 try {
-                    if (!committed) c.rollback();
+                    if (!committed) {
+                        if (pool.sqlite()) execute(c, "rollback");
+                        else c.rollback();
+                    }
                 } catch (SQLException e) {
                     LOG.log(System.Logger.Level.WARNING, "rollback failed", e);
                 }
@@ -88,6 +109,8 @@ public final class Transaction {
                     c.close();
                 } catch (SQLException e) {
                     LOG.log(System.Logger.Level.WARNING, "returning a connection failed", e);
+                } finally {
+                    if (pool.sqlite() && !context.readOnly) pool.unlockWriter();
                 }
             }
         }
@@ -108,18 +131,37 @@ public final class Transaction {
         if (context.owner != Thread.currentThread()) throw new DataException("a transaction's connection cannot be used from another thread");
         Connection c = context.connections.get(pool);
         if (c == null) {
-            c = pool.getConnection();
+            boolean writes = pool.sqlite() && !context.readOnly;
+            if (writes) pool.lockWriter();      // before taking a connection, so that waiting holds none
             boolean ready = false;
             try {
-                c.setAutoCommit(false);
-                if (context.readOnly && !pool.sqlite()) c.setReadOnly(true);
+                c = pool.getConnection();
+                if (pool.sqlite()) {
+                    // said here: the driver would begin again after its commit, taking the lock a second time
+                    execute(c, context.readOnly ? "begin" : "begin immediate");
+                } else {
+                    c.setAutoCommit(false);
+                    if (context.readOnly) c.setReadOnly(true);
+                }
                 ready = true;
             } finally {
-                if (!ready) c.close();
+                if (!ready) {
+                    try {
+                        if (c != null) c.close();
+                    } finally {
+                        if (writes) pool.unlockWriter();
+                    }
+                }
             }
             context.connections.put(pool, c);
         }
         return c;
+    }
+
+    private static void execute(Connection c, String sql) throws SQLException {
+        try (Statement s = c.createStatement()) {
+            s.execute(sql);
+        }
     }
 
     @SuppressWarnings("unchecked")
