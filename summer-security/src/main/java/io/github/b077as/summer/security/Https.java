@@ -56,7 +56,7 @@ public class Https {
      * The peer alone is not enough: a proxy on this machine makes every request on the internet look local. It has to be
      * asked for by a local name too, with nothing saying it was forwarded.
      */
-    private static boolean onThisMachine(Request request) {
+    static boolean onThisMachine(Request request) {
         if (request.remoteAddress() == null) return true;   // in process: it crossed no network
         if (!(request.remoteAddress() instanceof InetSocketAddress peer) || peer.getAddress() == null
                 || !peer.getAddress().isLoopbackAddress()) {

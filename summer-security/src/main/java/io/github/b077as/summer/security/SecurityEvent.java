@@ -5,7 +5,7 @@ package io.github.b077as.summer.security;
  *
  * <pre>{@code @On void audit(SecurityEvent event) { log.info(event.toString()); } }</pre>
  *
- * {@code method} is {@code password} (form login), {@code basic}, {@code token} or {@code api-key}. {@code login} is what a
+ * {@code method} is {@code password} (form login), {@code basic}, {@code token}, {@code api-key} or {@code openid}. {@code login} is what a
  * stranger typed, with control characters replaced: treat it as data. No event holds a password, key or token. A listener
  * that throws is logged and changes nothing.
  */

@@ -157,6 +157,10 @@ public class Sessions implements Authenticator, Filter {
 
     /** As {@link #start(User)}; {@code stay} as in {@link #login(String, String, Client, boolean)}. */
     public void start(User user, boolean stay) {
+        start(user, stay, "password");
+    }
+
+    void start(User user, boolean stay, String method) {
         boolean remembered = stay && remember > 0;
         Exchange exchange = current();
         end(exchange.request());   // a cookie that existed before the login is worth nothing after it
@@ -167,7 +171,7 @@ public class Sessions implements Authenticator, Filter {
         if (remembered) issued.maxAge(Duration.ofMillis(remember));
         issued.addTo(exchange.response());
         users.closeSockets(user.id());   // a session this login pushed out takes its sockets with it
-        Audit.publish(events, new SecurityEvent.LoggedIn(user.id(), "password", Web.address(exchange.request(), proxies)));
+        Audit.publish(events, new SecurityEvent.LoggedIn(user.id(), method, Web.address(exchange.request(), proxies)));
     }
 
     /** Ends the session of the current request and closes the sockets opened with it. */
