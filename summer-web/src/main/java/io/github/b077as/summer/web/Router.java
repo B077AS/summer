@@ -49,6 +49,7 @@ public final class Router implements Handler {
     private final StaticFiles files;
     final JsonCodec json;
     private final Guard guard;   // null without summer-security
+    private String site = "";
 
     /**
      * @param codec    a replacement for json77, if the application has one
@@ -67,6 +68,12 @@ public final class Router implements Handler {
         this.options = WebOptions.of(web);
         this.files = options.staticDirectory() == null ? null : new StaticFiles(options.staticDirectory(), options.staticCache());
         this.json = codec.orElseGet(() -> new Json77Codec(mapper.orElseGet(() -> Json77.builder().settings(settings).build())));
+    }
+
+    /** For the generated wiring, before any route: this router serves a {@link Site}. */
+    public void site(String name) {
+        this.site = name;
+        if (guard != null) guard.site(name);
     }
 
     public void add(Method method, String path, Route route) {
@@ -92,7 +99,19 @@ public final class Router implements Handler {
         if (node.endpoints.put(method, new Endpoint(List.copyOf(variables), access, route)) != null) {
             throw new IllegalStateException("two routes for " + method + " " + path);
         }
-        if (guard != null) guard.declare(method, path, access);
+        if (guard == null) return;
+        if (site.isEmpty()) {
+            guard.declare(method, path, access);
+            return;
+        }
+        try {
+            CurrentSite.in(site, () -> {
+                guard.declare(method, path, access);
+                return null;
+            });
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** A WebSocket endpoint at {@code path}. */
@@ -118,6 +137,17 @@ public final class Router implements Handler {
     }
 
     @Override public void handle(Exchange exchange) throws Exception {
+        if (site.isEmpty()) {
+            serve(exchange);
+            return;
+        }
+        CurrentSite.in(site, () -> {
+            serve(exchange);
+            return null;
+        });
+    }
+
+    private void serve(Exchange exchange) throws Exception {
         if (Cors.handle(options, exchange)) return;   // a preflight carries no credentials, so no filter sees it
         try {
             if (guard == null) {

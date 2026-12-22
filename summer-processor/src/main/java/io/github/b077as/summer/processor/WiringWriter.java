@@ -181,7 +181,7 @@ final class WiringWriter {
     }
 
     private boolean hasInit(Node b) {
-        return !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty() || isDb(b);
+        return b.site != null || !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty() || isDb(b);
     }
 
     private void init(Node b, String type) {
@@ -193,14 +193,30 @@ final class WiringWriter {
             rows.addAll(graph.repositories.rows);
             for (var row : rows) methods.append("        ").append(Rows.generatedName(graph.env, row)).append(".register(component);\n");
             for (var table : graph.repositories.tables) {
+                if (!graph.entities.of(table, table).db.equals(b.database == null ? "" : b.database)) continue;
                 methods.append("        ").append(Entities.generatedName(graph.env, table, "_Table")).append(".register(component);\n");
+            }
+            if (b.database != null) {
+                Node own = b.deps.getFirst().resolved.getFirst();
+                for (Node other : graph.ordered) {
+                    if (other == own) break;
+                    if (other.typeElement == own.typeElement) {
+                        methods.append("        c.onStart(").append(quote(b.name)).append(", () -> ").append(own.field)
+                                .append(".apartFrom(").append(other.field).append("));\n");
+                    }
+                }
             }
             methods.append("        c.onStart(").append(quote(b.name)).append(", component::ready);\n");
         }
+        String suffix = b.site == null ? "" : "_" + b.site;
+        if (b.site != null) methods.append("        component.site(").append(quote(b.site)).append(");\n");
         for (Node controller : routing ? b.controllers : List.<Node>of()) {
-            String method = "routes_" + controller.field;
+            String method = "routes_" + controller.field + suffix;
             String condition = condition(controller);
             methods.append(condition.isEmpty() ? "        " : "        if (" + condition + ") ").append(method).append("(component);\n");
+        }
+        if (b.site != null) {
+            methods.append("        ").append(b.server.field).append(".site(").append(quote(b.site)).append(", component);\n");
         }
         for (ExecutableElement m : b.starts) {
             methods.append("        c.onStart(").append(quote(b.name)).append(", () -> component.").append(m.getSimpleName()).append("());\n");
@@ -223,8 +239,8 @@ final class WiringWriter {
             String load = !controller.typeElement.getQualifiedName().contentEquals(ApiSpec.PACKAGE + "ApiDocs") ? ""
                     : "        " + controller.field + ".load(" + simpleName() + ".class.getResourceAsStream("
                     + quote("/META-INF/summer/openapi/" + qualifiedName() + ".json") + "));\n";
-            methods.append("\n    /** ").append(controller.describe()).append(" */\n    private void routes_").append(controller.field)
-                    .append('(').append(type).append(" router) {\n").append(load).append(routes.register(controller)).append("    }\n");
+            methods.append("\n    /** ").append(controller.describe()).append(" */\n    private void routes_").append(controller.field).append(suffix)
+                    .append('(').append(type).append(" router) {\n").append(load).append(routes.register(controller, b.site == null ? "" : b.site)).append("    }\n");
             methods.append(routes.validators.take());
         }
     }
@@ -264,7 +280,15 @@ final class WiringWriter {
         for (Node.Dep d : b.deps) args.add(argument(d));
         if (b.kind == Node.Kind.ROUTER) {
             args.add("container.settings().under(\"json77\")");
-            args.add("container.settings().under(\"web\")");
+            if (b.siteNames.isEmpty()) {
+                args.add("container.settings().under(\"web\")");
+            } else {
+                StringJoiner web = new StringJoiner(", ", Routes.WEB + "CurrentSite.settings(", ")");
+                web.add("container.settings().under(\"web\")");
+                web.add(quote(b.site == null ? "" : b.site));
+                b.siteNames.forEach(name -> web.add(quote(name)));
+                args.add(web.toString());
+            }
         }
         if (b.kind == Node.Kind.COMPONENT || b.kind == Node.Kind.ROUTER || b.kind == Node.Kind.JOBS) {
             if (!b.transactional.isEmpty()) return "new " + Entities.generatedName(graph.env, b.typeElement, "_Tx") + args;
@@ -306,6 +330,7 @@ final class WiringWriter {
     }
 
     private String classLiterals(Node b) {
+        if (b.database != null || b.site != null) return "";   // asked for by class, Db, Pool and Router are the main ones
         Set<String> names = new LinkedHashSet<>();
         List<TypeMirror> todo = new ArrayList<>(List.of(b.type));
         for (int i = 0; i < todo.size(); i++) {

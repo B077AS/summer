@@ -1,0 +1,41 @@
+package io.github.b077as.summer.web;
+
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+
+/** Which {@link Site} the request at hand came to; empty for the main one. */
+public final class CurrentSite {
+    private static final ScopedValue<String> NAME = ScopedValue.newInstance();
+
+    private CurrentSite() { }
+
+    public static String current() { return NAME.orElse(""); }
+
+    /** Runs {@code work} as part of a site: the router does this for requests, and security for what stays open. */
+    public static <T> T in(String site, Callable<T> work) throws Exception {
+        return ScopedValue.where(NAME, site).<T, Exception>call(work::call);
+    }
+
+    /** For the generated wiring: the {@code web.*} properties of one site, out of all of them. */
+    public static Map<String, String> settings(Map<String, String> web, String site, String... all) {
+        List<String> names = Arrays.asList(all);
+        Map<String, String> out = new LinkedHashMap<>();
+        Map<String, String> own = new LinkedHashMap<>();
+        web.forEach((key, value) -> {
+            if (!key.startsWith("sites.")) {
+                // one site's files are not another's
+                if (site.isEmpty() || !key.startsWith("static.dir")) out.put(key, value);
+                return;
+            }
+            int dot = key.indexOf('.', 6);
+            String name = dot < 0 ? "" : key.substring(6, dot);
+            if (!names.contains(name)) throw new IllegalStateException("web." + key + ": there is no @Site(\"" + name + "\")");
+            if (name.equals(site)) own.put(key.substring(dot + 1), value);
+        });
+        out.putAll(own);
+        return out;
+    }
+}

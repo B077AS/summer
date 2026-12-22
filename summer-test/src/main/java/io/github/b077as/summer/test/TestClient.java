@@ -58,8 +58,14 @@ public final class TestClient {
     }
 
     /** Hands requests to the application's handler: no socket, no parsing. */
-    public static TestClient to(Container app) {
-        Handler handler = app.get(Handler.class);
+    public static TestClient to(Container app) { return inProcess(app.get(Handler.class)); }
+
+    /** As {@link #to(Container)}, for one of the application's further sites. */
+    public static TestClient to(Container app, String site) {
+        return inProcess(app.get(io.github.b077as.summer.starter.WebServer.class).handler(site));
+    }
+
+    private static TestClient inProcess(Handler handler) {
         Handler scoped = exchange -> {
             try {
                 RequestScope.run(() -> handler.handle(exchange));

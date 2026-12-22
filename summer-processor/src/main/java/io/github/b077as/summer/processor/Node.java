@@ -75,6 +75,13 @@ final class Node {
     /** For the router: resolvers by the erased name of the type they supply. */
     final java.util.Map<String, Node> resolvers = new java.util.TreeMap<>();
     String field;
+    /** For a further database's pool or {@code Db}: its name. */
+    String database;
+    /** For the router of a further site: its name, and the server it is served by. */
+    String site;
+    Node server;
+    /** For every router of an application with sites: their names. */
+    final List<String> siteNames = new ArrayList<>();
     /** Methods a generated subclass runs in a transaction. */
     final List<ExecutableElement> transactional = new ArrayList<>();
 

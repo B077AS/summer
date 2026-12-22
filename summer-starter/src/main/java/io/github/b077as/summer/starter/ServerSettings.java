@@ -8,6 +8,7 @@ import io.github.b077as.summer.http.TlsConfig;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** The {@code server.*} properties. Anything absent keeps the engine's (finite, safe) default. */
@@ -34,7 +35,11 @@ public record ServerSettings(
         Optional<Duration> writeTimeout,
         Optional<Duration> shutdownGrace,
         List<String> trustedProxies,
-        Optional<Tls> tls) {
+        Optional<Tls> tls,
+        Map<String, Listen> sites) {
+
+    /** {@code server.sites.<name>.*}: where one further site is reached, by a port of its own or by a host name. */
+    public record Listen(Optional<Integer> port, Optional<String> host, Optional<String> domain) { }
 
     /** {@code server.tls.*}: a keystore, or a PEM certificate chain and private key. */
     public record Tls(

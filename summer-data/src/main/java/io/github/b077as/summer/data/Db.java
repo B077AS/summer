@@ -273,6 +273,7 @@ public class Db {
     }
 
     private <T> T write(String sql, Call<T> call) {
+        Transaction.writing(pool);
         if (!pool.sqlite() || Transaction.active()) return run(sql, call);
         try {
             pool.lockWriter();

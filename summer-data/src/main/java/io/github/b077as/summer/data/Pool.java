@@ -96,6 +96,16 @@ public final class Pool implements DataSource, AutoCloseable {
         return new Pool(url, user, password, size, Duration.ofSeconds(5), Duration.ofMinutes(30));
     }
 
+    /**
+     * For the generated wiring: two {@code db.*} groups set to the same database would each take the other's tables for
+     * ones that are gone.
+     */
+    public void apartFrom(Pool other) {
+        if (url.equals(other.url) && properties.getProperty("user", "").equals(other.properties.getProperty("user", ""))) {
+            throw new IllegalStateException("two of the application's databases are one and the same (" + kind() + "): give each its own url");
+        }
+    }
+
     String kind() {
         int second = url.indexOf(':', 5);
         return second < 0 ? "this URL" : url.substring(0, second);

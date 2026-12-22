@@ -2,6 +2,7 @@ package io.github.b077as.summer.starter;
 
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.RequestScope;
+import io.github.b077as.summer.core.Settings;
 import io.github.b077as.summer.core.Start;
 import io.github.b077as.summer.core.Stop;
 import io.github.b077as.summer.http.Handler;
@@ -14,9 +15,14 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.net.SocketAddress;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /** Runs the engine for the application's {@link Handler}. Every request runs inside its own {@link RequestScope}. */
@@ -28,13 +34,28 @@ public class WebServer {
     private final ServerSettings settings;
     private final List<ServerListener> listeners;
     private final List<ServerCustomizer> customizers;
+    private final Settings properties;
+    private final Map<String, Handler> sites = new LinkedHashMap<>();
+    private final Map<String, HttpServer> siteServers = new ConcurrentHashMap<>();
     private volatile HttpServer server;
 
-    public WebServer(Optional<Handler> handler, ServerSettings settings, List<ServerListener> listeners, List<ServerCustomizer> customizers) {
+    public WebServer(Optional<Handler> handler, ServerSettings settings, List<ServerListener> listeners, List<ServerCustomizer> customizers,
+                     Settings properties) {
+        this.properties = properties;
         this.handler = handler;
         this.settings = settings;
         this.listeners = listeners;
         this.customizers = customizers;
+    }
+
+    /** For the generated wiring: the routes of one `@Site`. */
+    public void site(String name, Handler routes) { sites.put(name, routes); }
+
+    /** The routes of a further site, to send requests to without a connection. */
+    public Handler handler(String site) {
+        Handler routes = sites.get(site);
+        if (routes == null) throw new IllegalArgumentException("there is no @Site(\"" + site + "\")");
+        return routes;
     }
 
     @Start
@@ -43,14 +64,62 @@ public class WebServer {
             LOG.warn("no Handler component: the HTTP server is not started");
             return;
         }
+        for (String name : settings.sites().keySet()) {
+            if (!sites.containsKey(name)) throw new IllegalStateException("server.sites." + name + ": there is no @Site(\"" + name + "\")");
+        }
         if (!settings.enabled()) return;
-        Handler target = handler.get();
-        server = HttpServer.start(configuration(), exchange -> RequestScope.run(() -> target.handle(exchange)));
+        Map<String, Handler> domains = new HashMap<>();
+        Map<String, Listen> ports = new LinkedHashMap<>();
+        sites.forEach((name, routes) -> {
+            String at = "server.sites." + name + ".";      // read key by key, so that environment variables work
+            Optional<String> port = properties.get(at + "port");
+            Optional<String> domain = properties.get(at + "domain");
+            if (port.isPresent() == domain.isPresent()) {
+                throw new IllegalStateException("@Site(\"" + name + "\") needs either " + at + "port or " + at + "domain");
+            }
+            if (domain.isPresent()) {
+                if (domains.put(domainOf(domain.get()), routes) != null) throw new IllegalStateException("two sites answer for " + domain.get());
+            } else {
+                // a test asks for any free port with server.port=0, and means all of them
+                int number = settings.port() == 0 ? 0 : Integer.parseInt(port.get().strip());
+                ports.put(name, new Listen(number, properties.get(at + "host").or(settings::host)));
+            }
+        });
+        Handler main = handler.get();
+        Handler first = domains.isEmpty() ? main : exchange -> domains
+                .getOrDefault(domainOf(exchange.request().headers().first("Host")), main).handle(exchange);
+        boolean started = false;
+        try {
+            server = run(first, settings.port(), settings.host());
+            for (var site : ports.entrySet()) {
+                HttpServer own = run(sites.get(site.getKey()), site.getValue().port(), site.getValue().host());
+                siteServers.put(site.getKey(), own);
+                LOG.info("site {} on port {}", site.getKey(), own.port());
+            }
+            started = true;
+        } finally {
+            if (!started) stop();
+        }
     }
 
-    private ServerConfig configuration() {
-        ServerConfig.Builder b = ServerConfig.builder().port(settings.port());
-        settings.host().ifPresent(b::host);
+    private record Listen(int port, Optional<String> host) { }
+
+    /** A host name without its port and final dot, in lower case. */
+    private static String domainOf(String host) {
+        if (host == null) return "";
+        int colon = host.lastIndexOf(':');
+        String name = colon > host.lastIndexOf(']') ? host.substring(0, colon) : host;
+        if (name.endsWith(".")) name = name.substring(0, name.length() - 1);
+        return name.strip().toLowerCase(Locale.ROOT);
+    }
+
+    private HttpServer run(Handler target, int port, Optional<String> host) throws IOException {
+        return HttpServer.start(configuration(port, host), exchange -> RequestScope.run(() -> target.handle(exchange)));
+    }
+
+    private ServerConfig configuration(int port, Optional<String> host) {
+        ServerConfig.Builder b = ServerConfig.builder().port(port);
+        host.ifPresent(b::host);
         settings.loops().ifPresent(b::loops);
         settings.backlog().ifPresent(b::backlog);
         settings.maxConnections().ifPresent(b::maxConnections);
@@ -81,8 +150,16 @@ public class WebServer {
         return s == null ? OptionalInt.empty() : OptionalInt.of(s.port());
     }
 
+    /** The bound port of a site that has one of its own. */
+    public OptionalInt port(String site) {
+        HttpServer s = siteServers.get(site);
+        return s == null ? OptionalInt.empty() : OptionalInt.of(s.port());
+    }
+
     @Stop
     public void stop() {
+        siteServers.values().forEach(HttpServer::close);
+        siteServers.clear();
         HttpServer s = server;
         if (s != null) s.close();
     }

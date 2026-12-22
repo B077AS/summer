@@ -68,6 +68,9 @@ final class Repos {
         return t instanceof DeclaredType d && d.asElement() instanceof TypeElement e ? e.getQualifiedName().toString() : "";
     }
 
+    /** The database of the repository being written. */
+    private String database = "";
+
     /** Checks the interface and writes its class. False if it cannot be written. */
     boolean write(TypeElement repo, Element at) {
         DeclaredType shape = repoOf(repo.asType());
@@ -78,6 +81,7 @@ final class Repos {
         Entities.Entity entity = entities.of((TypeElement) rowType.asElement(), repo);
         if (entity == null) return false;
         register(entity);
+        database = entity.db;
         String type = entity.type.getQualifiedName().toString();
         TypeMirror key = shape.getTypeArguments().get(1);
         String parts = parts(repo, entity, key);
@@ -200,6 +204,10 @@ final class Repos {
         if (Annotations.has(element, Entities.TABLE)) {
             Entities.Entity other = entities.of(element, at);
             register(other);
+            if (other != null && !other.db.equals(database)) {
+                error(at, element.getSimpleName() + " is in another database than this repository: its query cannot read it");
+                return false;
+            }
             return other != null;
         }
         if (element.getKind() == ElementKind.ENUM) {

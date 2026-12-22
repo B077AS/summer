@@ -83,9 +83,10 @@ final class Graph {
         for (TypeElement t : found) imports(t, all);
         for (TypeElement t : all) declare(t);
         applyMissing();
+        databases();
         router();   // before resolving: something may ask for the Handler it provides
         jobs();     // last: its node starts after every component has, and stops first
-        for (Node b : List.copyOf(components)) resolve(b);
+        for (Node b : List.copyOf(components)) if (b.database == null) resolve(b);
         if (!failed) sort();
     }
 
@@ -216,7 +217,16 @@ final class Graph {
         Node existing = repoNodes.get(t);
         if (existing != null) return existing;
         TypeElement database = elements.getTypeElement(Rows.DB);
-        List<Node> dbs = database == null ? List.of() : candidates(database.asType());
+        TypeMirror row = repositories.repoOf(t.asType()).getTypeArguments().stream().findFirst().orElse(null);
+        String wanted = "";
+        if (row instanceof DeclaredType d && d.asElement() instanceof TypeElement e && Annotations.has(e, Entities.TABLE)) {
+            Entities.Entity entity = entities.of(e, t);
+            if (entity != null) wanted = entity.db;
+        }
+        String in = wanted.isEmpty() ? null : wanted;
+        List<Node> dbs = database == null ? List.of()
+                : candidates(database.asType()).stream().filter(x -> java.util.Objects.equals(x.database, in)).toList();
+        if (in != null && !databaseNames.contains(in)) return null;   // reported for the table
         if (dbs.size() != 1) {
             error(t, "nothing would run " + t.getSimpleName() + ": add @Use(Database.class)");
             return null;
@@ -434,6 +444,88 @@ final class Graph {
         return false;
     }
 
+    // ------------------------------------------------------------------ further databases
+
+    private static final String DATA = Rows.PACKAGE;
+    private final Set<String> databaseNames = new LinkedHashSet<>();
+
+    /** {@code @Databases}: a pool and a {@code Db} more for each name, set up by {@code db.<name>.*}. */
+    private void databases() {
+        AnnotationMirror declared = Annotations.find(app, DATA + "Databases");
+        if (declared != null) {
+            for (String name : Annotations.strings(declared, "value")) {
+                if (!name.matches("[a-z][a-z0-9]*") || Set.of("url", "user", "password", "pool", "schema", "changes", "pending", "db").contains(name)) {
+                    error(app, "@Databases: \"" + name + "\" is not a name for a database: lower case letters and digits, and not a db.* property");
+                } else if (!databaseNames.add(name)) {
+                    error(app, "@Databases names " + name + " twice");
+                }
+            }
+        }
+        for (TypeElement table : repositories.tables) {
+            Entities.Entity e = entities.of(table, table);
+            if (e != null && !e.db.isEmpty() && !databaseNames.contains(e.db)) {
+                error(table, "there is no database \"" + e.db + "\": add @Databases(\"" + e.db + "\") to the application");
+            }
+        }
+        if (databaseNames.isEmpty()) return;
+        TypeElement pool = elements.getTypeElement(DATA + "Pool");
+        TypeElement db = elements.getTypeElement(Rows.DB);
+        List<Node> mainPool = pool == null ? List.of() : candidates(pool.asType());
+        if (mainPool.size() != 1) {
+            error(app, "@Databases adds to the main database: add @Use(Database.class)");
+            return;
+        }
+        for (String name : databaseNames) {
+            Node own = database(pool, name, name + "Pool", mainPool.getFirst());
+            database(db, name, name + "Db", own);
+        }
+    }
+
+    private Node database(TypeElement type, String database, String name, Node pool) {
+        Node b = new Node();
+        b.kind = Node.Kind.COMPONENT;
+        b.element = app;
+        b.typeElement = type;
+        b.type = type.asType();
+        b.name = name;
+        b.database = database;
+        b.callable = constructor(type);
+        for (VariableElement p : b.callable.getParameters()) {
+            Config config = p.getAnnotation(Config.class);
+            Node.Dep d;
+            if (config == null) {
+                d = new Node.Dep(Node.Need.INSTANCE, p.asType(), p);
+                d.resolved.add(pool);
+            } else {
+                Default otherwise = p.getAnnotation(Default.class);
+                String fallback = otherwise == null ? null : otherwise.value().replaceFirst("^db/", "db/" + database + "/");
+                d = new Node.Dep(Node.Need.VALUE, p.asType(), p);
+                d.value = new Node.Value(config.value().replaceFirst("^db\\.", "db." + database + "."), p.asType(), fallback, p);
+                values.add(d.value);
+            }
+            b.deps.add(d);
+        }
+        lifecycle(b, type);
+        components.add(b);
+        return b;
+    }
+
+    /** The one of several databases a parameter means, by its name; the main one for the framework and for the usual names. */
+    private List<Node> whichDatabase(List<Node> found, Node consumer, VariableElement p) {
+        if (found.stream().noneMatch(x -> x.database != null)) return found;
+        String name = p.getSimpleName().toString();
+        List<Node> named = found.stream().filter(x -> x.database != null && (name.equals(x.database) || name.equals(x.database + "Db")
+                || name.equals(x.database + "Pool") || name.equals(x.database + "DataSource"))).toList();
+        if (!named.isEmpty()) return new ArrayList<>(named);
+        // for a @Provide method, whose code it is, not what it returns
+        Element written = consumer.kind == Node.Kind.PROVIDE ? consumer.element.getEnclosingElement() : consumer.typeElement;
+        boolean framework = written instanceof TypeElement t && t.getQualifiedName().toString().startsWith("io.github.b077as.summer.");
+        if (framework || Set.of("db", "database", "pool", "dataSource", "source").contains(name)) {
+            return new ArrayList<>(found.stream().filter(x -> x.database == null).toList());
+        }
+        return found;
+    }
+
     // ------------------------------------------------------------------ routes
     /** The application's STOMP endpoint, if it has one: where {@code @Topic} methods are registered. */
     Node stomp;
@@ -521,6 +613,23 @@ final class Graph {
             error(controllers.getFirst().element, "@Controller needs summer-web on the class path (with modules: requires io.github.b077as.summer.web)");
             return;
         }
+        Map<String, List<TypeElement>> sites = sites();
+        List<Node> main = new ArrayList<>();
+        for (Node n : controllers) {
+            String site = siteOf(n.typeElement);
+            if (site.isEmpty()) {
+                main.add(n);
+                continue;
+            }
+            if (!sites.containsKey(site)) error(n.element, "there is no site \"" + site + "\": add @Site(\"" + site + "\") to the application");
+            if (Routes.hasTopic(n.typeElement) || broker != null && types.isAssignable(n.type, broker.asType())) {
+                error(n.element, "STOMP and @Topic are served by the main site only");
+            }
+        }
+        if (main.stream().noneMatch(n -> Routes.isEndpoint(n.typeElement))) {
+            error(app, "no @Controller or @Socket is on the main site: a @Site is one more, beside it");
+            return;
+        }
         for (Node n : components) {
             if (types.isAssignable(n.type, handler.asType())) {
                 error(n.element, "the application has @Controller routes and also the Handler " + n.describe() + ": keep one of the two");
@@ -532,7 +641,8 @@ final class Graph {
         router.typeElement = type;
         router.type = type.asType();
         router.name = "router";
-        router.controllers.addAll(controllers);
+        router.controllers.addAll(main);
+        router.siteNames.addAll(sites.keySet());
         for (TypeElement wanted : List.of(codec, mapper)) {
             Node.Dep dep = new Node.Dep(Node.Need.OPTIONAL, wanted.asType(), null);
             List<Node> found = candidates(wanted.asType());
@@ -568,7 +678,97 @@ final class Graph {
         }
         router.deps.add(guardDep);
         resolvers(router);
+        List<Node> routers = new ArrayList<>();
+        for (var site : sites.entrySet()) {
+            Node own = siteRouter(router, site.getKey(), site.getValue(), controllers);
+            if (own != null) routers.add(own);
+        }
         components.add(router);
+        components.addAll(routers);
+    }
+
+    /** {@code @Site}, once or several times: each name and the library controllers it also serves. */
+    private Map<String, List<TypeElement>> sites() {
+        List<AnnotationMirror> declared = new ArrayList<>();
+        AnnotationMirror one = Annotations.find(app, Routes.WEB + "Site");
+        if (one != null) declared.add(one);
+        AnnotationMirror several = Annotations.find(app, Routes.WEB + "Sites");
+        if (several != null) {
+            several.getElementValues().values().forEach(v -> {
+                for (Object each : (List<?>) v.getValue()) declared.add((AnnotationMirror) ((AnnotationValue) each).getValue());
+            });
+        }
+        Map<String, List<TypeElement>> out = new java.util.LinkedHashMap<>();
+        for (AnnotationMirror m : declared) {
+            String name = "";
+            List<TypeElement> use = new ArrayList<>();
+            for (var entry : m.getElementValues().entrySet()) {
+                if (entry.getKey().getSimpleName().contentEquals("value")) name = String.valueOf(entry.getValue().getValue());
+                else for (Object item : (List<?>) entry.getValue().getValue()) {
+                    if (((AnnotationValue) item).getValue() instanceof DeclaredType d) use.add((TypeElement) d.asElement());
+                }
+            }
+            if (!name.matches("[a-z][a-z0-9]*")) error(app, "@Site: \"" + name + "\" is not a name for a site: lower case letters and digits");
+            else if (out.put(name, use) != null) error(app, "two @Site are named " + name);
+        }
+        return out;
+    }
+
+    private String siteOf(TypeElement controller) {
+        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET)) {
+            AnnotationMirror m = Annotations.find(controller, annotation);
+            if (m == null) continue;
+            for (var entry : m.getElementValues().entrySet()) {
+                if (entry.getKey().getSimpleName().contentEquals("site")) return String.valueOf(entry.getValue().getValue());
+            }
+        }
+        return "";
+    }
+
+    /** The router of one further site: the main one's filters, codecs and guard, and its own routes. */
+    private Node siteRouter(Node main, String site, List<TypeElement> use, List<Node> controllers) {
+        TypeElement server = elements.getTypeElement("io.github.b077as.summer.starter.WebServer");
+        List<Node> servers = server == null ? List.of() : candidates(server.asType());
+        if (servers.size() != 1) {
+            error(app, "@Site needs a server: add @Use(ServerModule.class)");
+            return null;
+        }
+        List<Node> own = new ArrayList<>(controllers.stream().filter(n -> siteOf(n.typeElement).equals(site)).toList());
+        for (TypeElement wanted : use) {
+            List<Node> found = controllers.stream().filter(n -> n.typeElement.equals(wanted) && Routes.isController(wanted)).toList();
+            if (found.isEmpty()) error(app, "@Site(\"" + site + "\") use: " + wanted.getSimpleName() + " is not a @Controller of the application");
+            else if (wanted.getQualifiedName().contentEquals(ApiSpec.PACKAGE + "ApiDocs")) {
+                error(app, "@Site(\"" + site + "\") use: the API description is of the main site");
+            } else {
+                own.addAll(found);
+            }
+        }
+        if (own.stream().noneMatch(n -> Routes.isEndpoint(n.typeElement))) {
+            error(app, "@Site(\"" + site + "\") has nothing to serve: put site = \"" + site + "\" on a @Controller");
+        }
+        for (Node n : controllers) if (!Routes.isEndpoint(n.typeElement) && siteOf(n.typeElement).isEmpty()) own.add(n);   // @Catch components
+        Node router = new Node();
+        router.kind = Node.Kind.ROUTER;
+        router.element = app;
+        router.typeElement = main.typeElement;
+        router.type = main.type;
+        router.name = site + "Router";
+        router.site = site;
+        router.server = servers.getFirst();
+        router.siteNames.addAll(main.siteNames);
+        router.controllers.addAll(own);
+        router.resolvers.putAll(main.resolvers);
+        for (Node.Dep dep : main.deps) {
+            Node.Dep copy = new Node.Dep(dep.need, dep.target, dep.at);
+            for (Node x : dep.resolved) {
+                // a framework's controller that is also a filter (the login redirect) goes only where it is served
+                boolean elsewhere = x.typeElement.getQualifiedName().toString().startsWith("io.github.b077as.summer.")
+                        && Routes.isController(x.typeElement) && !own.contains(x);
+                if (!elsewhere) copy.resolved.add(x);
+            }
+            router.deps.add(copy);
+        }
+        return router;
     }
 
     private void resolvers(Node router) {
@@ -635,6 +835,7 @@ final class Graph {
                 }
             }
         }
+        if (need != Node.Need.LIST) direct = whichDatabase(direct, consumer, p);
         Node.Dep d = new Node.Dep(need, target, p);
         String who = consumer.describe() + "(" + simple(want) + " " + p.getSimpleName() + ")";
 
@@ -696,7 +897,8 @@ final class Graph {
             return b == null ? new ArrayList<>() : new ArrayList<>(List.of(b));
         }
         List<Node> out = new ArrayList<>();
-        for (Node b : components) if (types.isAssignable(b.type, want)) out.add(b);
+        // the router of a further site is nobody's Handler: its server is told about it
+        for (Node b : components) if (b.site == null && types.isAssignable(b.type, want)) out.add(b);
         if (out.isEmpty() && ((DeclaredType) want).asElement() instanceof TypeElement t && t.getKind() == ElementKind.INTERFACE
                 && !t.getQualifiedName().contentEquals(Repos.REPO) && repositories.repoOf(want) != null) {
             Node b = repoNode(t);
@@ -748,6 +950,7 @@ final class Graph {
         path.addLast(b);
         if (b.module != null) visit(b.module, state, path);
         for (Node c : b.controllers) visit(c, state, path);
+        if (b.server != null) visit(b.server, state, path);
         for (Node c : b.resolvers.values()) visit(c, state, path);
         for (Node.Dep d : b.deps) {
             for (Node x : d.resolved) {

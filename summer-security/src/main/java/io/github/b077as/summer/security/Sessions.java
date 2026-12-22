@@ -11,6 +11,7 @@ import io.github.b077as.summer.http.CidrSet;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.web.Client;
+import io.github.b077as.summer.web.CurrentSite;
 import io.github.b077as.summer.web.Filter;
 import io.github.b077as.summer.web.SetCookie;
 import io.github.b077as.summer.web.Unauthorized;
@@ -87,7 +88,18 @@ public class Sessions implements Authenticator, Filter {
         if (!secureCookie) LOG.log(System.Logger.Level.WARNING, "security: the session cookie is sent over plain HTTP too (security.session.secure-cookie=false)");
     }
 
-    private String cookieName() { return secureCookie ? "__Host-session" : "session"; }
+    /** Each site has its own cookie: a browser sends those of one host to all of its ports. */
+    private String cookieName() {
+        String site = CurrentSite.current();
+        String name = secureCookie ? "__Host-session" : "session";
+        return site.isEmpty() ? name : name + "-" + site;
+    }
+
+    /** What a session is stored under. The site is part of it, so a cookie moved to another site's name opens nothing. */
+    private static String key(String token) {
+        String site = CurrentSite.current();
+        return Secrets.sha256(site.isEmpty() ? token : site + " " + token);
+    }
 
     // ------------------------------------------------------------------ every request
 
@@ -99,7 +111,7 @@ public class Sessions implements Authenticator, Filter {
         String token = cookie(request, cookieName());
         if (token == null) return Optional.empty();
         https.check(request);
-        String key = Secrets.sha256(token);
+        String key = key(token);
         SessionStore.Session session = store.get(key);
         if (session == null) return Optional.empty();
         long now = System.currentTimeMillis();
@@ -211,7 +223,7 @@ public class Sessions implements Authenticator, Filter {
     void credentialsChanged(String userId) {
         Exchange exchange = current();
         String token = cookie(exchange.request(), cookieName());
-        SessionStore.Session here = token == null ? null : store.get(Secrets.sha256(token));
+        SessionStore.Session here = token == null ? null : store.get(key(token));
         users.logoutAll(userId);
         if (here == null || !here.userId().endsWith(userId)) return;
         users.byId(userId).ifPresent(user -> start(user, here.remembered()));
@@ -237,7 +249,7 @@ public class Sessions implements Authenticator, Filter {
         end(exchange.request());   // a cookie that existed before the login is worth nothing after it
         String token = Secrets.random(32);
         long now = System.currentTimeMillis();
-        store.put(Secrets.sha256(token), new SessionStore.Session((enrolOnly ? ENROL : "") + user.id(), now, now, 0, remembered));
+        store.put(key(token), new SessionStore.Session((enrolOnly ? ENROL : "") + user.id(), now, now, 0, remembered));
         SetCookie issued = cookie(token);
         if (remembered) issued.maxAge(Duration.ofMillis(remember));
         issued.addTo(exchange.response());
@@ -267,7 +279,7 @@ public class Sessions implements Authenticator, Filter {
     /** Where the current user is logged in, newest first. */
     public List<Active> list() {
         Exchange exchange = current();
-        String own = Secrets.sha256(Objects.requireNonNullElse(cookie(exchange.request(), cookieName()), ""));
+        String own = key(Objects.requireNonNullElse(cookie(exchange.request(), cookieName()), ""));
         SessionStore.Session here = mine(exchange.request());
         return store.list(here.userId()).entrySet().stream()
                 .sorted(Comparator.comparingLong((Map.Entry<String, SessionStore.Session> e) -> e.getValue().created()).reversed())
@@ -315,7 +327,7 @@ public class Sessions implements Authenticator, Filter {
     /** The session of this request, which has to be a live one. */
     private SessionStore.Session mine(Request request) {
         if (session(request, false).isEmpty()) throw new Unauthorized("login required");
-        return store.get(Secrets.sha256(cookie(request, cookieName())));
+        return store.get(key(cookie(request, cookieName())));
     }
 
     /** {@link Users#logoutAll}. */
@@ -327,7 +339,7 @@ public class Sessions implements Authenticator, Filter {
     private String end(Request request) {
         String token = cookie(request, cookieName());
         if (token == null) return null;
-        String key = Secrets.sha256(token);
+        String key = key(token);
         SessionStore.Session session = store.get(key);
         store.remove(key);
         if (session == null) return null;

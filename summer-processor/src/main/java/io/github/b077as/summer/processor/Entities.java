@@ -67,6 +67,8 @@ final class Entities {
     static final class Entity {
         TypeElement type;
         String table;
+        /** Which of the application's databases; empty for the main one. */
+        String db = "";
         String was;
         final List<Field> fields = new ArrayList<>();
         final List<Relation> relations = new ArrayList<>();
@@ -123,6 +125,9 @@ final class Entities {
             return null;
         }
         Entity e = read(type, table);
+        if (e != null) table.getElementValues().forEach((k, v) -> {
+            if (k.getSimpleName().contentEquals("db")) e.db = String.valueOf(v.getValue());
+        });
         entities.put(type, e);
         if (e != null) for (Relation r : e.relations) check(e, r);
         return e;
@@ -295,6 +300,10 @@ final class Entities {
     private void check(Entity e, Relation r) {
         Entity other = of(r.target, r.at);
         if (other == null) return;
+        if (other != null && !other.db.equals(e.db)) {
+            error(r.at, r.target.getSimpleName() + " is in another database than " + e.type.getSimpleName() + ": a relation cannot cross databases");
+            return;
+        }
         Entity holder = r.many ? other : e;
         List<Field> keys = (r.many ? e : other).keys();
         if (keys.size() != r.fields.size()) {

@@ -7,4 +7,9 @@ import java.lang.annotation.*;
  * on the opening request as on any other, and the handler's {@code allowOrigin} decides which web pages may connect.
  */
 @Target(ElementType.TYPE) @Retention(RetentionPolicy.CLASS) @Documented
-public @interface Socket { String value(); }
+public @interface Socket {
+    String value();
+
+    /** Which {@link Site} serves it; empty for the main one. */
+    String site() default "";
+}

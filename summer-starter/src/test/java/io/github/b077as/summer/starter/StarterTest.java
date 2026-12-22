@@ -32,7 +32,7 @@ class StarterTest {
     private static ServerSettings settings(Optional<ServerSettings.Tls> tls) {
         Optional<Integer> none = Optional.empty();
         return new ServerSettings(true, 0, Optional.of("127.0.0.1"), none, none, none, none, none, none, none, none, true, none, none, none, Optional.empty(),
-                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), List.of(), tls);
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), List.of(), tls, java.util.Map.of());
     }
 
     private static ServerSettings.Tls tls(Optional<Path> keystore, Optional<Path> certificate, PlaintextPolicy plaintext) {
@@ -49,7 +49,7 @@ class StarterTest {
     }
 
     @Test void handlersRunInsideARequestScope() throws IOException {
-        WebServer server = new WebServer(Optional.of(HELLO), settings(Optional.empty()), List.of(), List.of());
+        WebServer server = new WebServer(Optional.of(HELLO), settings(Optional.empty()), List.of(), List.of(), null);
         server.start();
         try {
             assertTrue(get(new Socket("127.0.0.1", server.port().orElseThrow())).endsWith("scoped=true"));
@@ -68,7 +68,7 @@ class StarterTest {
         assertEquals(0, p.waitFor());
 
         WebServer server = new WebServer(Optional.of(HELLO),
-                settings(Optional.of(tls(Optional.of(keystore), Optional.empty(), PlaintextPolicy.REJECT))), List.of(), List.of());
+                settings(Optional.of(tls(Optional.of(keystore), Optional.empty(), PlaintextPolicy.REJECT))), List.of(), List.of(), null);
         server.start();
         try {
             KeyStore store = KeyStore.getInstance("PKCS12");

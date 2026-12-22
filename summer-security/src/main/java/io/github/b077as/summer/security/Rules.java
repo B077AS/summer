@@ -13,19 +13,33 @@ import java.util.List;
  * }</pre>
  */
 public final class Rules {
-    private final List<Rule> list = new ArrayList<>();
+    private final List<Rule> list;
+    private final String site;
 
-    Rules() { }
+    Rules() { this(new ArrayList<>(), null); }
+
+    private Rules(List<Rule> list, String site) {
+        this.list = list;
+        this.site = site;
+    }
+
+    /**
+     * Rules for one further `@Site` only. Outside this, `group` counts on every site, being a restriction, and
+     * `open` on the main site only, so that opening a path there opens nothing elsewhere.
+     */
+    public Rules site(String name) {
+        return new Rules(list, java.util.Objects.requireNonNull(name));
+    }
 
     /** No login is needed here. A route's own {@code @Allow} or {@code @Can} still applies. */
     public Rules open(String... patterns) {
-        for (String pattern : patterns) list.add(new Rule(new PathPattern(pattern), true));
+        for (String pattern : patterns) list.add(new Rule(new PathPattern(pattern), true, site));
         return this;
     }
 
     /** A login is needed here, plus whatever the returned group is told. A route marked {@code @Public} needs no login. */
     public Group group(String pattern) {
-        Rule rule = new Rule(new PathPattern(pattern), false);
+        Rule rule = new Rule(new PathPattern(pattern), false, site);
         list.add(rule);
         return new Group(rule);
     }
@@ -68,9 +82,13 @@ public final class Rules {
         String permission = "";
         List<Class<?>> by = List.of();
 
-        private Rule(PathPattern pattern, boolean open) {
+        /** The site it was written for, or null. */
+        final String site;
+
+        private Rule(PathPattern pattern, boolean open, String site) {
             this.pattern = pattern;
             this.open = open;
+            this.site = site;
         }
     }
 

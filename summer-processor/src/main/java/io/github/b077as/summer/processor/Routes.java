@@ -72,7 +72,8 @@ final class Routes {
     static boolean isEndpoint(Element e) { return isController(e) || isSocket(e); }
 
     private static String value(AnnotationMirror m) {
-        return m.getElementValues().values().stream().findFirst().map(v -> String.valueOf(v.getValue())).orElse("");
+        return m.getElementValues().entrySet().stream().filter(e -> e.getKey().getSimpleName().contentEquals("value")).findFirst()
+                .map(e -> String.valueOf(e.getValue().getValue())).orElse("");
     }
 
     static boolean isCatch(ExecutableElement method) { return annotation(method, WEB + "Catch") != null; }
@@ -92,6 +93,8 @@ final class Routes {
     record Described(Node controller, ExecutableElement method, String verb, String path, List<Param> params, boolean takesResponse) { }
 
     final List<Described> described = new ArrayList<>();
+    /** The site whose router is being filled; two sites may have the same path. */
+    private String site = "";
     /** By the name of each exception a {@code @Catch} takes: what its method returns. */
     final Map<String, TypeMirror> caught = new HashMap<>();
     private List<Param> params;
@@ -111,11 +114,13 @@ final class Routes {
     }
 
     /** The registrations for one controller, as statements on {@code router}. */
-    String register(Node controller) {
+    String register(Node controller, String site) {
+        this.site = site;
         TypeElement type = controller.typeElement;
         String prefix = isController(type) ? value(annotation(type, CONTROLLER)) : "";   // a component with only @Catch methods
         StringBuilder out = new StringBuilder();
         int found = 0;
+        int before = described.size();
         if (isSocket(type)) socket(controller, out);
         for (ExecutableElement method : ElementFilter.methodsIn(type.getEnclosedElements())) {
             if (isTopic(method)) {
@@ -136,6 +141,7 @@ final class Routes {
             }
         }
         if (found == 0 && isController(type)) graph.error(type, "@Controller " + type.getSimpleName() + " has no @Get, @Post, @Put, @Patch or @Delete method");
+        if (!site.isEmpty()) while (described.size() > before) described.removeLast();   // the API description is of the main site
         return out.toString();
     }
 
@@ -201,7 +207,7 @@ final class Routes {
             graph.error(method, "a @Topic method needs a parameter for the message");
             return;
         }
-        String previous = taken.putIfAbsent("SEND " + destination, holder.typeElement.getSimpleName().toString());
+        String previous = taken.putIfAbsent(site + " SEND " + destination, holder.typeElement.getSimpleName().toString());
         if (previous != null) graph.error(method, "two @Topic methods for " + destination + ": " + previous + " and " + holder.typeElement.getSimpleName());
         if (graph.stomp == null) return;            // reported once, for the application
         String access = access(holder.typeElement, method);
@@ -221,7 +227,7 @@ final class Routes {
         else if (!isA(type.asType(), SOCKET_HANDLER)) graph.error(type, "@Socket " + type.getSimpleName() + " must implement SocketHandler");
         else if (path.indexOf('{') >= 0) graph.error(type, "a @Socket path has no variables");
         else {
-            String previous = taken.putIfAbsent("GET" + (path.equals("/") ? "/" : path), type.getSimpleName().toString());
+            String previous = taken.putIfAbsent(site + " GET" + (path.equals("/") ? "/" : path), type.getSimpleName().toString());
             if (previous != null) graph.error(type, "two routes for GET " + path + ": " + previous + " and " + type.getSimpleName());
             out.append("        router.socket(").append(WiringWriter.quote(path)).append(", ").append(access(type, null))
                     .append(holder.field).append(");\n");
@@ -282,7 +288,7 @@ final class Routes {
             return;
         }
         String where = holder.typeElement.getSimpleName() + "." + method.getSimpleName() + "()";
-        String previous = taken.putIfAbsent("@Catch " + thrown.getQualifiedName(), where);
+        String previous = taken.putIfAbsent(site + " @Catch " + thrown.getQualifiedName(), where);
         if (previous != null) graph.error(method, "two @Catch methods for " + thrown.getSimpleName() + ": " + previous + " and " + where);
 
         String invocation = holder.field + "." + method.getSimpleName() + arguments;
@@ -328,7 +334,7 @@ final class Routes {
             }
         }
         String where = controller.typeElement.getSimpleName() + "." + method.getSimpleName() + "()";
-        String previous = taken.putIfAbsent(shape.toString(), where);
+        String previous = taken.putIfAbsent(site + " " + shape, where);
         if (previous != null) graph.error(method, "two routes for " + verb + " " + path + ": " + previous + " and " + where);
 
         StringJoiner arguments = new StringJoiner(", ", "(", ")");

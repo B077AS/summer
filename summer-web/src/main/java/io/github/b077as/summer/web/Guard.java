@@ -22,6 +22,9 @@ public interface Guard {
      */
     default SocketHandler protect(SocketHandler handler, Request request, Access access, String[] path) { return handler; }
 
-    /** Told about each route as it is registered. */
+    /** Told about each further {@link Site}, before its routes. */
+    default void site(String name) { }
+
+    /** Told about each route as it is registered; {@link CurrentSite} says for which site. */
     default void declare(Method method, String path, Access access) { }
 }

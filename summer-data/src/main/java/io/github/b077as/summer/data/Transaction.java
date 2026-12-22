@@ -30,6 +30,8 @@ public final class Transaction {
         final Map<Pool, Connection> connections = new LinkedHashMap<>(2);
         final List<Runnable> afterCommit = new ArrayList<>(0);
         boolean doomed;
+        /** The one database written to. */
+        Pool written;
 
         Context(boolean readOnly) { this.readOnly = readOnly; }
     }
@@ -122,6 +124,17 @@ public final class Transaction {
             }
         }
         return result;
+    }
+
+    /** Refuses the second database: committing the first and then failing on the second would keep half of the work. */
+    static void writing(Pool pool) {
+        Context context = CURRENT.isBound() ? CURRENT.get() : null;
+        if (context == null) return;
+        if (context.written != null && context.written != pool) {
+            throw new DataException("a transaction writes to one database: nothing can commit two together. "
+                    + "Run the other write in Transaction.separately(...)");
+        }
+        context.written = pool;
     }
 
     /** The transaction's connection of this pool, or null outside a transaction. */

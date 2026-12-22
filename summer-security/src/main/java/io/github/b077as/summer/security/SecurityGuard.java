@@ -15,6 +15,7 @@ import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.WebSocket;
 import io.github.b077as.summer.web.Access;
 import io.github.b077as.summer.web.BadRequest;
+import io.github.b077as.summer.web.CurrentSite;
 import io.github.b077as.summer.web.Filter;
 import io.github.b077as.summer.web.Forbidden;
 import io.github.b077as.summer.web.Guard;
@@ -46,7 +47,7 @@ public class SecurityGuard implements Guard {
 
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
 
-    private record Declared(Method method, String path, Access access) { }
+    private record Declared(Method method, String path, Access access, String site) { }
 
     private final List<Authenticator> authenticators;
     private final Events events;
@@ -57,6 +58,10 @@ public class SecurityGuard implements Guard {
     private final List<Declared> routes = Collections.synchronizedList(new ArrayList<>());
     private final Set<Live> live = ConcurrentHashMap.newKeySet();
     private volatile Thread sweeper;
+    private final Set<String> sites = ConcurrentHashMap.newKeySet();
+    /** How many of the rules open a login page: they count on whichever site serves the login. */
+    private final int loginRules;
+    private final Set<String> loginSites = ConcurrentHashMap.newKeySet();
 
     public SecurityGuard(List<Authenticator> authenticators, Optional<SecurityRules> rules, List<LoginPage> loginPages, Events events,
                          @Config("security.default") @Default("login") SecurityDefault fallback,
@@ -66,6 +71,7 @@ public class SecurityGuard implements Guard {
         this.events = events;
         Rules written = new Rules();
         for (LoginPage page : loginPages) if (!page.loginPage().isEmpty()) written.open(page.loginPage());
+        this.loginRules = written.list().size();
         rules.ifPresent(r -> r.rules(written));
         this.rules = written.list();
         this.fallback = fallback;
@@ -131,9 +137,18 @@ public class SecurityGuard implements Guard {
     }
 
     private Rules.Rule rule(String[] path) {
-        for (Rules.Rule rule : rules) if (rule.pattern.matches(path)) return rule;
+        String site = CurrentSite.current();
+        for (int i = 0; i < rules.size(); i++) if (applies(i, site) && rules.get(i).pattern.matches(path)) return rules.get(i);
         return null;
     }
+
+    private boolean applies(int index, String site) {
+        Rules.Rule rule = rules.get(index);
+        if (rule.site != null) return rule.site.equals(site);
+        return site.isEmpty() || !rule.open || index < loginRules && loginSites.contains(site);
+    }
+
+    @Override public void site(String name) { sites.add(name); }
 
     /** Whether a stranger is turned away. */
     private boolean needsLogin(Access access, Rules.Rule rule) {
@@ -179,6 +194,8 @@ public class SecurityGuard implements Guard {
         volatile User user;
         volatile boolean revoked;
         final Class<?>[] how = {HOW.isBound() ? HOW.get()[0] : null};
+        /** Kept, because they are looked at again from outside any request. */
+        private final String site = CurrentSite.current();
         private volatile long active = System.nanoTime();
 
         Live(Request request, User user) {
@@ -191,7 +208,7 @@ public class SecurityGuard implements Guard {
             User before = user;
             if (revoked || before == null) return;
             try {
-                User now = identify(request, passive, null);
+                User now = CurrentSite.in(site, () -> identify(request, passive, null));
                 if (now == null || !now.id().equals(before.id()) || !now.roles().equals(before.roles())
                         || !now.permissions().equals(before.permissions())) {
                     revoke();
@@ -345,14 +362,18 @@ public class SecurityGuard implements Guard {
     // ------------------------------------------------------------------ life
 
     @Override public void declare(Method method, String path, Access access) {
-        routes.add(new Declared(method, path, access));
+        String site = CurrentSite.current();
+        if (method == Method.POST && path.equals("/login")) loginSites.add(site);
+        routes.add(new Declared(method, path, access, site));
     }
 
     /** Every route a stranger can reach for at least one path, as {@code GET /health}, sorted. */
     public List<String> publicRoutes() {
         List<String> out = new ArrayList<>();
         synchronized (routes) {
-            for (Declared route : routes) if (reachableByStrangers(route)) out.add(route.method + " " + route.path);
+            for (Declared route : routes) {
+                if (reachableByStrangers(route)) out.add(route.method + " " + route.path + (route.site.isEmpty() ? "" : " (" + route.site + ")"));
+            }
         }
         Collections.sort(out);
         return out;
@@ -360,7 +381,9 @@ public class SecurityGuard implements Guard {
 
     private boolean reachableByStrangers(Declared route) {
         String[] template = route.path.substring(1).split("/", -1);
-        for (Rules.Rule rule : rules) {
+        for (int i = 0; i < rules.size(); i++) {
+            if (!applies(i, route.site)) continue;
+            Rules.Rule rule = rules.get(i);
             PathPattern.Overlap overlap = rule.pattern.overlap(template);
             if (overlap == PathPattern.Overlap.NONE) continue;
             if (!needsLogin(route.access, rule)) return true;
@@ -371,6 +394,12 @@ public class SecurityGuard implements Guard {
 
     @Start
     public void start() {
+        for (Rules.Rule rule : rules) {
+            // a restriction written for a misspelled site would restrict nothing
+            if (rule.site != null && !sites.contains(rule.site)) {
+                throw new IllegalStateException("security rules name the site \"" + rule.site + "\", and there is no such @Site");
+            }
+        }
         List<String> open = publicRoutes();
         LOG.log(System.Logger.Level.INFO, "security: " + routes.size() + " routes, " + (routes.size() - open.size())
                 + " require login, " + open.size() + " PUBLIC" + (open.isEmpty() ? "" : ": " + String.join(", ", open))
