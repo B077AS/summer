@@ -13,17 +13,26 @@ public final class Check {
     private static final Map<String, java.util.regex.Pattern> PATTERNS = new ConcurrentHashMap<>();
 
     private final List<Invalid.Violation> found = new ArrayList<>();
+    /** For each field that failed, its first failure in a form that can be translated: a code, then the limit. */
+    final Map<String, String[]> codes = new java.util.HashMap<>();
 
     Check() { }
 
-    private void fail(String field, String message) {
-        if (found.size() < MOST) found.add(new Invalid.Violation(field.isEmpty() ? "body" : field, message));
+    private void fail(String field, String message, String... code) {
+        if (found.size() >= MOST) return;
+        String name = field.isEmpty() ? "body" : field;
+        found.add(new Invalid.Violation(name, message));
+        codes.putIfAbsent(name, code);
     }
+
+    List<Invalid.Violation> found() { return found; }
+
+    void invalid(String field) { fail(field, "invalid value", "invalid"); }
 
     /** False, and recorded, if there is nothing to look further into. */
     public boolean required(String field, Object value) {
         if (value != null) return true;
-        fail(field, "required");
+        fail(field, "required", "required");
         return false;
     }
 
@@ -36,8 +45,8 @@ public final class Check {
     }
 
     private boolean size(String field, int size, int min, int max, String unit) {
-        if (size < min) fail(field, "at least " + min + " " + unit);
-        else if (size > max) fail(field, "at most " + max + " " + unit);
+        if (size < min) fail(field, "at least " + min + " " + unit, "min-" + unit, String.valueOf(min));
+        else if (size > max) fail(field, "at most " + max + " " + unit, "max-" + unit, String.valueOf(max));
         else return true;
         return false;
     }
@@ -47,15 +56,15 @@ public final class Check {
         try {
             number = new BigDecimal(value.toString());
         } catch (NumberFormatException e) {   // NaN and infinities
-            fail(field, "not a number");
+            fail(field, "not a number", "number");
             return;
         }
-        if (number.compareTo(BigDecimal.valueOf(min)) < 0) fail(field, "at least " + min);
-        else if (number.compareTo(BigDecimal.valueOf(max)) > 0) fail(field, "at most " + max);
+        if (number.compareTo(BigDecimal.valueOf(min)) < 0) fail(field, "at least " + min, "min", String.valueOf(min));
+        else if (number.compareTo(BigDecimal.valueOf(max)) > 0) fail(field, "at most " + max, "max", String.valueOf(max));
     }
 
     public void pattern(String field, CharSequence value, String regex) {
-        if (!PATTERNS.computeIfAbsent(regex, java.util.regex.Pattern::compile).matcher(value).matches()) fail(field, "has the wrong format");
+        if (!PATTERNS.computeIfAbsent(regex, java.util.regex.Pattern::compile).matcher(value).matches()) fail(field, "has the wrong format", "format");
     }
 
     public void email(String field, CharSequence value) {
@@ -64,7 +73,7 @@ public final class Check {
         int dot = text.lastIndexOf('.');
         if (text.length() > 254 || at <= 0 || at != text.lastIndexOf('@') || dot < at + 2 || dot == text.length() - 1
                 || text.chars().anyMatch(c -> c <= 0x20 || c == 0x7f)) {
-            fail(field, "not an e-mail address");
+            fail(field, "not an e-mail address", "email");
         }
     }
 

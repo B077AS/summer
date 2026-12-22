@@ -405,6 +405,16 @@ final class Routes {
             if (optionalUpload) return "call.form().file(" + WiringWriter.quote(name) + ")";
             return "call.form()";
         }
+        if (raw.equals(WEB + "Input")) {
+            if (verb.equals("GET") || verb.equals("DELETE")) graph.error(p, verb + " has no body to read a form from");
+            if (!(argument(t) instanceof DeclaredType record)) {
+                graph.error(p, "say which record the form is read into: Input<MyForm>");
+                return null;
+            }
+            param(p, name, "form", true);
+            String method = validators.form(record, p, this::scalar);
+            return method == null ? null : method + "(call)";
+        }
         if (variables.contains(name)) {
             unused.remove(name);
             String converter = scalar(t);

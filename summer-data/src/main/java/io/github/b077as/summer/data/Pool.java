@@ -71,6 +71,12 @@ public final class Pool implements DataSource, AutoCloseable {
         url = this.url;
         // the server's "Detail: Key (email)=(...) already exists" would put people's data into logs
         if (url.startsWith("jdbc:postgresql:") && !url.contains("logServerErrorDetail")) properties.setProperty("logServerErrorDetail", "false");
+        // values go to the server apart from the SQL: a driver that writes them into the text itself escapes backslashes
+        // for a mode Summer turns off, and stored them doubled
+        if (mysql() && !url.contains("useServerPrepStmts")) {
+            properties.setProperty("useServerPrepStmts", "true");
+            if (!url.contains("cachePrepStmts")) properties.setProperty("cachePrepStmts", "true");
+        }
         if (!user.isEmpty()) properties.setProperty("user", user);
         if (!password.isEmpty()) properties.setProperty("password", password);
         this.size = size;
@@ -96,6 +102,15 @@ public final class Pool implements DataSource, AutoCloseable {
     }
 
     boolean sqlite() { return url.startsWith("jdbc:sqlite:"); }
+
+    /** MySQL or MariaDB, whichever driver is used. */
+    boolean mysql() { return url.startsWith("jdbc:mysql:") || url.startsWith("jdbc:mariadb:"); }
+
+    /**
+     * Makes MySQL and MariaDB read SQL as the others do: {@code "name"} is a name, a backslash in a string is only a
+     * backslash (or a value written into a schema statement could end the string early), and {@code ||} joins text.
+     */
+    static final String MYSQL_MODE = "set session sql_mode = concat(@@sql_mode, ',ANSI_QUOTES,NO_BACKSLASH_ESCAPES,PIPES_AS_CONCAT')";
 
     @Override public Connection getConnection() throws SQLException {
         if (closed) throw new SQLException("the pool is closed");
@@ -137,6 +152,15 @@ public final class Pool implements DataSource, AutoCloseable {
             try (Statement s = opened.createStatement()) {
                 s.execute("pragma foreign_keys = on");      // off unless asked for
                 s.execute("pragma busy_timeout = 5000");
+            } catch (SQLException e) {
+                discard(opened);
+                throw e;
+            }
+        }
+        if (mysql()) {
+            try (Statement s = opened.createStatement()) {
+                s.execute(MYSQL_MODE);
+                opened.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);     // as on PostgreSQL
             } catch (SQLException e) {
                 discard(opened);
                 throw e;

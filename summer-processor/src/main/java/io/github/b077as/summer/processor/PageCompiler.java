@@ -57,6 +57,7 @@ final class PageCompiler {
     private final int[] names = {0};
     private String template;
     private String theme = "";
+    private PageMessages messages;
 
     /** What names mean where an element stands, and what the caller put inside the component being written. */
     private record Context(Map<String, Value> scope, Map<String, Slot> slots) { }
@@ -97,11 +98,14 @@ final class PageCompiler {
             else compiler.theme = value.isEmpty() ? "" : value + "/";
         }
         try {
+            compiler.messages = PageMessages.read(output);
             String source = compiler.generate(view, path);
             JavaFileObject file = env.getFiler().createSourceFile(generatedName(env, view), view);
             try (Writer w = file.openWriter()) {
                 w.write(source);
             }
+        } catch (PageMessages.Invalid i) {
+            messager.printMessage(Diagnostic.Kind.ERROR, i.getMessage(), view);
         } catch (Problem p) {
             messager.printMessage(Diagnostic.Kind.ERROR, "templates/" + p.template + ".html:" + p.line + ": " + p.getMessage(), view);
         } catch (IOException e) {
@@ -134,15 +138,20 @@ final class PageCompiler {
                 + "// written by summer-processor from templates/" + path + ".html\n"
                 + "@SuppressWarnings(\"all\")\n"
                 + visibility + "final class " + qualified.substring(dot + 1) + " {\n"
-                + "    private static final java.util.Set<String> FRAGMENTS = " + set + ";\n\n"
+                + "    private static final java.util.Set<String> FRAGMENTS = " + set + ";\n"
+                + "    private static final " + PACKAGE + "PageBundle MESSAGES = " + messages.bundle(qualified.substring(dot + 1)) + ";\n\n"
                 + "    public static void render(io.github.b077as.summer.web.Call call, " + type + " model) {\n"
-                + "        var h = new " + PACKAGE + "PageHtml(call.request(), FRAGMENTS);\n"
+                + "        var h = new " + PACKAGE + "PageHtml(call.request(), FRAGMENTS, MESSAGES);\n"
                 + "        write(h, model);\n"
                 + "        h.send(call.response());\n"
                 + "    }\n\n"
                 + "    /** The whole page as text, for an e-mail or a test. */\n"
                 + "    public static String html(" + type + " model) {\n"
-                + "        var h = new " + PACKAGE + "PageHtml(null, FRAGMENTS);\n"
+                + "        return html(model, java.util.Locale.ENGLISH);\n"
+                + "    }\n\n"
+                + "    /** As {@link #html(" + type + ")}, in a language of your choosing. */\n"
+                + "    public static String html(" + type + " model, java.util.Locale locale) {\n"
+                + "        var h = new " + PACKAGE + "PageHtml(locale, FRAGMENTS, MESSAGES);\n"
                 + "        write(h, model);\n"
                 + "        return h.toString();\n"
                 + "    }\n\n"
@@ -196,7 +205,7 @@ final class PageCompiler {
     }
 
     private PageExpression expression(String source, Context context) {
-        return new PageExpression(env, context.scope, source, "h", names);
+        return new PageExpression(env, context.scope, source, "h", names).messages(messages);
     }
 
     private String decode(String s) {

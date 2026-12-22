@@ -32,8 +32,8 @@ class EntityTest {
     private String url(String kind) throws Exception {
         if (kind.equals("h2")) return "jdbc:h2:mem:e" + System.nanoTime() + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
         if (kind.equals("sqlite")) return "jdbc:sqlite:" + dir.resolve(System.nanoTime() + ".db");
-        String real = System.getProperty("summer.test.jdbc");
-        Assumptions.assumeTrue(real != null, "no PostgreSQL given");
+        String real = TestDb.server(kind);
+        Assumptions.assumeTrue(real != null, "no " + kind + " given");
         try (Connection c = DriverManager.getConnection(real); Statement s = c.createStatement()) {
             s.execute("drop table if exists room_members, messages, rooms, users, tags, summer_schema, summer_changes cascade");
         }
@@ -290,7 +290,7 @@ class EntityTest {
                 """).expectSuccess();
     }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres"})
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
     void entitiesRepositoriesRelationsAndTransactions(String kind) throws Exception {
         String url = url(kind);
         Compile c = chat();
@@ -345,9 +345,10 @@ class EntityTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres"})
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
     void theSchemaFollowsTheClassesAndKeepsTheData(String kind) throws Exception {
         String url = url(kind);
+        String text = kind.equals("mysql") || kind.equals("mariadb") ? "char(5)" : "varchar(5)";
         Compile one = version(
                 "public enum State { NEW, DONE, GONE }",
                 """
@@ -379,13 +380,13 @@ class EntityTest {
         Files.createDirectories(two.out.resolve("changes"));
         Files.writeString(two.out.resolve("changes/0001-age.sql"), "-- once; with a semicolon in the comment\nupdate users set age = 20;\n");
         sql(two, url, "apply", "select state from users where name = 'ann' => FINISHED;select alias from users where name = 'bob' => b;"
-                + "select email from users where name = 'bob' => none;select cast(age as varchar(5)) from users where name = 'ann' => 20;"
+                + "select email from users where name = 'bob' => none;select cast(age as " + text + ") from users where name = 'ann' => 20;"
                 // the removed field's table is still there
                 + "select label from tags => x;"
                 + "insert into users (name, alias, state, size) values ('a much longer name', 'c', 'ARCHIVED', 1);"
                 + "update users set age = 21 where name = 'ann'");
         // a change file runs once
-        sql(two, url, "check", "select cast(age as varchar(5)) from users where name = 'ann' => 21");
+        sql(two, url, "check", "select cast(age as " + text + ") from users where name = 'ann' => 21");
 
         // dropping is asked for
         Compile three = version("public enum State { NEW, FINISHED, ARCHIVED }",

@@ -66,13 +66,13 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
                 "select count(*) from " + table,
                 "select count(*) from " + table + " where " + where,
                 changed.isEmpty() ? null : "update " + table + " set " + set + " where " + where + guard,
-                insertText(m, false),
-                counted ? insertText(m, true) : null);
+                insertText(m, false, db.mysql()),
+                counted ? insertText(m, true, db.mysql()) : null);
         statements = known;
         return known;
     }
 
-    private static String insertText(Model<?> m, boolean withoutKey) {
+    private static String insertText(Model<?> m, boolean withoutKey, boolean mysql) {
         StringBuilder names = new StringBuilder();
         StringBuilder marks = new StringBuilder();
         for (int i = 0; i < m.fields().size(); i++) {
@@ -81,7 +81,7 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
             names.append(comma).append(quoted(m.fields().get(i).name()));
             marks.append(comma).append(":c").append(i);
         }
-        return names.isEmpty() ? "insert into " + quoted(m.table()) + " default values"
+        return names.isEmpty() ? "insert into " + quoted(m.table()) + (mysql ? " () values ()" : " default values")
                 : "insert into " + quoted(m.table()) + " (" + names + ") values (" + marks + ")";
     }
 

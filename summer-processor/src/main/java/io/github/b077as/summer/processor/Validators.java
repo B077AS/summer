@@ -5,9 +5,11 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
+import javax.lang.model.element.RecordComponentElement;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.PrimitiveType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.type.WildcardType;
@@ -15,6 +17,8 @@ import javax.lang.model.util.ElementFilter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.StringJoiner;
+import java.util.function.Function;
 import java.util.regex.PatternSyntaxException;
 
 /**
@@ -28,6 +32,7 @@ final class Validators {
     private final WiringWriter writer;
     private final Map<String, String> methods = new HashMap<>();
     private final StringBuilder pending = new StringBuilder();
+    private final Map<String, String> forms = new HashMap<>();
     private int variables;
 
     Validators(Graph graph, WiringWriter writer) {
@@ -41,6 +46,74 @@ final class Validators {
         pending.setLength(0);
         return out;
     }
+
+    /**
+     * The name of a generated method {@code (Call) -> Input<record>}, or null after reporting why the record cannot be read
+     * from a form. {@code converter} gives the class that reads one scalar, or null.
+     */
+    String form(DeclaredType type, Element at, Function<TypeMirror, String> converter) {
+        TypeElement record = (TypeElement) type.asElement();
+        if (record.getKind() != ElementKind.RECORD || !type.getTypeArguments().isEmpty()) {
+            graph.error(at, "Input<T> reads a form into a record that is not generic, not " + record.getSimpleName());
+            return null;
+        }
+        String name = writer.type(type);
+        String method = forms.get(name);
+        if (method != null) return method;
+        method = "form_" + forms.size();
+        forms.put(name, method);
+        if (!graph.canSee(record)) graph.error(at, record.getQualifiedName() + " is not visible to the generated wiring: make it public");
+
+        StringBuilder read = new StringBuilder();
+        StringBuilder checks = new StringBuilder();
+        StringJoiner arguments = new StringJoiner(", ");
+        for (RecordComponentElement c : record.getRecordComponents()) {
+            TypeMirror t = c.asType();
+            String field = c.getSimpleName().toString();
+            String key = WiringWriter.quote(field);
+            String local = "f" + ++variables;
+            String raw = graph.types.erasure(t).toString();
+            TypeMirror inner = t instanceof DeclaredType d && d.getTypeArguments().size() == 1 ? d.getTypeArguments().getFirst() : null;
+            String value;
+            if (t.getKind() == TypeKind.BOOLEAN) {
+                value = "b.flag(" + key + ")";
+            } else if (raw.equals("java.lang.String")) {
+                value = "b.text(" + key + ")";
+            } else if (raw.equals("java.util.Optional") && inner != null && is(inner, "java.lang.String")) {
+                value = "java.util.Optional.ofNullable(b.text(" + key + ")).filter(s -> !s.isBlank())";
+            } else if (raw.equals("java.util.Optional") && inner != null && converter.apply(inner) != null) {
+                value = "java.util.Optional.ofNullable(b.one(" + key + ", " + converter.apply(inner) + ".parse()))";
+            } else if (raw.equals("java.util.List") && inner != null && is(inner, "java.lang.String")) {
+                value = "b.many(" + key + ", s -> s)";
+            } else if (raw.equals("java.util.List") && inner != null && converter.apply(inner) != null) {
+                value = "b.many(" + key + ", " + converter.apply(inner) + ".parse())";
+            } else if (converter.apply(t) != null) {
+                value = "b.one(" + key + ", " + converter.apply(t) + ".parse())";
+            } else {
+                graph.error(at, record.getSimpleName() + "." + field + " cannot be read from a form: use a String, number, boolean, "
+                        + "enum, UUID or Duration, or an Optional or List of one");
+                return null;
+            }
+            read.append("var ").append(local).append(" = ").append(value).append(";\n");
+            boolean primitive = t.getKind().isPrimitive();
+            if (primitive && t.getKind() != TypeKind.BOOLEAN) read.append("b.required(").append(key).append(", ").append(local).append(");\n");
+            String lambda = lambda(t, at, field);
+            if (lambda != null) {
+                // a primitive is boxed here, and known to be there once ok()
+                String boxed = primitive ? graph.types.boxedClass((PrimitiveType) t).getQualifiedName().toString() : writer.type(t);
+                if (primitive) checks.append("if (").append(local).append(" != null) ");
+                checks.append("b.<").append(boxed).append(">check(").append(key).append(", ").append(local).append(", ")
+                        .append(lambda).append(");\n");
+            }
+            arguments.add(local);
+        }
+        pending.append("\n    private ").append(Routes.WEB).append("Input<").append(name).append("> ").append(method).append('(')
+                .append(Routes.WEB).append("Call call) {\n        return call.input(b -> {\n").append(read).append(checks)
+                .append("return b.ok() ? new ").append(name).append('(').append(arguments).append(") : null;\n        });\n    }\n");
+        return method;
+    }
+
+    private boolean is(TypeMirror t, String name) { return graph.types.erasure(t).toString().equals(name); }
 
     /**
      * A lambda checking a value of type {@code t}, or null if nothing about it can be checked. {@code name} is the

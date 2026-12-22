@@ -237,7 +237,8 @@ public class Db {
         }
 
         long insertReturningKey(String column) {
-            boolean h2 = pool.kind().equals("jdbc:h2");
+            // H2 and MySQL have no "returning"
+            boolean h2 = pool.kind().equals("jdbc:h2") || pool.mysql();
             NamedSql named = NamedSql.of(h2 ? text : text + " returning \"" + column + "\"", bound);
             return write(text, c -> {
                 try (PreparedStatement s = h2 ? c.prepareStatement(named.sql(), new String[] {column}) : c.prepareStatement(named.sql())) {
@@ -257,7 +258,7 @@ public class Db {
                 try (PreparedStatement s = c.prepareStatement(named.sql())) {
                     set(s, named.values());
                     try (ResultSet rows = s.executeQuery()) {
-                        Cursor cursor = new Cursor(rows, pool.sqlite());
+                        Cursor cursor = new Cursor(rows, pool.sqlite(), pool.mysql());
                         List<T> out = new ArrayList<>();
                         while (out.size() < most && rows.next()) out.add(reader.read(cursor));
                         return out;
@@ -304,6 +305,8 @@ public class Db {
         return (Reader<T>) reader;
     }
 
+    boolean mysql() { return pool.mysql(); }
+
     private void set(PreparedStatement s, List<Object> values) throws SQLException {
         for (int i = 0; i < values.size(); i++) {
             if (values.get(i) instanceof Null none) setNull(s, i + 1, none.type());
@@ -333,6 +336,11 @@ public class Db {
         Object v = value instanceof Optional<?> o ? o.orElse(null) : value;
         if (v instanceof Enum<?> e) return e.name();
         if (v instanceof Instant i) v = i.atOffset(ZoneOffset.UTC);
+        if (pool.mysql()) {
+            // their datetime has no zone: a moment is kept as UTC
+            if (v instanceof OffsetDateTime o) return o.withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime();
+            if (v instanceof UUID) return v.toString();
+        }
         if (pool.sqlite()) {
             // one fixed form for each, so that comparing and sorting the text works
             if (v instanceof OffsetDateTime o) return SqliteTime.instant(o);

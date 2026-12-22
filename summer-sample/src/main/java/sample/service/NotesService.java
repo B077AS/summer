@@ -2,6 +2,10 @@ package sample.service;
 
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Events;
+import io.github.b077as.summer.core.Page;
+import io.github.b077as.summer.core.PageRequest;
+import io.github.b077as.summer.data.Transaction;
+import io.github.b077as.summer.data.Tx;
 import lombok.RequiredArgsConstructor;
 import sample.config.NotesConfig;
 import sample.model.Note;
@@ -21,14 +25,21 @@ public class NotesService {
     private final Clock clock;
     private final Events events;
 
+    /** One transaction: the oldest notes make room, the new one is stored. Others hear of it once that is committed. */
+    @Tx
     public Note add(String text) {
-        Note note = repository.add(text, clock.instant(), config.limit());
-        events.publish(new NoteAdded(note));
+        while (repository.count() >= config.limit()) repository.oldest().ifPresent(old -> repository.delete(old.id()));
+        Note note = repository.save(new Note(0, text, clock.instant()));
+        Transaction.afterCommit(() -> events.publish(new NoteAdded(note)));
         return note;
     }
 
     public List<Note> search(String text) {
-        return repository.all().stream().filter(n -> n.text().contains(text)).toList();
+        return repository.matching("%" + text + "%");
+    }
+
+    public Page<Note> page(int number) {
+        return repository.all(new PageRequest(number, 5));
     }
 
     public Optional<Note> find(long id) {
@@ -36,6 +47,6 @@ public class NotesService {
     }
 
     public boolean remove(long id) {
-        return repository.remove(id);
+        return repository.delete(id);
     }
 }

@@ -19,6 +19,12 @@ class NotesTest {
         client.get("/notes/1").send().expect(404);
     }
 
+    @Test void theFormShowsWhatIsWrongInTheReadersLanguage(TestClient client) {
+        String page = client.post("/board").header("Accept-Language", "it-CH,it;q=0.9").form(java.util.Map.of("text", "")).send().expect(200).text();
+        assertTrue(page.contains("<html lang=\"it-CH\">") && page.contains("scrivi prima qualcosa"), page);
+        assertTrue(client.get("/board").send().expect(200).text().contains("Nothing yet"));
+    }
+
     @Test void anEmptyNoteIsRefused(TestClient client) {
         assertTrue(client.post("/notes").json("{\"text\":\"\"}").send().expect(400).text().contains("\"text\""));
     }

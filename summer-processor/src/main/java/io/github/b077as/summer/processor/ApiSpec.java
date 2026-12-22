@@ -451,6 +451,7 @@ final class ApiSpec {
         Map<String, Object> body = null;
         boolean upload = false;
         boolean form = false;
+        Map<String, Object> formSchema = null;
         for (Routes.Param p : route.params()) {
             String slot = p.element().getSimpleName().toString();
             String about = text.text("parameter:" + slot);
@@ -476,7 +477,14 @@ final class ApiSpec {
                     fields.put(p.name(), schema);
                     if (p.required()) requiredFields.add(p.name());
                 }
-                default -> form = true;
+                default -> {
+                    form = true;
+                    // Input<Record>: the form has the record's fields
+                    if (p.type() instanceof DeclaredType d && d.getTypeArguments().size() == 1
+                            && graph.types.erasure(d).toString().equals(Routes.WEB + "Input")) {
+                        formSchema = schemas.of(d.getTypeArguments().getFirst());
+                    }
+                }
             }
         }
         if (!parameters.isEmpty()) operation.put("parameters", parameters);
@@ -489,6 +497,7 @@ final class ApiSpec {
             Map<String, Object> schema = map("type", "object");
             if (!fields.isEmpty()) schema.put("properties", fields);
             if (!requiredFields.isEmpty()) schema.put("required", requiredFields);
+            if (formSchema != null && !upload) schema = formSchema;
             operation.put("requestBody", map("content",
                     map(upload ? "multipart/form-data" : "application/x-www-form-urlencoded", map("schema", schema))));
         }

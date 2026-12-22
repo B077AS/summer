@@ -163,7 +163,10 @@ public final class PageRuntime {
         return format.withLocale(html.locale).format(local(html, v));
     }
 
-    /** "3 minutes ago", "in 2 days". English only. */
+    /**
+     * "3 minutes ago", "in 2 days". Other languages give the messages {@code ago.now}, {@code ago.past} ("{0} ago"),
+     * {@code ago.future}, and {@code ago.minute}, {@code ago.minutes} ("{0} minutes") and so on.
+     */
     public static String ago(PageHtml html, Object value) {
         Object v = opt(value);
         if (v == null) return null;
@@ -178,7 +181,7 @@ public final class PageRuntime {
         };
         long seconds = Duration.between(then, Instant.now()).toSeconds();
         long size = Math.abs(seconds);
-        if (size < 45) return "just now";
+        if (size < 45) return Objects.requireNonNullElse(html.optional("ago.now"), "just now");
         long amount;
         String unit;
         if (size < 3600) { amount = Math.max(1, size / 60); unit = "minute"; }
@@ -186,7 +189,9 @@ public final class PageRuntime {
         else if (size < 30 * 86_400L) { amount = size / 86_400; unit = "day"; }
         else if (size < 365 * 86_400L) { amount = size / (30 * 86_400L); unit = "month"; }
         else { amount = size / (365 * 86_400L); unit = "year"; }
-        String words = amount + " " + unit + (amount == 1 ? "" : "s");
-        return seconds > 0 ? words + " ago" : "in " + words;
+        String plural = unit + (amount == 1 ? "" : "s");
+        String words = Objects.requireNonNullElse(html.optional("ago." + plural, amount), amount + " " + plural);
+        String sentence = html.optional(seconds > 0 ? "ago.past" : "ago.future", words);
+        return sentence != null ? sentence : seconds > 0 ? words + " ago" : "in " + words;
     }
 }

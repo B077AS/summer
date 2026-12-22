@@ -129,6 +129,16 @@ public final class Call {
         throw new HttpError(Status.UNSUPPORTED_MEDIA_TYPE, "send a form");
     }
 
+    /**
+     * For generated code: a form read into a record, with what is wrong with it kept beside each field, so that the page can
+     * say so. {@code binder} returns null when a field could not be read.
+     */
+    public <T> Input<T> input(Function<Binding, T> binder) {
+        Binding binding = new Binding(form());
+        T value = binder.apply(binding);
+        return new Input<>(binding, value);
+    }
+
     public Upload upload(String name) {
         return form().file(name).orElseThrow(() -> new BadRequest("missing file " + name));
     }

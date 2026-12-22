@@ -3,9 +3,11 @@ package io.github.b077as.summer.pages;
 import io.github.b077as.summer.core.Page;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.Response;
+import io.github.b077as.summer.web.Input;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.NumberFormat;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,12 +27,23 @@ public final class PageHtml {
     final ZoneId zone;
     final Locale locale;
 
-    public PageHtml(Request request, Set<String> fragments) {
+    private final PageBundle messages;
+
+    /** A page for a request: its language and the fragment it asks for. */
+    public PageHtml(Request request, Set<String> fragments, PageBundle messages) {
+        this(request, fragments, messages, locale(request, messages));
+    }
+
+    /** A page outside a request, such as an e-mail. */
+    public PageHtml(Locale locale, Set<String> fragments, PageBundle messages) {
+        this(null, fragments, messages, locale);
+    }
+
+    private PageHtml(Request request, Set<String> fragments, PageBundle messages, Locale locale) {
         this.request = request;
+        this.messages = messages;
+        this.locale = locale;
         this.zone = PageFilter.ZONE.isBound() ? PageFilter.ZONE.get() : ZoneId.systemDefault();
-        String language = request == null ? null : request.headers().first("Accept-Language");
-        Locale asked = language == null ? Locale.ENGLISH : Locale.forLanguageTag(language.split("[,;]", 2)[0].strip());
-        this.locale = asked.getLanguage().isEmpty() ? Locale.ENGLISH : asked;
         String wanted = null;
         if (request != null) {
             if (request.headers().first("Summer-Modal") != null) wanted = "modal";
@@ -39,6 +52,68 @@ public final class PageHtml {
             }
         }
         this.target = wanted != null && fragments.contains(wanted) ? wanted : null;
+    }
+
+    /** With translations, only the languages there are count; without, dates and numbers follow the browser. */
+    private static Locale locale(Request request, PageBundle messages) {
+        if (request == null) return Locale.ENGLISH;
+        String header = request.headers().first("Accept-Language");
+        if (messages.translated()) return messages.choose(cookie(request), header);
+        Locale asked = header == null ? Locale.ENGLISH : Locale.forLanguageTag(header.split("[,;]", 2)[0].strip());
+        return asked.getLanguage().isEmpty() ? Locale.ENGLISH : asked;
+    }
+
+    private static String cookie(Request request) {
+        for (String header : request.headers().all("Cookie")) {
+            for (String pair : header.split(";")) {
+                String[] parts = pair.strip().split("=", 2);
+                if (parts.length == 2 && parts[0].equals("lang")) return parts[1];
+            }
+        }
+        return null;
+    }
+
+    public String language() { return locale.toLanguageTag(); }
+
+    /** {@code msg('key', a, b)}: {@code {0}} and {@code {1}} in the text are the values. A missing key shows itself. */
+    public String message(String key, Object[] values) {
+        String text = messages.get(locale, key);
+        return text == null ? "??" + key + "??" : fill(text, values);
+    }
+
+    /** A message that may not be there. */
+    String optional(String key, Object... values) {
+        String text = messages.get(locale, key);
+        return text == null ? null : fill(text, values);
+    }
+
+    private String fill(String text, Object[] values) {
+        // one pass, so that a value that looks like a placeholder stays what it is
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '{' && i + 2 < text.length() && text.charAt(i + 2) == '}') {
+                int at = text.charAt(i + 1) - '0';
+                if (at >= 0 && at < values.length) {
+                    Object value = PageRuntime.opt(values[at]);
+                    out.append(value instanceof Number n ? NumberFormat.getNumberInstance(locale).format(n) : PageRuntime.str(value));
+                    i += 2;
+                    continue;
+                }
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    /** {@code error(form, 'field')}: the field's error, translated if there is an {@code error.<code>} message. */
+    public String error(Input<?> form, String field) {
+        if (form == null) return null;
+        String english = form.error(field).orElse(null);
+        List<String> code = form.code(field);
+        if (english == null || code.isEmpty()) return english;
+        String translated = optional("error." + code.getFirst(), code.subList(1, code.size()).toArray());
+        return translated == null ? english : translated;
     }
 
     private boolean on() { return target == null || inside > 0; }
@@ -225,7 +300,7 @@ public final class PageHtml {
     }
 
     public void send(Response response) {
-        response.header("Vary", "HX-Request, HX-Target, Summer-Modal");
+        response.header("Vary", "HX-Request, HX-Target, Summer-Modal" + (messages.translated() ? ", Accept-Language, Cookie" : ""));
         response.contentType("text/html; charset=utf-8").body(out.toString());
     }
 

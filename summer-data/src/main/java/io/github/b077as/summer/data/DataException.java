@@ -1,6 +1,7 @@
 package io.github.b077as.summer.data;
 
 import java.sql.SQLException;
+import java.util.regex.Pattern;
 
 /**
  * The database refused or could not be reached. The message has the SQL, and the bound values are not added to it. A
@@ -30,9 +31,24 @@ public class DataException extends RuntimeException {
         Duplicate(String message, Throwable cause) { super(message, cause); }
     }
 
+    /** MySQL and MariaDB quote the value that was there already, and no setting stops them. */
+    private static final Pattern DUPLICATE_VALUE = Pattern.compile("(?s)Duplicate entry '.*' for key");
+
+    /** The same error without the value, so that a logged stack trace does not have it either. */
+    private static SQLException withoutValue(SQLException e) {
+        if (e.getMessage() == null || !DUPLICATE_VALUE.matcher(e.getMessage()).find()) return e;
+        SQLException clean = new SQLException(DUPLICATE_VALUE.matcher(e.getMessage()).replaceAll("Duplicate entry for key"),
+                e.getSQLState(), e.getErrorCode());
+        clean.setStackTrace(e.getStackTrace());
+        return clean;
+    }
+
     static DataException of(String sql, SQLException e) {
+        e = withoutValue(e);
         String message = e.getMessage() + " in: " + sql;
         boolean duplicate = "23505".equals(e.getSQLState())
+                // MySQL and MariaDB use one state for every broken constraint: the code tells
+                || "23000".equals(e.getSQLState()) && (e.getErrorCode() == 1062 || e.getErrorCode() == 1586)
                 || e.getMessage() != null && e.getMessage().contains("UNIQUE constraint failed")
                 || e.getMessage() != null && e.getMessage().contains("PRIMARY KEY constraint failed");
         return duplicate ? new Duplicate(message, e) : new DataException(message, e);

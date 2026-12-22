@@ -33,6 +33,11 @@ public final class TestDb implements DataSource {
 
     public static DataSource at(String url) { return new TestDb(url); }
 
+    /** The URL of the server a test of this kind needs, or null: {@code summer.test.jdbc} is PostgreSQL. */
+    static String server(String kind) {
+        return System.getProperty("summer.test." + (kind.equals("postgres") ? "jdbc" : kind));
+    }
+
     @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url); }
 
     @Override public Connection getConnection(String user, String password) throws SQLException { return getConnection(); }

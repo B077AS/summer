@@ -1,13 +1,12 @@
 package sample.controller;
 
-import io.github.b077as.summer.core.Page;
-import io.github.b077as.summer.web.BadRequest;
 import io.github.b077as.summer.web.Controller;
 import io.github.b077as.summer.web.Delete;
-import io.github.b077as.summer.web.Form;
 import io.github.b077as.summer.web.Get;
+import io.github.b077as.summer.web.Input;
 import io.github.b077as.summer.web.Post;
 import lombok.RequiredArgsConstructor;
+import sample.model.NewNote;
 import sample.model.NoteNotFound;
 import sample.service.NotesService;
 import sample.view.NotePage;
@@ -23,7 +22,7 @@ public class BoardController {
 
     @Get
     public NotesPage board(Optional<Integer> page) {
-        return new NotesPage(Page.of(notes.search(""), page.orElse(1), 5));
+        return new NotesPage(notes.page(page.orElse(1)), Input.empty());
     }
 
     @Get("/{id}")
@@ -31,11 +30,11 @@ public class BoardController {
         return new NotePage(notes.find(id).orElseThrow(() -> new NoteNotFound(id)));
     }
 
+    /** A form that breaks a constraint of {@link NewNote} is drawn again, with the error beside the field. */
     @Post
-    public NotesPage add(Form form) {
-        String text = form.field("text").map(String::strip).orElse("");
-        if (text.isEmpty() || text.length() > 500) throw new BadRequest("a note has 1 to 500 characters");
-        notes.add(text);
+    public NotesPage add(Input<NewNote> form) {
+        if (!form.ok()) return new NotesPage(notes.page(1), form);
+        notes.add(form.value().text().strip());
         return board(Optional.empty());
     }
 

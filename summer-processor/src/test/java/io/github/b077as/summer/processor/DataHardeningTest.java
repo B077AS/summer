@@ -32,11 +32,12 @@ class DataHardeningTest {
     private String url(String kind) throws Exception {
         if (kind.equals("h2")) return "jdbc:h2:mem:h" + System.nanoTime() + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
         if (kind.equals("sqlite")) return "jdbc:sqlite:" + dir.resolve(System.nanoTime() + ".db");
-        String real = System.getProperty("summer.test.jdbc");
-        Assumptions.assumeTrue(real != null, "no PostgreSQL given");
+        String real = TestDb.server(kind);
+        Assumptions.assumeTrue(real != null, "no " + kind + " given");
         try (Connection c = DriverManager.getConnection(real); Statement s = c.createStatement()) {
             s.execute("drop table if exists accounts, child, parent, summer_schema, summer_changes cascade");
             s.execute("drop function if exists doubled");
+            s.execute("drop table if exists summer_changes");
         }
         return real;
     }
@@ -103,7 +104,7 @@ class DataHardeningTest {
 
     private static long total(Db db) { return db.sql("select coalesce(sum(balance), 0) from accounts").one(Long.class); }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres"})
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
     void hostileValuesStayValues(String kind) throws Exception {
         Compile c = bank();
         try (Container app = start(c, url(kind))) {
@@ -128,7 +129,7 @@ class DataHardeningTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres"})
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
     void manyTransactionsAtOnceLoseNothing(String kind) throws Exception {
         Compile c = bank();
         try (Container app = start(c, url(kind), "db.pool.size", "8", "db.pool.wait", "30s")) {
@@ -152,7 +153,7 @@ class DataHardeningTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres"})
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
     void aFailureInTheMiddleIsNeverHalfKept(String kind) throws Exception {
         Compile c = bank();
         try (Container app = start(c, url(kind))) {
@@ -180,7 +181,7 @@ class DataHardeningTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres"})
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
     void changeFilesAndInstancesStartingTogether(String kind) throws Exception {
         String url = url(kind);
         Compile c = bank();
@@ -195,7 +196,7 @@ class DataHardeningTest {
                 insert into accounts (owner, balance, version) values ('seed; one', doubled(5), 1);
                 """ : "insert into accounts (owner, balance, version) values ('seed; one', 10, 1);";
         Files.writeString(c.out.resolve("changes/0001-seed.sql"), sql);
-        if (kind.equals("postgres")) {
+        if (!kind.equals("h2") && !kind.equals("sqlite")) {
             try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
                 List<Future<?>> all = new ArrayList<>();
                 for (int i = 0; i < 4; i++) {

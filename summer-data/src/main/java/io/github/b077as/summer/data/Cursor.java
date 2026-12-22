@@ -17,16 +17,18 @@ import java.util.UUID;
 
 /**
  * For generated code: reads the current row by column name. Null stays null. SQLite has no date or UUID types, so those are
- * read from text there.
+ * read from text there. MySQL and MariaDB keep a moment as a {@code datetime} in UTC.
  */
 public final class Cursor {
     private final ResultSet rows;
     private final boolean sqlite;
+    private final boolean mysql;
     private final Map<String, Integer> columns = new HashMap<>();
 
-    Cursor(ResultSet rows, boolean sqlite) throws SQLException {
+    Cursor(ResultSet rows, boolean sqlite, boolean mysql) throws SQLException {
         this.rows = rows;
         this.sqlite = sqlite;
+        this.mysql = mysql;
         ResultSetMetaData meta = rows.getMetaData();
         for (int i = 1; i <= meta.getColumnCount(); i++) {
             String name = meta.getColumnLabel(i).toLowerCase(Locale.ROOT);
@@ -125,6 +127,10 @@ public final class Cursor {
     }
 
     public OffsetDateTime offset(int i) throws SQLException {
+        if (mysql) {
+            LocalDateTime utc = rows.getObject(i, LocalDateTime.class);
+            return utc == null ? null : utc.atOffset(ZoneOffset.UTC);
+        }
         if (!sqlite) return rows.getObject(i, OffsetDateTime.class);
         String value = iso(i);
         if (value == null) return null;

@@ -1,18 +1,19 @@
-<sm-layout title="Notes">
-  <form hx-post="/board" hx-target="#notes">
-    <input name="text" required maxlength="500" placeholder="buy milk">
-    <button>Add</button>
-  </form>
-
+<sm-layout title="{msg('notes.title')}">
   <section id="notes" sm-fragment>
-    <p>{notes.total} notes</p>
+    <form hx-post="/board" hx-target="#notes">
+      <input name="text" value="{form.text('text')}" placeholder="{msg('notes.placeholder')}">
+      <button>{msg('notes.add')}</button>
+      <p class="error" sm-if="error(form, 'text')">{error(form, 'text')}</p>
+    </form>
+
+    <p>{msg('notes.count', notes.total)}</p>
     <ul>
       <li sm-each="n : notes">
         <a href="/board/{n.id}" sm-modal>{n.text}</a>
         <small>{n.createdAt | ago}</small>
-        <button hx-delete="/board/{n.id}" hx-target="#notes">Delete</button>
+        <button hx-delete="/board/{n.id}" hx-target="#notes">{msg('notes.delete')}</button>
       </li>
-      <li sm-empty>Nothing yet</li>
+      <li sm-empty>{msg('notes.none')}</li>
     </ul>
     <sm-pager of="{notes}" target="notes"/>
   </section>

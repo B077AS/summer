@@ -37,8 +37,8 @@ class DataTest {
             case "h2" -> "jdbc:h2:mem:d" + System.nanoTime() + ";DB_CLOSE_DELAY=-1";
             case "sqlite" -> "jdbc:sqlite:" + dir.resolve(System.nanoTime() + ".db");
             default -> {
-                String real = System.getProperty("summer.test.jdbc");
-                Assumptions.assumeTrue(real != null, "no PostgreSQL given");
+                String real = TestDb.server(kind);
+                Assumptions.assumeTrue(real != null, "no " + kind + " given");
                 yield real;
             }
         };
@@ -60,19 +60,20 @@ class DataTest {
         return v instanceof byte[] b ? java.util.Arrays.toString(b) : String.valueOf(v);
     }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres"})
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
     void valuesGoInAndComeBack(String kind) throws Exception {
         String url = url(kind);
         Compile c = app();
         try (Container app = c.app("t.MainWiring").property("db.url", url).start()) {
             Db db = app.get(Db.class);
             db.sql("drop table if exists item").update();
+            boolean mysql = kind.equals("mysql") || kind.equals("mariadb");
             String bytes = kind.equals("postgres") ? "bytea" : "blob";
-            String moment = kind.equals("postgres") ? "timestamptz" : "timestamp with time zone";
-            String id = kind.equals("sqlite") ? "text" : "uuid";
+            String moment = kind.equals("postgres") ? "timestamptz" : mysql ? "datetime(6)" : "timestamp with time zone";
+            String id = kind.equals("sqlite") ? "text" : mysql ? "char(36)" : "uuid";
             db.sql("create table item (id " + id + " primary key, user_name varchar(40) not null unique, age int not null, "
                     + "active boolean not null, role varchar(10) not null, note varchar(100), price decimal(10,2), created_at "
-                    + moment + ", on_day date, seen timestamp, photo " + bytes + ", score bigint)").update();
+                    + moment + ", on_day date, seen " + (mysql ? "datetime(6)" : "timestamp") + ", photo " + bytes + ", score bigint)").update();
 
             UUID first = UUID.randomUUID();
             Instant created = Instant.parse("2026-03-01T10:15:30.123456Z");

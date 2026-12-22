@@ -44,6 +44,14 @@ final class PageExpression {
     private final List<String> tokens = new ArrayList<>();
     private int at;
 
+    private PageMessages messages;
+
+    /** With the application's messages, so that {@code msg('...')} can be checked. */
+    PageExpression messages(PageMessages found) {
+        this.messages = found;
+        return this;
+    }
+
     PageExpression(ProcessingEnvironment env, Map<String, Value> scope, String source, String html, int[] names) {
         this.elements = env.getElementUtils();
         this.types = env.getTypeUtils();
@@ -233,7 +241,9 @@ final class PageExpression {
         need("(");
         List<Value> out = new ArrayList<>();
         while (!eat(")")) {
-            out.add(or());
+            Value argument = or();
+            while (eat("|")) argument = filter(argument, next());
+            out.add(argument);
             if (!eat(",")) {
                 need(")");
                 break;
@@ -269,8 +279,33 @@ final class PageExpression {
             security("user");
             return new Value(AUTH + ".userOrNull()", type("io.github.b077as.summer.security.User"));
         }
+        if (token.equals("msg") && peek().equals("(")) return message(arguments());
+        if (token.equals("lang") && peek().equals("(")) {
+            if (!arguments().isEmpty()) throw fail("lang() takes nothing");
+            return new Value(html + ".language()", type("java.lang.String"));
+        }
+        if (token.equals("error") && peek().equals("(")) {
+            List<Value> a = arguments();
+            if (a.size() != 2 || !assignable(a.getFirst().type, "io.github.b077as.summer.web.Input") || !is(a.get(1).type, "java.lang.String")) {
+                throw fail("write error(form, 'field'), where form is an Input");
+            }
+            return new Value(html + ".error(" + a.getFirst().code + ", " + a.get(1).code + ")", type("java.lang.String"));
+        }
         if (token.equals("null")) throw fail("there is no null: {x} alone means it is there, {not x} that it is not");
         throw fail("unknown name " + token + "; known here: " + String.join(", ", scope.keySet()));
+    }
+
+    private Value message(List<Value> a) {
+        if (a.isEmpty() || !is(a.getFirst().type, "java.lang.String")) throw fail("write msg('key') or msg('key', value, ...)");
+        if (messages == null || messages.keys().isEmpty()) throw fail("there is no src/main/resources/messages.properties");
+        String key = a.getFirst().code;
+        // a key written out is checked now; one that is put together cannot be
+        if (key.length() > 1 && key.startsWith("\"") && key.endsWith("\"") && key.indexOf('"', 1) == key.length() - 1) {
+            messages.used(key.substring(1, key.length() - 1), this::fail);
+        }
+        StringJoiner values = new StringJoiner(", ", ", new Object[] {", "}");
+        for (Value v : a.subList(1, a.size())) values.add(v.code);
+        return new Value(html + ".message(" + key + values + ")", type("java.lang.String"));
     }
 
     private void security(String what) {
