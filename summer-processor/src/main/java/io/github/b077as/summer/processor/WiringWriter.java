@@ -180,8 +180,12 @@ final class WiringWriter {
         return b.typeElement != null && b.typeElement.getQualifiedName().contentEquals(Rows.DB);
     }
 
+    private boolean isPages(Node b) {
+        return b.typeElement != null && b.typeElement.getQualifiedName().contentEquals(PageCompiler.PACKAGE + "PageViews");
+    }
+
     private boolean hasInit(Node b) {
-        return b.site != null || !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty() || isDb(b);
+        return b.site != null || !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty() || isDb(b) || isPages(b);
     }
 
     private void init(Node b, String type) {
@@ -210,6 +214,13 @@ final class WiringWriter {
         }
         String suffix = b.site == null ? "" : "_" + b.site;
         if (b.site != null) methods.append("        component.site(").append(quote(b.site)).append(");\n");
+        if (isPages(b)) {
+            for (TypeElement view : graph.views) {
+                if (!graph.canSee(view)) continue;
+                methods.append("        component.register(").append(view.getQualifiedName()).append(".class, ")
+                        .append(PageCompiler.generatedName(graph.env, view)).append("::html);\n");
+            }
+        }
         for (Node controller : routing ? b.controllers : List.<Node>of()) {
             String method = "routes_" + controller.field + suffix;
             String condition = condition(controller);

@@ -1,0 +1,190 @@
+package io.github.b077as.summer.mail;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.Signature;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class MailerTest {
+    @TempDir Path dir;
+
+    private static Mailer mailer(int port, String security, String user, String password, String trust, Duration timeout) {
+        return new Mailer(Optional.empty(), Optional.empty(), "localhost", port, security, user, password, "Summer <app@example.com>", "test.example",
+                timeout, 2, trust, "", false, "", "", "");
+    }
+
+    private Mailer to(FakeSmtp server) {
+        return mailer(server.port(), "starttls", "app", "secret", server.certificate.toString(), Duration.ofSeconds(10));
+    }
+
+    private static Mailer capturing(String domain, String selector, String key) {
+        return new Mailer(Optional.empty(), Optional.empty(), "", 0, "", "", "", "app@example.com", "", Duration.ofSeconds(5), 1, "", "", true,
+                domain, selector, key);
+    }
+
+    @Test void sendsOverStartTlsAndReusesTheConnection() throws Exception {
+        try (FakeSmtp server = new FakeSmtp(dir)) {
+            Mailer mailer = to(server);
+            String id = mailer.send(Mail.to("Ann Lee <ann@example.com>").cc("bob@example.com").bcc("eve@example.com")
+                    .subject("Héllo wörld").text("line\n.dot\n..two\nend").replyTo("help@example.com"));
+            mailer.send(Mail.to("ann@example.com").subject("again").html("<p>Hi <a href=\"https://x.test/a\">here</a></p>"));
+            mailer.stop();
+
+            assertEquals(1, server.connections.get(), "one connection for both");
+            var first = server.delivered.get(0);
+            assertEquals("app@example.com", first.from());
+            assertEquals(List.of("ann@example.com", "bob@example.com", "eve@example.com"), first.to());
+            assertTrue(first.message().contains("Message-ID: " + id));
+            assertTrue(first.message().contains("Subject: =?utf-8?B?"), first.message());
+            assertTrue(first.message().contains("To: \"Ann Lee\" <ann@example.com>"), first.message());
+            assertFalse(first.message().contains("eve@"), "a blind copy is not named");
+            assertTrue(first.message().contains("line\r\n.dot\r\n..two\r\nend\r\n"), first.message());
+            var second = server.delivered.get(1).message();
+            assertTrue(second.contains("multipart/alternative") && second.contains("Hi here (https://x.test/a)"), second);
+            assertTrue(server.commands.indexOf("STARTTLS") < server.commands.stream().map(c -> c.startsWith("AUTH")).toList().indexOf(true),
+                    "the password goes after TLS");
+        }
+    }
+
+    @Test void logsInWithATokenAskedForEachTime() throws Exception {
+        try (FakeSmtp server = new FakeSmtp(dir)) {
+            Mailer mailer = new Mailer(Optional.empty(), Optional.of(() -> "fresh"), "localhost", server.port(), "", "app", "", "app@example.com",
+                    "test.example", Duration.ofSeconds(10), 1, server.certificate.toString(), "", false, "", "", "");
+            mailer.send(Mail.to("a@example.com").subject("s").text("t"));
+            mailer.stop();
+            assertEquals(1, server.delivered.size());
+        }
+    }
+
+    @Test void oneRefusedRecipientMeansNothingIsSent() throws Exception {
+        try (FakeSmtp server = new FakeSmtp(dir)) {
+            Mailer mailer = to(server);
+            MailException refused = assertThrows(MailException.class,
+                    () -> mailer.send(Mail.to("ann@example.com", "nobody@example.com").subject("s").text("t")));
+            assertTrue(refused.permanent());
+            assertFalse(refused.getMessage().contains("nobody@"), refused.getMessage());
+            assertTrue(server.delivered.isEmpty());
+            mailer.send(Mail.to("ann@example.com").subject("s").text("t"));
+            assertEquals(1, server.delivered.size());
+            mailer.stop();
+        }
+    }
+
+    @Test void neverWithoutTlsOrWithACertificateNobodyVouchesFor() throws Exception {
+        try (FakeSmtp server = new FakeSmtp(dir)) {
+            Mailer untrusting = mailer(server.port(), "starttls", "app", "secret", "", Duration.ofSeconds(10));
+            assertThrows(MailException.class, () -> untrusting.send(Mail.to("a@example.com").subject("s").text("t")));
+            server.offerStartTls = false;
+            Mailer mailer = to(server);
+            MailException e = assertThrows(MailException.class, () -> mailer.send(Mail.to("a@example.com").subject("s").text("t")));
+            assertTrue(e.getMessage().contains("STARTTLS"), e.getMessage());
+            assertTrue(server.commands.stream().noneMatch(c -> c.startsWith("AUTH") || c.startsWith("MAIL")));
+        }
+        assertThrows(IllegalStateException.class, () -> new Mailer(Optional.empty(), Optional.empty(), "mail.example.com", 25, "none", "app", "secret",
+                "", "", Duration.ofSeconds(1), 1, "", "", false, "", "", ""));
+    }
+
+    @Test void aSilentServerIsGivenUpOn() throws Exception {
+        try (FakeSmtp server = new FakeSmtp(dir)) {
+            server.silent = true;
+            Mailer mailer = mailer(server.port(), "starttls", "", "", "", Duration.ofMillis(500));
+            long start = System.nanoTime();
+            MailException e = assertThrows(MailException.class, () -> mailer.send(Mail.to("a@example.com").subject("s").text("t")));
+            assertFalse(e.permanent());
+            assertTrue(System.nanoTime() - start < Duration.ofSeconds(5).toNanos());
+        }
+    }
+
+    @Test void laterTriesAgainWhenTheServerIsBusy() throws Exception {
+        try (FakeSmtp server = new FakeSmtp(dir)) {
+            server.busy.set(1);
+            Mailer mailer = to(server);
+            mailer.later(Mail.to("a@example.com").subject("s").text("t"));
+            mailer.stop();      // waits for it
+            assertEquals(1, server.delivered.size());
+        }
+    }
+
+    @Test void nothingTypedByAUserAddsAHeaderOrARecipient() {
+        for (String bad : new String[] {"a@example.com\r\nBcc: x@evil.test", "a@example.com>\r\nRCPT TO:<x@evil.test", "a@b.test, c@d.test",
+                "Name\n<a@example.com>", "<a@example.com> <b@example.com>", "a b@example.com", "no-at-sign", "a@", "@b.test", "a@[127.0.0.1]"}) {
+            assertThrows(IllegalArgumentException.class, () -> Mail.to(bad), bad);
+        }
+        Mail mail = Mail.to("a@example.com");
+        assertThrows(IllegalArgumentException.class, () -> mail.subject("s\r\nBcc: x@evil.test"));
+        assertThrows(IllegalArgumentException.class, () -> mail.header("X-A", "v\nBcc: x@evil.test"));
+        assertThrows(IllegalArgumentException.class, () -> mail.header("Bcc", "x@evil.test"));
+        assertThrows(IllegalArgumentException.class, () -> mail.header("X A:", "v"));
+        assertThrows(IllegalArgumentException.class, () -> mail.attach("a\r\n.txt", new byte[0]));
+        assertThrows(IllegalArgumentException.class, () -> mail.attach("a.txt", "text/plain\r\nX: y", new byte[0]));
+        assertThrows(IllegalArgumentException.class, () -> mail.unsubscribe("https://x.test/\r\nBcc: x"));
+    }
+
+    @Test void attachmentsPicturesAndLongValuesStayWithinTheLineLimits() {
+        Mailer mailer = capturing("", "", "");
+        mailer.send(Mail.to("a@bücher.example").subject("x".repeat(2000)).html("<img src=\"cid:logo\">" + "é".repeat(5000))
+                .inline("logo", "logo.png", new byte[] {1, 2, 3}).attach("résumé.pdf", new byte[5000])
+                .header("X-Long", "word ".repeat(400)).unsubscribe("https://example.com/u?t=1"));
+        Sent sent = mailer.sent().getFirst();
+        assertEquals("a@xn--bcher-kva.example", sent.recipients().getFirst());
+        String raw = sent.raw();
+        for (String line : raw.split("\r\n")) assertTrue(line.length() <= 998 && line.chars().allMatch(c -> c < 127), line);
+        assertTrue(raw.contains("multipart/mixed") && raw.contains("multipart/alternative") && raw.contains("multipart/related"), raw);
+        assertTrue(raw.contains("Content-ID: <logo>") && raw.contains("filename*=utf-8''r%C3%A9sum%C3%A9.pdf"), raw);
+        assertTrue(raw.contains("List-Unsubscribe-Post: List-Unsubscribe=One-Click"));
+        assertFalse(raw.replace("\r\n", "").contains("\n"), "no bare line feed");
+    }
+
+    @Test void theDkimSignatureVerifies() throws Exception {
+        for (String algorithm : new String[] {"RSA", "Ed25519"}) {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance(algorithm);
+            if (algorithm.equals("RSA")) generator.initialize(2048);
+            KeyPair pair = generator.generateKeyPair();
+            Path key = dir.resolve(algorithm + ".pem");
+            Files.writeString(key, "-----BEGIN PRIVATE KEY-----\n" + Base64.getMimeEncoder().encodeToString(pair.getPrivate().getEncoded())
+                    + "\n-----END PRIVATE KEY-----\n");
+            Mailer mailer = capturing("example.com", "s1", key.toString());
+            mailer.send(Mail.to("a@example.com").subject("A  long   subject " + "word ".repeat(40)).text("body  with   spaces \n\n\n"));
+            String raw = mailer.sent().getFirst().raw();
+
+            int split = raw.indexOf("\r\n\r\n");
+            List<String> headers = List.of(raw.substring(0, split).split("\r\n(?![ \t])"));
+            String signature = headers.stream().filter(h -> h.startsWith("DKIM-Signature:")).findFirst().orElseThrow();
+            var tags = new java.util.HashMap<String, String>();
+            for (String tag : signature.substring(15).replaceAll("\\s", "").split(";")) tags.put(tag.split("=", 2)[0], tag.split("=", 2)[1]);
+            byte[] body = Dkim.relaxedBody(raw.substring(split + 4).getBytes(StandardCharsets.UTF_8));
+            assertEquals(Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(body)), tags.get("bh"));
+            StringBuilder data = new StringBuilder();
+            var used = new java.util.HashSet<String>();
+            for (String name : tags.get("h").split(":")) {
+                headers.stream().filter(h -> h.regionMatches(true, 0, name + ":", 0, name.length() + 1) && used.add(name)).findFirst()
+                        .ifPresent(h -> data.append(Dkim.relaxed(name, h.substring(name.length() + 1))).append("\r\n"));
+                used.add(name);
+            }
+            String unsigned = signature.substring(15).replaceAll("(?s)\\bb=(?!h).*$", "b=");
+            data.append(Dkim.relaxed("DKIM-Signature", unsigned));
+            byte[] bytes = data.toString().getBytes(StandardCharsets.UTF_8);
+            Signature verify = Signature.getInstance(algorithm.equals("RSA") ? "SHA256withRSA" : "Ed25519");
+            verify.initVerify(KeyFactory.getInstance(algorithm).generatePublic(new java.security.spec.X509EncodedKeySpec(pair.getPublic().getEncoded())));
+            verify.update(algorithm.equals("RSA") ? bytes : MessageDigest.getInstance("SHA-256").digest(bytes));
+            assertTrue(verify.verify(Base64.getDecoder().decode(tags.get("b"))), algorithm);
+        }
+    }
+}

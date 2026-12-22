@@ -20,6 +20,7 @@
             <version>${project.version}</version>
         </dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-scheduler</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-mail</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

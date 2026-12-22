@@ -63,7 +63,7 @@ public final class SummerProcessor extends AbstractProcessor {
         views(round);
         rows(round);
         saveDocs(round);
-        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET, ScheduledJobs.PACKAGE + "Job", ApiSpec.PACKAGE + "DocsFor", Rows.ROW,
+        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET, ScheduledJobs.PACKAGE + "Job", ApiSpec.PACKAGE + "DocsFor", Rows.ROW, PageCompiler.VIEW,
                 Entities.TABLE)) {
             TypeElement endpoint = processingEnv.getElementUtils().getAllTypeElements(annotation).stream().findFirst().orElse(null);
             if (endpoint == null) continue;
@@ -98,6 +98,7 @@ public final class SummerProcessor extends AbstractProcessor {
         for (TypeElement t : found) {
             if (t.getAnnotationMirrors().stream().anyMatch(m -> m.getAnnotationType().toString().equals(Rows.ROW))) graph.rows.add(t);
         }
+        for (TypeElement t : found) if (PageCompiler.viewAnnotation(t) != null) graph.views.add(t);
         List<TypeElement> sorted = new ArrayList<>(found);
         sorted.sort((a, b) -> a.getQualifiedName().toString().compareTo(b.getQualifiedName().toString()));   // deterministic output
         // every table of the application, whether or not a repository holds it: the schema is all of them
@@ -246,7 +247,8 @@ public final class SummerProcessor extends AbstractProcessor {
                 || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null)
                 || t.getAnnotationMirrors().stream().anyMatch(m -> m.getAnnotationType().toString().equals(ApiSpec.PACKAGE + "DocsFor")
                 || m.getAnnotationType().toString().equals(Rows.ROW)
-                || m.getAnnotationType().toString().equals(Entities.TABLE));
+                || m.getAnnotationType().toString().equals(Entities.TABLE)
+                || m.getAnnotationType().toString().equals(PageCompiler.VIEW));
     }
 
     private TypeElement typeNamed(String name) {

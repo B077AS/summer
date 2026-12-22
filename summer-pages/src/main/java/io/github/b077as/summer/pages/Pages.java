@@ -8,7 +8,7 @@ import io.github.b077as.summer.core.Use;
  * {@link Redirect} work from htmx and modals. Property: {@code pages.zone}, the time zone dates are shown in.
  */
 @Module
-@Use(PageFilter.class)
+@Use({PageFilter.class, PageViews.class})
 public class Pages {
     private Pages() { }
 }
