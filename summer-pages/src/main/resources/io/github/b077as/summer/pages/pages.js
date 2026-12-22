@@ -1,0 +1,66 @@
+// summer-pages: modals for <a sm-modal> and <button sm-close>, and htmx defaults. No inline code, so a strict policy allows it.
+(() => {
+  if (window.htmx) window.htmx.config.defaultSwapStyle = "outerHTML"; // a fragment comes with its own element
+
+  let dialog;
+
+  function open() {
+    if (dialog) return dialog;
+    dialog = document.createElement("dialog");
+    dialog.className = "sm-modal";
+    dialog.addEventListener("close", () => { dialog.replaceChildren(); });
+    document.body.append(dialog);
+    return dialog;
+  }
+
+  async function load(url, options) {
+    const headers = { "Summer-Modal": "1" };
+    const response = await fetch(url, { ...options, headers, credentials: "same-origin" });
+    const redirect = response.headers.get("HX-Redirect");
+    if (redirect) { location.assign(redirect); return; }
+    if (response.status === 204) {
+      dialog?.close();
+      // preventDefault() on this event to refresh something yourself instead of the page
+      if (document.dispatchEvent(new CustomEvent("sm:done", { cancelable: true }))) location.reload();
+      return;
+    }
+    const target = open();
+    if ((response.headers.get("Content-Type") || "").startsWith("text/html")) {
+      target.innerHTML = await response.text();
+      window.htmx?.process(target);
+    } else {
+      const message = document.createElement("p");
+      message.textContent = `That did not work (${response.status}).`;
+      const close = document.createElement("button");
+      close.textContent = "Close";
+      close.dataset.smClose = "";
+      target.replaceChildren(message, close);
+    }
+    if (!target.open) target.showModal();
+  }
+
+  document.addEventListener("click", event => {
+    if (event.target.closest("[data-sm-close]")) { dialog?.close(); return; }
+    const link = event.target.closest("a[data-sm-modal]");
+    if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (link.origin !== location.origin) return;
+    event.preventDefault();
+    load(link.href, {});
+  });
+
+  document.addEventListener("submit", event => {
+    const form = event.target;
+    if (!dialog || !dialog.contains(form) || event.defaultPrevented) return;
+    if (form.hasAttribute("hx-post") || form.getAttribute("method") === "dialog") return;
+    const url = new URL(form.getAttribute("action") || location.href, location.href);
+    if (url.origin !== location.origin) return;
+    event.preventDefault();
+    const data = new FormData(form, event.submitter);
+    if (form.method === "get") {
+      url.search = new URLSearchParams(data).toString();
+      load(url, {});
+    } else {
+      load(url, { method: "POST", body: form.enctype === "multipart/form-data" ? data : new URLSearchParams(data) });
+    }
+  });
+})();

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.b077as.summer</groupId>
+        <artifactId>summer-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>summer-pages</artifactId>
+    <name>Summer Pages</name>
+    <description>HTML templates compiled at build time, with htmx (0BSD) inside.</description>
+
+    <properties>
+        <htmx.version>2.0.6</htmx.version>
+    </properties>
+
+    <dependencies>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-web</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-core</artifactId><version>${project.version}</version></dependency>
+        <!-- static files only, copied into our jar: applications do not get the dependency -->
+        <dependency><groupId>org.webjars.npm</groupId><artifactId>htmx.org</artifactId><version>${htmx.version}</version><scope>provided</scope></dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <version>3.8.1</version>
+                <executions>
+                    <execution>
+                        <id>htmx</id>
+                        <phase>process-resources</phase>
+                        <goals><goal>unpack</goal></goals>
+                        <configuration>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>org.webjars.npm</groupId><artifactId>htmx.org</artifactId><version>${htmx.version}</version>
+                                    <includes>**/dist/htmx.min.js</includes>
+                                    <outputDirectory>${project.build.directory}/htmx</outputDirectory>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <version>3.3.1</version>
+                <executions>
+                    <execution>
+                        <id>htmx-file</id>
+                        <phase>process-resources</phase>
+                        <goals><goal>copy-resources</goal></goals>
+                        <configuration>
+                            <outputDirectory>${project.build.outputDirectory}/io/github/b077as/summer/pages</outputDirectory>
+                            <resources><resource><directory>${project.build.directory}/htmx/META-INF/resources/webjars/htmx.org/${htmx.version}/dist</directory></resource></resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

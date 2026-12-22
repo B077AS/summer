@@ -348,7 +348,14 @@ final class Routes {
         String invocation = controller.field + "." + method.getSimpleName() + arguments;
         TypeMirror returns = method.getReturnType();
         String statement;
-        if (returns.getKind() == TypeKind.VOID) {
+        Element returned = returns instanceof DeclaredType d ? d.asElement() : null;
+        boolean optional = is(returns, "java.util.Optional") && argument(returns) instanceof DeclaredType;
+        if (optional) returned = ((DeclaredType) argument(returns)).asElement();
+        if (returned != null && PageCompiler.viewAnnotation(returned) != null) {
+            described.removeLast();   // a page is not part of the API
+            String model = optional ? invocation + ".orElseThrow(() -> new " + WEB + "NotFound(\"not found\"))" : invocation;
+            statement = PageCompiler.generatedName(graph.env, (TypeElement) returned) + ".render(call, " + model + ");";
+        } else if (returns.getKind() == TypeKind.VOID) {
             statement = invocation + ";" + (takesResponse ? "" : " call.noContent();");
         } else if (is(returns, "java.lang.String")) {
             statement = "call.text(" + invocation + ");";

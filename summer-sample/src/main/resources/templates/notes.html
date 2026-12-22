@@ -1,0 +1,24 @@
+<sm-layout title="Notes">
+  <form hx-post="/board" hx-target="#notes">
+    <input name="text" required maxlength="500" placeholder="buy milk">
+    <button>Add</button>
+  </form>
+
+  <section id="notes" sm-fragment>
+    <p>{notes.total} notes</p>
+    <ul>
+      <li sm-each="n : notes">
+        <a href="/board/{n.id}" sm-modal>{n.text}</a>
+        <small>{n.createdAt | ago}</small>
+        <button hx-delete="/board/{n.id}" hx-target="#notes">Delete</button>
+      </li>
+      <li sm-empty>Nothing yet</li>
+    </ul>
+    <sm-pager of="{notes}" target="notes"/>
+  </section>
+
+  <script>
+    // @page notes.total
+    const total = 0;
+  </script>
+</sm-layout>

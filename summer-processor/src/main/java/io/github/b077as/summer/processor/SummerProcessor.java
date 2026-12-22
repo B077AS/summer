@@ -59,6 +59,7 @@ public final class SummerProcessor extends AbstractProcessor {
                 if (e instanceof TypeElement t) found.add(t);
             }
         }
+        views(round);
         saveDocs(round);
         for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET, ScheduledJobs.PACKAGE + "Job", ApiSpec.PACKAGE + "DocsFor")) {
             TypeElement endpoint = processingEnv.getElementUtils().getAllTypeElements(annotation).stream().findFirst().orElse(null);
@@ -112,6 +113,20 @@ public final class SummerProcessor extends AbstractProcessor {
             processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot write the wiring: " + e.getMessage(), app);
         }
         return false;
+    }
+
+    /** Each {@code @View} gets its class in the round that declares it, so that the wiring can call it. */
+    private void views(RoundEnvironment round) {
+        TypeElement view = typeNamed(PageCompiler.VIEW);
+        if (view == null) return;
+        for (Element e : round.getElementsAnnotatedWith(view)) {
+            if (!(e instanceof TypeElement t)) continue;
+            try {
+                PageCompiler.compile(processingEnv, output(), t);
+            } catch (IOException x) {
+                processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot compile the view: " + x.getMessage(), t);
+            }
+        }
     }
 
     private DocStore docs;

@@ -46,7 +46,7 @@ import java.util.StringJoiner;
 final class Graph {
     private static final String CORE = "io.github.b077as.summer.core.";
 
-    private final ProcessingEnvironment env;
+    final ProcessingEnvironment env;
     final Types types;
     final Elements elements;
     final TypeElement app;

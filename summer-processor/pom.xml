@@ -36,6 +36,7 @@
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-client</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-security</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-openapi</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-pages</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-test</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <!-- databases for the shared session store; loaded by URL, nothing compiles against them -->
         <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><version>2.3.232</version><scope>test</scope></dependency>

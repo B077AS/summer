@@ -504,6 +504,8 @@ final class WiringWriter {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c == '"' || c == '\\') out.append('\\').append(c);
+            else if (c == '\n') out.append("\\n");   // a unicode escape of a line end would end the line in the source
+            else if (c == '\r') out.append("\\r");
             else if (c < 32 || c > 126) out.append(String.format("\\u%04x", (int) c));
             else out.append(c);
         }

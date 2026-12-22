@@ -19,6 +19,7 @@
     <dependencies>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-starter</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-openapi</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-pages</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>${lombok.version}</version><scope>provided</scope></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-test</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope></dependency>
@@ -26,6 +27,27 @@
 
     <build>
         <plugins>
+            <!-- summer-pages: Maven does not see that a template changed. Without its page classes it compiles again. -->
+            <plugin>
+                <artifactId>maven-clean-plugin</artifactId>
+                <version>3.4.1</version>
+                <executions>
+                    <execution>
+                        <id>pages</id>
+                        <phase>process-resources</phase>
+                        <goals><goal>clean</goal></goals>
+                        <configuration>
+                            <excludeDefaultDirectories>true</excludeDefaultDirectories>
+                            <filesets>
+                                <fileset>
+                                    <directory>${project.build.outputDirectory}</directory>
+                                    <includes><include>**/*_View.class</include></includes>
+                                </fileset>
+                            </filesets>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <executions>

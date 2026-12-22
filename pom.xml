@@ -15,6 +15,7 @@
         <module>summer-web</module>
         <module>summer-security</module>
         <module>summer-openapi</module>
+        <module>summer-pages</module>
         <module>summer-client</module>
         <module>summer-core</module>
         <module>summer-scheduler</module>

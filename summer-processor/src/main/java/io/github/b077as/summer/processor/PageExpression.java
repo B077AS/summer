@@ -1,0 +1,411 @@
+package io.github.b077as.summer.processor;
+
+import javax.annotation.processing.ProcessingEnvironment;
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
+import javax.lang.model.element.RecordComponentElement;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.ExecutableType;
+import javax.lang.model.type.PrimitiveType;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.TypeVariable;
+import javax.lang.model.type.WildcardType;
+import javax.lang.model.util.ElementFilter;
+import javax.lang.model.util.Elements;
+import javax.lang.model.util.Types;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.StringJoiner;
+
+/**
+ * Type-checks one template expression and turns it into Java. Every value is null-safe: a missing one makes the whole path
+ * missing.
+ */
+final class PageExpression {
+    static final String RT = "io.github.b077as.summer.pages.PageRuntime";
+    private static final String AUTH = "io.github.b077as.summer.security.Auth";
+
+    /** A Java expression and its type, always boxed. */
+    record Value(String code, TypeMirror type) { }
+
+    private final Elements elements;
+    private final Types types;
+    private final Map<String, Value> scope;
+    private final String source;
+    private final String html;
+    private final int[] names;
+    private final List<String> tokens = new ArrayList<>();
+    private int at;
+
+    PageExpression(ProcessingEnvironment env, Map<String, Value> scope, String source, String html, int[] names) {
+        this.elements = env.getElementUtils();
+        this.types = env.getTypeUtils();
+        this.scope = scope;
+        this.source = source.strip();
+        this.html = html;
+        this.names = names;
+        tokenize();
+    }
+
+    private IllegalArgumentException fail(String why) { return new IllegalArgumentException("{" + source + "}: " + why); }
+
+    private void tokenize() {
+        int i = 0;
+        while (i < source.length()) {
+            char c = source.charAt(i);
+            int start = i;
+            if (Character.isWhitespace(c)) {
+                i++;
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                i = source.indexOf(c, i + 1) + 1;
+                if (i == 0) throw fail("text is never closed");
+            } else if (Character.isDigit(c)) {
+                while (i < source.length() && Character.isDigit(source.charAt(i))) i++;
+                if (i + 1 < source.length() && source.charAt(i) == '.' && Character.isDigit(source.charAt(i + 1))) {
+                    i++;
+                    while (i < source.length() && Character.isDigit(source.charAt(i))) i++;
+                }
+            } else if (Character.isJavaIdentifierStart(c)) {
+                while (i < source.length() && Character.isJavaIdentifierPart(source.charAt(i))) i++;
+            } else if (i + 1 < source.length() && List.of("==", "!=", "<=", ">=").contains(source.substring(i, i + 2))) {
+                i += 2;
+            } else if ("<>+-*/%().,|:".indexOf(c) >= 0) {
+                i++;
+            } else {
+                throw fail("unexpected " + c + (c == '?' ? ": a dot is already null-safe, and `or` gives a fallback"
+                        : c == '!' ? ": write `not`" : c == '&' ? ": write `and`" : ""));
+            }
+            tokens.add(source.substring(start, i));
+        }
+    }
+
+    private String peek() { return at < tokens.size() ? tokens.get(at) : ""; }
+
+    private boolean eat(String token) {
+        if (!peek().equals(token)) return false;
+        at++;
+        return true;
+    }
+
+    private void need(String token) {
+        if (!eat(token)) throw fail("expected " + token);
+    }
+
+    private String next() {
+        if (at >= tokens.size()) throw fail("unfinished");
+        return tokens.get(at++);
+    }
+
+    /** The whole text as one value, filters included. */
+    Value value() {
+        Value v = or();
+        while (eat("|")) v = filter(v, next());
+        if (at < tokens.size()) throw fail("unexpected " + peek());
+        return v;
+    }
+
+    /** The whole text as a yes-or-no question. */
+    String condition() { return truth(value()); }
+
+    String truth(Value v) { return isBoolean(v.type) ? "Boolean.TRUE.equals(" + v.code + ")" : RT + ".truthy(" + v.code + ")"; }
+
+    private Value filter(Value v, String name) {
+        String pattern = null;
+        if (eat(":")) {
+            String text = next();
+            if (text.charAt(0) != '\'' && text.charAt(0) != '"') throw fail("a filter takes its pattern as text: " + name + ":'...'");
+            pattern = WiringWriter.quote(text.substring(1, text.length() - 1));
+        }
+        String call = switch (name) {
+            case "date", "time", "datetime", "number" -> RT + "." + name + "(" + html + ", " + v.code + ", " + pattern + ")";
+            case "ago", "upper", "lower" -> {
+                if (pattern != null) throw fail(name + " takes no pattern");
+                yield RT + "." + name + "(" + html + ", " + v.code + ")";
+            }
+            default -> throw fail("no filter called " + name + ": date, time, datetime, ago, number, upper, lower");
+        };
+        return new Value(call, type("java.lang.String"));
+    }
+
+    private Value or() {
+        Value left = and();
+        while (eat("or")) {
+            Value right = and();
+            if (isBoolean(left.type) && isBoolean(right.type)) {
+                left = bool("(" + truth(left) + " || " + truth(right) + ")");
+            } else {
+                TypeMirror result = types.isAssignable(right.type, left.type) ? left.type : type("java.lang.Object");
+                String first = result == left.type ? left.code : "(Object) " + left.code;
+                left = new Value(RT + ".or(" + first + ", () -> " + right.code + ")", result);
+            }
+        }
+        return left;
+    }
+
+    private Value and() {
+        Value left = not();
+        while (eat("and")) left = bool("(" + truth(left) + " && " + truth(not()) + ")");
+        return left;
+    }
+
+    private Value not() {
+        if (eat("not")) return bool("!" + truth(not()));
+        return comparison();
+    }
+
+    private Value comparison() {
+        Value left = sum();
+        String op = peek();
+        String method = switch (op) {
+            case "==", "!=" -> "eq";
+            case "<" -> "lt";
+            case "<=" -> "le";
+            case ">" -> "gt";
+            case ">=" -> "ge";
+            default -> null;
+        };
+        if (method == null) return left;
+        at++;
+        TypeElement constants = enumOf(left.type);
+        Value right = constants != null && !scope.containsKey(peek()) && isConstant(constants, peek()) ? constant(constants, next()) : sum();
+        if (method.equals("eq")) {
+            TypeElement a = enumOf(left.type), b = enumOf(right.type);
+            if (a != null && b == null || b != null && a == null) {
+                TypeElement e = a != null ? a : b;
+                throw fail("compares " + e.getSimpleName() + " with something else: write one of its constants, without quotes");
+            }
+        } else if (!comparable(left.type) || !comparable(right.type) || isNumber(left.type) != isNumber(right.type)) {
+            throw fail(op + " needs two numbers, or two values of the same kind that have an order");
+        }
+        String code = RT + "." + method + "((Object) " + left.code + ", (Object) " + right.code + ")";
+        return bool(op.equals("!=") ? "!" + code : code);
+    }
+
+    private Value sum() {
+        Value left = product();
+        while (peek().equals("+") || peek().equals("-")) left = arithmetic(next().charAt(0), left, product());
+        return left;
+    }
+
+    private Value product() {
+        Value left = unary();
+        while (peek().equals("*") || peek().equals("/") || peek().equals("%")) left = arithmetic(next().charAt(0), left, unary());
+        return left;
+    }
+
+    private Value arithmetic(char op, Value a, Value b) {
+        if (op == '+' && (is(a.type, "java.lang.String") || is(b.type, "java.lang.String"))) {
+            return new Value("(" + RT + ".str(" + a.code + ") + " + RT + ".str(" + b.code + "))", type("java.lang.String"));
+        }
+        if (!isNumber(a.type) || !isNumber(b.type)) throw fail(op + " needs numbers");
+        String kind = isBig(a.type) || isBig(b.type) ? "decimals" : isWhole(a.type) && isWhole(b.type) ? "longs" : "doubles";
+        String result = kind.equals("decimals") ? "java.math.BigDecimal" : kind.equals("longs") ? "java.lang.Long" : "java.lang.Double";
+        return new Value(RT + "." + kind + "('" + op + "', " + a.code + ", " + b.code + ")", type(result));
+    }
+
+    private Value unary() {
+        if (eat("-")) return arithmetic('-', new Value("0L", type("java.lang.Long")), unary());
+        return path();
+    }
+
+    private Value path() {
+        Value v = primary();
+        while (eat(".")) {
+            String name = next();
+            List<Value> arguments = peek().equals("(") ? arguments() : null;
+            String variable = "v" + names[0]++;
+            Value member = member(v.type, name, arguments, variable);
+            v = new Value(RT + ".get(" + v.code + ", " + variable + " -> " + member.code + ")", member.type);
+        }
+        return v;
+    }
+
+    private List<Value> arguments() {
+        need("(");
+        List<Value> out = new ArrayList<>();
+        while (!eat(")")) {
+            out.add(or());
+            if (!eat(",")) {
+                need(")");
+                break;
+            }
+        }
+        return out;
+    }
+
+    private Value primary() {
+        String token = next();
+        char c = token.charAt(0);
+        if (c == '(') {
+            Value inner = or();
+            need(")");
+            return new Value("(" + inner.code + ")", inner.type);
+        }
+        if (c == '\'' || c == '"') return new Value(WiringWriter.quote(token.substring(1, token.length() - 1)), type("java.lang.String"));
+        if (Character.isDigit(c)) {
+            return token.indexOf('.') < 0 ? new Value("Long.valueOf(" + token + "L)", type("java.lang.Long"))
+                    : new Value("Double.valueOf(" + token + ")", type("java.lang.Double"));
+        }
+        if (!Character.isJavaIdentifierStart(c)) throw fail("unexpected " + token);
+        if (token.equals("true") || token.equals("false")) return bool("Boolean.valueOf(" + token + ")");
+        Value known = scope.get(token);
+        if (known != null) return known;
+        if (token.equals("can") || token.equals("is")) {
+            security(token + "()");
+            List<Value> a = arguments();
+            if (a.size() != 1 || !is(a.getFirst().type, "java.lang.String")) throw fail(token + " takes one name: " + token + "('...')");
+            return bool("Boolean.valueOf(" + AUTH + "." + token + "(" + a.getFirst().code + "))");
+        }
+        if (token.equals("user")) {
+            security("user");
+            return new Value(AUTH + ".userOrNull()", type("io.github.b077as.summer.security.User"));
+        }
+        throw fail("unknown name " + token + "; known here: " + String.join(", ", scope.keySet()));
+    }
+
+    private void security(String what) {
+        if (elements.getTypeElement(AUTH) == null) throw fail(what + " needs summer-security");
+    }
+
+    /** {@code name} or {@code name(args)} on a value of this type, read from {@code variable}. */
+    Value member(TypeMirror owner, String name, List<Value> arguments, String variable) {
+        TypeMirror target = unwrapWildcard(owner);
+        if (target instanceof ArrayType && name.equals("length") && arguments == null) return new Value(variable + ".length", type("java.lang.Integer"));
+        if (target instanceof TypeVariable v) target = v.getUpperBound();
+        if (!(target instanceof DeclaredType declared)) throw fail("there is no " + name + " on " + target);
+        TypeElement element = (TypeElement) declared.asElement();
+        if (arguments == null && assignable(declared, "java.util.Map")) {
+            TypeMirror value = argumentOf(declared, "java.util.Map", 1);
+            return new Value(variable + ".get(" + WiringWriter.quote(name) + ")", value);
+        }
+        int count = arguments == null ? 0 : arguments.size();
+        ExecutableElement method = null;
+        List<String> candidates = arguments == null
+                ? List.of(name, "get" + capital(name), "is" + capital(name)) : List.of(name);
+        for (String candidate : candidates) {
+            for (ExecutableElement m : ElementFilter.methodsIn(elements.getAllMembers(element))) {
+                if (m.getSimpleName().contentEquals(candidate) && m.getParameters().size() == count && visible(m)
+                        && m.getReturnType().getKind() != TypeKind.VOID) {
+                    method = m;
+                    break;
+                }
+            }
+            if (method != null) break;
+        }
+        if (method == null) {
+            if (arguments == null) {
+                for (VariableElement field : ElementFilter.fieldsIn(elements.getAllMembers(element))) {
+                    if (field.getSimpleName().contentEquals(name) && field.getModifiers().contains(Modifier.PUBLIC)) {
+                        return unwrapped(variable + "." + name, types.asMemberOf(declared, field));
+                    }
+                }
+            }
+            throw fail(element.getSimpleName() + " has no " + name + (arguments == null ? "" : "() that takes " + count)
+                    + known(element));
+        }
+        if (method.getSimpleName().contentEquals("getClass")) throw fail("getClass is not available in a template");
+        TypeMirror returns = ((ExecutableType) types.asMemberOf(declared, method)).getReturnType();
+        StringJoiner passed = new StringJoiner(", ", "(", ")");
+        if (arguments != null) arguments.forEach(a -> passed.add(a.code));
+        return unwrapped(variable + "." + method.getSimpleName() + passed, returns);
+    }
+
+    private String known(TypeElement element) {
+        if (element.getKind() != ElementKind.RECORD) return "";
+        StringJoiner out = new StringJoiner(", ", "; it has: ", "");
+        for (RecordComponentElement c : element.getRecordComponents()) out.add(c.getSimpleName());
+        return out.toString();
+    }
+
+    private boolean visible(Element member) {
+        return member.getModifiers().contains(Modifier.PUBLIC) && !member.getModifiers().contains(Modifier.STATIC);
+    }
+
+    /** Optional is just a value that may be missing; a primitive is boxed. */
+    Value unwrapped(String code, TypeMirror type) {
+        TypeMirror t = unwrapWildcard(type);
+        if (t instanceof PrimitiveType p) return new Value(code, types.boxedClass(p).asType());
+        if (t instanceof DeclaredType d) {
+            String name = ((TypeElement) d.asElement()).getQualifiedName().toString();
+            if (name.equals("java.util.Optional")) return new Value(RT + ".opt(" + code + ")", unwrapWildcard(d.getTypeArguments().getFirst()));
+            if (name.equals("java.util.OptionalInt") || name.equals("java.util.OptionalLong") || name.equals("java.util.OptionalDouble")) {
+                throw fail("use Optional<Integer>, Optional<Long> or Optional<Double>");
+            }
+        }
+        return new Value(code, t);
+    }
+
+    private TypeMirror unwrapWildcard(TypeMirror t) {
+        if (t instanceof WildcardType w) return w.getExtendsBound() != null ? w.getExtendsBound() : type("java.lang.Object");
+        return t;
+    }
+
+    /** The element type of what {@code sm-each} walks over. */
+    TypeMirror elementOf(TypeMirror type) {
+        TypeMirror t = unwrapWildcard(type);
+        if (t instanceof ArrayType a) {
+            if (a.getComponentType().getKind().isPrimitive()) throw fail("sm-each does not walk an array of primitives: use a List");
+            return a.getComponentType();
+        }
+        if (t instanceof DeclaredType d && assignable(d, "java.lang.Iterable")) return argumentOf(d, "java.lang.Iterable", 0);
+        throw fail("sm-each needs a list, an array or a Page");
+    }
+
+    /** What the named supertype of {@code type} was given as its type argument. */
+    TypeMirror argumentOf(DeclaredType type, String supertype, int index) {
+        TypeElement element = (TypeElement) type.asElement();
+        if (element.getQualifiedName().contentEquals(supertype)) {
+            return index < type.getTypeArguments().size() ? unwrapWildcard(type.getTypeArguments().get(index)) : this.type("java.lang.Object");
+        }
+        for (TypeMirror parent : types.directSupertypes(type)) {
+            if (parent instanceof DeclaredType p && assignable(p, supertype)) return argumentOf(p, supertype, index);
+        }
+        return this.type("java.lang.Object");
+    }
+
+    boolean assignable(TypeMirror type, String to) {
+        TypeElement wanted = elements.getTypeElement(to);
+        return wanted != null && types.isAssignable(types.erasure(type), types.erasure(wanted.asType()));
+    }
+
+    TypeElement enumOf(TypeMirror t) {
+        return t instanceof DeclaredType d && d.asElement().getKind() == ElementKind.ENUM ? (TypeElement) d.asElement() : null;
+    }
+
+    boolean isConstant(TypeElement type, String name) {
+        return type.getEnclosedElements().stream().anyMatch(e -> e.getKind() == ElementKind.ENUM_CONSTANT && e.getSimpleName().contentEquals(name));
+    }
+
+    Value constant(TypeElement type, String name) { return new Value(type.getQualifiedName() + "." + name, type.asType()); }
+
+    boolean is(TypeMirror t, String name) {
+        return t instanceof DeclaredType d && ((TypeElement) d.asElement()).getQualifiedName().contentEquals(name);
+    }
+
+    boolean isBoolean(TypeMirror t) { return is(t, "java.lang.Boolean") || t.getKind() == TypeKind.BOOLEAN; }
+
+    boolean isNumber(TypeMirror t) { return t instanceof DeclaredType && assignable(t, "java.lang.Number"); }
+
+    private boolean isBig(TypeMirror t) { return is(t, "java.math.BigDecimal") || is(t, "java.math.BigInteger"); }
+
+    private boolean isWhole(TypeMirror t) {
+        return is(t, "java.lang.Long") || is(t, "java.lang.Integer") || is(t, "java.lang.Short") || is(t, "java.lang.Byte");
+    }
+
+    private boolean comparable(TypeMirror t) { return isNumber(t) || assignable(t, "java.lang.Comparable"); }
+
+    private Value bool(String code) { return new Value(code, type("java.lang.Boolean")); }
+
+    TypeMirror type(String name) { return elements.getTypeElement(name).asType(); }
+
+    private static String capital(String name) { return Character.toUpperCase(name.charAt(0)) + name.substring(1); }
+}

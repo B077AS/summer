@@ -1,0 +1,722 @@
+package io.github.b077as.summer.processor;
+
+import io.github.b077as.summer.processor.PageExpression.Value;
+import io.github.b077as.summer.processor.PageParser.Element;
+import io.github.b077as.summer.processor.PageParser.Literal;
+import io.github.b077as.summer.processor.PageParser.Node;
+import io.github.b077as.summer.processor.PageParser.Problem;
+import io.github.b077as.summer.processor.PageParser.Text;
+
+import javax.annotation.processing.ProcessingEnvironment;
+import javax.lang.model.element.AnnotationMirror;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.RecordComponentElement;
+import javax.lang.model.element.TypeElement;
+import javax.tools.Diagnostic;
+import javax.tools.JavaFileObject;
+import java.io.IOException;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/** Turns the template of a {@code @View} record into a Java class that writes the page. */
+final class PageCompiler {
+    static final String PACKAGE = "io.github.b077as.summer.pages.";
+    static final String VIEW = PACKAGE + "View";
+    private static final String RT = PageExpression.RT;
+    private static final Set<String> DIRECTIVES = Set.of("sm-if", "sm-else", "sm-each", "sm-empty", "sm-match", "sm-case", "sm-show",
+            "sm-fragment", "sm-modal", "sm-close", "sm-slot");
+    private static final Set<String> URLS = Set.of("href", "src", "action", "formaction", "poster", "cite", "data", "background",
+            "xlink:href", "ping", "hx-get", "hx-post", "hx-put", "hx-patch", "hx-delete", "hx-push-url", "hx-replace-url");
+    private static final Set<String> FLAGS = Set.of("disabled", "checked", "selected", "readonly", "required", "multiple", "hidden",
+            "open", "autofocus", "autoplay", "controls", "loop", "muted", "novalidate", "formnovalidate", "defer", "async",
+            "reversed", "ismap", "itemscope", "inert");
+    private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z0-9_-]+");
+    private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+
+    private final ProcessingEnvironment env;
+    private final Path output;
+
+    private final StringBuilder code = new StringBuilder();
+    private final StringBuilder literal = new StringBuilder();
+    private final Set<String> fragments = new LinkedHashSet<>();
+    private final Map<String, List<Node>> parsed = new HashMap<>();
+    private final List<String> including = new ArrayList<>();
+    private final int[] names = {0};
+    private String template;
+    private String theme = "";
+
+    /** What names mean where an element stands, and what the caller put inside the component being written. */
+    private record Context(Map<String, Value> scope, Map<String, Slot> slots) { }
+
+    private record Slot(List<Node> nodes, Context context, String template) { }
+
+    private PageCompiler(ProcessingEnvironment env, Path output) {
+        this.env = env;
+        this.output = output;
+    }
+
+    /** The class written for a view: next to it, so that it sees what the view sees. */
+    static String generatedName(ProcessingEnvironment env, TypeElement view) {
+        String pkg = env.getElementUtils().getPackageOf(view).getQualifiedName().toString();
+        String name = view.getQualifiedName().toString();
+        String flat = (pkg.isEmpty() ? name : name.substring(pkg.length() + 1)).replace('.', '_') + "_View";
+        return pkg.isEmpty() ? flat : pkg + "." + flat;
+    }
+
+    static AnnotationMirror viewAnnotation(javax.lang.model.element.Element element) {
+        for (AnnotationMirror m : element.getAnnotationMirrors()) {
+            if (((TypeElement) m.getAnnotationType().asElement()).getQualifiedName().contentEquals(VIEW)) return m;
+        }
+        return null;
+    }
+
+    static void compile(ProcessingEnvironment env, Path output, TypeElement view) {
+        var messager = env.getMessager();
+        if (view.getKind() != ElementKind.RECORD || !view.getTypeParameters().isEmpty()) {
+            messager.printMessage(Diagnostic.Kind.ERROR, "@View goes on a record that is not generic", view);
+            return;
+        }
+        PageCompiler compiler = new PageCompiler(env, output);
+        String path = "";
+        for (var entry : viewAnnotation(view).getElementValues().entrySet()) {
+            String value = String.valueOf(entry.getValue().getValue());
+            if (entry.getKey().getSimpleName().contentEquals("value")) path = value;
+            else compiler.theme = value.isEmpty() ? "" : value + "/";
+        }
+        try {
+            String source = compiler.generate(view, path);
+            JavaFileObject file = env.getFiler().createSourceFile(generatedName(env, view), view);
+            try (Writer w = file.openWriter()) {
+                w.write(source);
+            }
+        } catch (Problem p) {
+            messager.printMessage(Diagnostic.Kind.ERROR, "templates/" + p.template + ".html:" + p.line + ": " + p.getMessage(), view);
+        } catch (IOException e) {
+            messager.printMessage(Diagnostic.Kind.ERROR, "cannot compile the view: " + e.getMessage(), view);
+        }
+    }
+
+    private String generate(TypeElement view, String path) throws IOException {
+        Map<String, Value> scope = new LinkedHashMap<>();
+        StringBuilder declarations = new StringBuilder();
+        var expressions = new PageExpression(env, scope, "", "h", names);
+        for (RecordComponentElement c : view.getRecordComponents()) {
+            String name = c.getSimpleName().toString();
+            Value value = expressions.unwrapped("model." + name + "()", c.getAccessor().getReturnType());
+            declarations.append("        var m_").append(name).append(" = ").append(value.code()).append(";\n");
+            scope.put(name, new Value("m_" + name, value.type()));
+        }
+        template = path;
+        include(load(path, 1), new Context(scope, Map.of()));
+        flush();
+
+        String qualified = generatedName(env, view);
+        int dot = qualified.lastIndexOf('.');
+        String type = view.getQualifiedName().toString();
+        StringBuilder set = new StringBuilder("java.util.Set.of(");
+        for (String f : fragments) set.append(set.charAt(set.length() - 1) == '(' ? "" : ", ").append(WiringWriter.quote(f));
+        set.append(')');
+        String visibility = view.getModifiers().contains(javax.lang.model.element.Modifier.PUBLIC) ? "public " : "";
+        return (dot < 0 ? "" : "package " + qualified.substring(0, dot) + ";\n\n")
+                + "// written by summer-processor from templates/" + path + ".html\n"
+                + "@SuppressWarnings(\"all\")\n"
+                + visibility + "final class " + qualified.substring(dot + 1) + " {\n"
+                + "    private static final java.util.Set<String> FRAGMENTS = " + set + ";\n\n"
+                + "    public static void render(io.github.b077as.summer.web.Call call, " + type + " model) {\n"
+                + "        var h = new " + PACKAGE + "PageHtml(call.request(), FRAGMENTS);\n"
+                + "        write(h, model);\n"
+                + "        h.send(call.response());\n"
+                + "    }\n\n"
+                + "    /** The whole page as text, for an e-mail or a test. */\n"
+                + "    public static String html(" + type + " model) {\n"
+                + "        var h = new " + PACKAGE + "PageHtml(null, FRAGMENTS);\n"
+                + "        write(h, model);\n"
+                + "        return h.toString();\n"
+                + "    }\n\n"
+                + "    private static void write(" + PACKAGE + "PageHtml h, " + type + " model) {\n"
+                + declarations + code
+                + "    }\n"
+                + "}\n";
+    }
+
+    // ---- files
+
+    private Path file(String path) {
+        Path file = output.resolve("templates").resolve(path + ".html").normalize();
+        return file.startsWith(output.resolve("templates")) ? file : null;
+    }
+
+    private boolean exists(String path) {
+        Path file = file(path);
+        return file != null && Files.isRegularFile(file);
+    }
+
+    private List<Node> load(String path, int line) throws IOException {
+        List<Node> known = parsed.get(path);
+        if (known != null) return known;
+        if (!exists(path)) {
+            throw new Problem(template, line, "no template templates/" + path + ".html under src/main/resources");
+        }
+        List<Node> nodes = PageParser.parse(path, Files.readString(file(path), StandardCharsets.UTF_8));
+        parsed.put(path, nodes);
+        return nodes;
+    }
+
+    // ---- writing
+
+    private void out(String text) { literal.append(text); }
+
+    private void flush() {
+        // a string constant holds 65535 bytes at most
+        for (int i = 0; i < literal.length(); ) {
+            int end = Math.min(literal.length(), i + 8000);
+            if (end < literal.length() && Character.isHighSurrogate(literal.charAt(end - 1))) end--;
+            code.append("        h.raw(").append(WiringWriter.quote(literal.substring(i, end))).append(");\n");
+            i = end;
+        }
+        literal.setLength(0);
+    }
+
+    private void line(String statement) {
+        flush();
+        code.append("        ").append(statement).append('\n');
+    }
+
+    private PageExpression expression(String source, Context context) {
+        return new PageExpression(env, context.scope, source, "h", names);
+    }
+
+    private String decode(String s) {
+        return s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    }
+
+    private Value value(String source, Context context, int at) {
+        try {
+            return expression(decode(source), context).value();
+        } catch (IllegalArgumentException e) {
+            throw new Problem(template, at, e.getMessage());
+        }
+    }
+
+    private String condition(String source, Context context, int at) {
+        if (source == null || source.isBlank()) throw new Problem(template, at, "a condition is missing");
+        try {
+            PageExpression e = expression(decode(source), context);
+            return e.condition();
+        } catch (IllegalArgumentException e) {
+            throw new Problem(template, at, e.getMessage());
+        }
+    }
+
+    /** Literal text and expressions, in turn. An expression keeps its braces off. */
+    private record Piece(boolean expression, String text, int line) { }
+
+    private List<Piece> pieces(String s, int at) {
+        List<Piece> out = new ArrayList<>();
+        StringBuilder text = new StringBuilder();
+        int line = at;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length() && s.charAt(i + 1) == '{') {
+                text.append('{');
+                i++;
+            } else if (c == '{') {
+                char quote = 0;
+                int end = i + 1;
+                for (; end < s.length(); end++) {
+                    char d = s.charAt(end);
+                    if (quote != 0) quote = d == quote ? 0 : quote;
+                    else if (d == '\'' || d == '"') quote = d;
+                    else if (d == '}') break;
+                }
+                if (end >= s.length()) throw new Problem(template, line, "{ without a closing }; write \\{ for a brace that is only text");
+                if (!text.isEmpty()) out.add(new Piece(false, text.toString(), line));
+                text.setLength(0);
+                out.add(new Piece(true, s.substring(i + 1, end), line));
+                i = end;
+            } else {
+                if (c == '\n') line++;
+                text.append(c);
+            }
+        }
+        if (!text.isEmpty()) out.add(new Piece(false, text.toString(), line));
+        return out;
+    }
+
+    /** What a text or an attribute may show: single values, never a whole object with everything in it. */
+    private Value shown(Value v, int at) {
+        TypeElement type = v.type() instanceof javax.lang.model.type.DeclaredType d ? (TypeElement) d.asElement() : null;
+        String name = type == null ? "" : type.getQualifiedName().toString();
+        boolean single = type != null && (name.startsWith("java.lang.") || name.startsWith("java.math.") || name.startsWith("java.time.")
+                || name.equals("java.util.UUID") || name.equals("java.net.URI") || type.getKind() == ElementKind.ENUM);
+        if (!single) throw new Problem(template, at, "cannot print a " + (type == null ? v.type() : type.getSimpleName()) + ": print one of its fields");
+        return v;
+    }
+
+    private void text(String s, Context context, int at) {
+        for (Piece p : pieces(s, at)) {
+            if (!p.expression) {
+                out(p.text);
+            } else if (p.text.strip().startsWith("raw(") && p.text.strip().endsWith(")")) {
+                String inner = p.text.strip();
+                Value v = shown(value(inner.substring(4, inner.length() - 1), context, p.line), p.line);
+                line("h.unescaped(" + v.code() + ");");
+            } else {
+                line("h.text(" + shown(value(p.text, context, p.line), p.line).code() + ");");
+            }
+        }
+    }
+
+    // ---- nodes
+
+    private static boolean blank(Node n) {
+        return n instanceof Text t && t.text().isBlank() || n instanceof Literal l && l.text().startsWith("<!--");
+    }
+
+    private static int following(List<Node> nodes, int from, String directive) {
+        for (int j = from + 1; j < nodes.size(); j++) {
+            if (blank(nodes.get(j))) continue;
+            return nodes.get(j) instanceof Element e && e.attributes().containsKey(directive) ? j : -1;
+        }
+        return -1;
+    }
+
+    private void include(List<Node> nodes, Context context) throws IOException {
+        for (int i = 0; i < nodes.size(); i++) {
+            switch (nodes.get(i)) {
+                case Text t -> text(t.text(), context, t.line());
+                case Literal l -> out(l.text());
+                case Element e when e.name().equalsIgnoreCase("params") -> { }
+                case Element e when e.attributes().containsKey("sm-each") -> {
+                    int empty = following(nodes, i, "sm-empty");
+                    each(e, empty < 0 ? null : (Element) nodes.get(empty), context);
+                    if (empty >= 0) i = empty;
+                }
+                case Element e when e.attributes().containsKey("sm-if") && !e.attributes().containsKey("sm-else") -> {
+                    line("if (" + condition(e.attributes().get("sm-if"), context, e.line()) + ") {");
+                    element(e, context);
+                    line("}");
+                    for (int next = following(nodes, i, "sm-else"); next >= 0; next = following(nodes, i, "sm-else")) {
+                        Element other = (Element) nodes.get(next);
+                        String when = other.attributes().containsKey("sm-if")
+                                ? "if (" + condition(other.attributes().get("sm-if"), context, other.line()) + ") " : "";
+                        line("else " + when + "{");
+                        element(other, context);
+                        line("}");
+                        i = next;
+                        if (when.isEmpty()) break;
+                    }
+                }
+                case Element e -> {
+                    if (e.attributes().containsKey("sm-else")) throw new Problem(template, e.line(), "sm-else follows an element with sm-if");
+                    if (e.attributes().containsKey("sm-empty")) throw new Problem(template, e.line(), "sm-empty follows an element with sm-each");
+                    if (e.attributes().containsKey("sm-case")) throw new Problem(template, e.line(), "sm-case is inside an element with sm-match");
+                    element(e, context);
+                }
+            }
+        }
+    }
+
+    private void each(Element e, Element empty, Context context) throws IOException {
+        if (e.attributes().containsKey("sm-else")) throw new Problem(template, e.line(), "sm-each and sm-else on one element");
+        String spec = e.attributes().get("sm-each");
+        int colon = spec == null ? -1 : spec.indexOf(':');
+        String[] variables = colon < 0 ? new String[0] : spec.substring(0, colon).split(",");
+        if (variables.length < 1 || variables.length > 2) throw new Problem(template, e.line(), "write sm-each=\"item : list\"");
+        for (int v = 0; v < variables.length; v++) {
+            variables[v] = variables[v].strip();
+            if (!NAME.matcher(variables[v]).matches()) throw new Problem(template, e.line(), "not a name: " + variables[v]);
+        }
+        Value list = value(spec.substring(colon + 1), context, e.line());
+        Value item;
+        try {
+            var expressions = expression("", context);
+            item = expressions.unwrapped("e" + names[0]++, expressions.elementOf(list.type()));
+        } catch (IllegalArgumentException x) {
+            throw new Problem(template, e.line(), x.getMessage());
+        }
+        int n = names[0]++;
+        Map<String, Value> scope = new LinkedHashMap<>(context.scope);
+        String raw = "r" + n;
+        // the item itself may be an Optional: give it a local of its own after unwrapping
+        String local = "l" + n;
+        scope.put(variables[0], new Value(local, item.type()));
+        if (variables.length == 2) scope.put(variables[1], new Value("i" + n, env.getElementUtils().getTypeElement("java.lang.Integer").asType()));
+        line("{");
+        line("int c" + n + " = 0;");
+        line("for (var " + raw + " : " + RT + ".each(" + list.code() + ")) {");
+        line("var " + local + " = " + (item.code().startsWith("e") ? raw : RT + ".opt(" + raw + ")") + ";");
+        line("final int i" + n + " = c" + n + "++;");
+        Context inner = new Context(scope, context.slots);
+        String when = e.attributes().get("sm-if");
+        if (when != null) line("if (" + condition(when, inner, e.line()) + ") {");
+        element(e, inner);
+        if (when != null) line("}");
+        line("}");
+        if (empty != null) {
+            line("if (c" + n + " == 0) {");
+            element(empty, context);
+            line("}");
+        }
+        line("}");
+    }
+
+    private void element(Element e, Context context) throws IOException {
+        String tag = e.name().toLowerCase(Locale.ROOT);
+        for (String attribute : e.attributes().keySet()) {
+            if (attribute.startsWith("sm-") && !DIRECTIVES.contains(attribute) && !attribute.startsWith("sm-class.")) {
+                throw new Problem(template, e.line(), "unknown attribute " + attribute);
+            }
+        }
+        if (tag.equals("block") || tag.equals("slot") || tag.startsWith("sm-")) {
+            for (String attribute : e.attributes().keySet()) {
+                if (attribute.startsWith("sm-class.") || Set.of("sm-show", "sm-modal", "sm-close").contains(attribute)) {
+                    throw new Problem(template, e.line(), attribute + " needs a real element: <" + e.name() + "> writes no tag of its own");
+                }
+            }
+        }
+        String fragment = fragment(e);
+        if (fragment != null) {
+            fragments.add(fragment);
+            line("h.enter(" + WiringWriter.quote(fragment) + ");");
+        }
+        if (tag.equals("slot")) slot(e, context);
+        else if (tag.startsWith("sm-")) component(e, context);
+        else if (tag.equals("block")) content(e, context);
+        else if (tag.equals("script") && javascript(e)) script(e, context);
+        else {
+            start(e, context);
+            content(e, context);
+            if (!PageParser.VOID.contains(tag)) out("</" + e.name() + ">");
+        }
+        if (fragment != null) line("h.exit();");
+    }
+
+    private String fragment(Element e) {
+        if (!e.attributes().containsKey("sm-fragment")) return null;
+        String name = e.attributes().get("sm-fragment");
+        if (name == null) name = e.attributes().get("id");
+        if (name == null || name.isBlank() || name.indexOf('{') >= 0) {
+            throw new Problem(template, e.line(), "sm-fragment needs a fixed name, or a fixed id on the same element");
+        }
+        return name;
+    }
+
+    private void content(Element e, Context context) throws IOException {
+        String match = e.attributes().get("sm-match");
+        if (match != null) match(e, match, context);
+        else include(e.children(), context);
+    }
+
+    private void match(Element e, String source, Context context) throws IOException {
+        Value subject = value(source, context, e.line());
+        var expressions = expression("", context);
+        TypeElement constants = expressions.enumOf(subject.type());
+        String local = "s" + names[0]++;
+        line("{");
+        line("Object " + local + " = " + subject.code() + ";");
+        Set<String> covered = new LinkedHashSet<>();
+        Element otherwise = null;
+        String branch = "if";
+        for (Node node : e.children()) {
+            if (blank(node)) continue;
+            if (!(node instanceof Element child)) throw new Problem(template, node.line(), "sm-match holds only elements with sm-case or sm-else");
+            if (child.attributes().containsKey("sm-else")) {
+                otherwise = child;
+                continue;
+            }
+            String wanted = child.attributes().get("sm-case");
+            if (wanted == null) throw new Problem(template, child.line(), "sm-match holds only elements with sm-case or sm-else");
+            Value against;
+            if (constants != null) {
+                if (!expressions.isConstant(constants, wanted)) {
+                    throw new Problem(template, child.line(), constants.getSimpleName() + " has no constant " + wanted);
+                }
+                against = expressions.constant(constants, wanted);
+            } else {
+                against = value(wanted, context, child.line());
+            }
+            if (!covered.add(wanted)) throw new Problem(template, child.line(), "the case " + wanted + " appears twice");
+            line(branch + " (" + RT + ".eq(" + local + ", " + against.code() + ")) {");
+            element(child, context);
+            line("}");
+            branch = "else if";
+        }
+        if (otherwise != null) {
+            line(branch.equals("if") ? "{" : "else {");
+            element(otherwise, context);
+            line("}");
+        } else if (constants != null) {
+            List<String> missing = new ArrayList<>();
+            for (var c : constants.getEnclosedElements()) {
+                if (c.getKind() == ElementKind.ENUM_CONSTANT && !covered.contains(c.getSimpleName().toString())) {
+                    missing.add(c.getSimpleName().toString());
+                }
+            }
+            if (!missing.isEmpty()) {
+                throw new Problem(template, e.line(), "sm-match misses " + String.join(", ", missing) + ": add the case, or an element with sm-else");
+            }
+        }
+        line("}");
+    }
+
+    // ---- start tags
+
+    private static boolean forbidden(Element e, String attribute) {
+        return attribute.startsWith("on") || attribute.startsWith("hx-on") || attribute.equals("style") || attribute.equals("srcdoc")
+                || attribute.equals("hx-vals") || attribute.equals("hx-headers") || attribute.equals("hx-vars") || attribute.equals("hx-request")
+                || e.name().equalsIgnoreCase("meta") && attribute.equals("content") && e.attributes().containsKey("http-equiv");
+    }
+
+    private void start(Element e, Context context) {
+        out("<" + e.name());
+        List<String[]> classes = new ArrayList<>();
+        e.attributes().forEach((name, value) -> {
+            if (name.startsWith("sm-class.")) {
+                String type = name.substring("sm-class.".length());
+                if (!CLASS_NAME.matcher(type).matches()) throw new Problem(template, e.line(), "not a class name: " + type);
+                classes.add(new String[]{type, condition(value, context, e.line())});
+            }
+        });
+        boolean classWritten = false;
+        for (var entry : e.attributes().entrySet()) {
+            String name = entry.getKey();
+            String value = entry.getValue();
+            if (name.startsWith("sm-")) continue;
+            if (name.equalsIgnoreCase("class") && !classes.isEmpty()) {
+                classes(value, classes, context, e.line());
+                classWritten = true;
+                continue;
+            }
+            attribute(e, name, value, context);
+        }
+        if (!classes.isEmpty() && !classWritten) classes("", classes, context, e.line());
+        if (e.attributes().containsKey("sm-modal")) out(" data-sm-modal");
+        if (e.attributes().containsKey("sm-close")) out(" data-sm-close");
+        if (e.attributes().containsKey("sm-show")) {
+            line("if (!(" + condition(e.attributes().get("sm-show"), context, e.line()) + ")) h.raw(\" hidden\");");
+        }
+        out(">");
+    }
+
+    private void classes(String fixed, List<String[]> conditional, Context context, int at) {
+        out(" class=\"");
+        if (fixed != null) attributeValue(fixed, context, at);
+        for (String[] c : conditional) line("if (" + c[1] + ") h.raw(\" " + c[0] + "\");");
+        out("\"");
+    }
+
+    private void attributeValue(String value, Context context, int at) {
+        for (Piece p : pieces(value, at)) {
+            if (!p.expression) out(p.text.replace("\"", "&quot;"));
+            else line("h.text(" + shown(value(p.text, context, p.line), p.line).code() + ");");
+        }
+    }
+
+    private void attribute(Element e, String name, String value, Context context) {
+        if (name.indexOf('{') >= 0) throw new Problem(template, e.line(), "an attribute name cannot be dynamic");
+        if (value == null) {
+            out(" " + name);
+            return;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("data-hx-")) lower = lower.substring(5);
+        List<Piece> pieces = pieces(value, e.line());
+        boolean dynamic = pieces.stream().anyMatch(Piece::expression);
+        if (!dynamic) {
+            out(" " + name + "=\"");
+            attributeValue(value, context, e.line());
+            out("\"");
+            return;
+        }
+        if (forbidden(e, lower)) {
+            throw new Problem(template, e.line(), "a value inside " + name + " could run as code: use a data- attribute, "
+                    + "or // @page in a script (write \\{ for a brace that is only text)");
+        }
+        if (e.name().equalsIgnoreCase("script") && lower.equals("src") && pieces.getFirst().expression) {
+            throw new Problem(template, e.line(), "a script address starts with a fixed path, such as src=\"/js/{name}.js\"");
+        }
+        boolean url = URLS.contains(lower);
+        if (pieces.size() == 1) {
+            Value v = value(pieces.getFirst().text, context, e.line());
+            if (FLAGS.contains(lower)) line("h.flag(" + WiringWriter.quote(name) + ", " + v.code() + ");");
+            else line("h." + (url ? "url" : "attribute") + "(" + WiringWriter.quote(name) + ", " + shown(v, e.line()).code() + ");");
+            return;
+        }
+        if (!url) {
+            out(" " + name + "=\"");
+            attributeValue(value, context, e.line());
+            out("\"");
+            return;
+        }
+        StringBuilder built = new StringBuilder("\"\"");
+        boolean written = false;
+        for (Piece p : pieces) {
+            if (!p.expression) {
+                built.append(" + ").append(WiringWriter.quote(decode(p.text)));
+                written = true;
+                continue;
+            }
+            Value v = shown(value(p.text, context, p.line), p.line);
+            // a value that starts the URL is its base; one that comes later is only data
+            built.append(" + ").append(written ? PACKAGE + "PageHtml.part(" + v.code() + ")" : RT + ".str(" + v.code() + ")");
+            written = true;
+        }
+        line("h.attribute(" + WiringWriter.quote(name) + ", " + PACKAGE + "PageHtml.safeUrl(" + built + "));");
+    }
+
+    // ---- components and slots
+
+    private void component(Element e, Context context) throws IOException {
+        String name = e.name().substring(3).toLowerCase(Locale.ROOT);
+        String path = !theme.isEmpty() && exists(theme + name) ? theme + name : "components/" + name;
+        if (!exists(path) && name.equals("pager")) {
+            pager(e, context);
+            return;
+        }
+        List<Node> nodes = load(path, e.line());
+        if (including.contains(path)) throw new Problem(template, e.line(), "a component includes itself: " + name);
+
+        Map<String, String> declared = new LinkedHashMap<>();
+        Set<String> required = new LinkedHashSet<>();
+        for (Node n : nodes) {
+            if (n instanceof Element p && p.name().equalsIgnoreCase("params")) {
+                p.attributes().forEach((k, v) -> {
+                    declared.put(k, v);
+                    if (v == null) required.add(k);
+                });
+            }
+        }
+        Map<String, Value> scope = new LinkedHashMap<>();
+        line("{");
+        for (var entry : e.attributes().entrySet()) {
+            String param = entry.getKey();
+            if (param.startsWith("sm-")) continue;
+            if (!declared.containsKey(param)) {
+                throw new Problem(template, e.line(), "<" + e.name() + "> has no parameter " + param + "; its <params> names: "
+                        + String.join(", ", declared.keySet()));
+            }
+            scope.put(param, argument(entry.getValue(), context, e.line()));
+        }
+        for (var entry : declared.entrySet()) {
+            String param = entry.getKey();
+            if (scope.containsKey(param)) continue;
+            if (required.contains(param)) throw new Problem(template, e.line(), "<" + e.name() + "> needs " + param);
+            scope.put(param, argument(entry.getValue(), new Context(Map.of(), Map.of()), e.line()));
+        }
+
+        Map<String, List<Node>> filled = new LinkedHashMap<>();
+        for (Node child : e.children()) {
+            String slot = child instanceof Element c && c.attributes().containsKey("sm-slot") ? c.attributes().get("sm-slot") : "";
+            filled.computeIfAbsent(slot, k -> new ArrayList<>()).add(child);
+        }
+        Map<String, Slot> slots = new LinkedHashMap<>();
+        filled.forEach((slot, list) -> {
+            if (!list.stream().allMatch(PageCompiler::blank)) slots.put(slot, new Slot(list, context, template));
+        });
+
+        String caller = template;
+        template = path;
+        including.add(path);
+        include(nodes, new Context(scope, slots));
+        including.removeLast();
+        template = caller;
+        line("}");
+    }
+
+    /** What a component is given: a value kept in a local, so it is worked out once. */
+    private Value argument(String source, Context context, int at) {
+        var expressions = expression("", context);
+        if (source == null) return local(new Value("Boolean.TRUE", expressions.type("java.lang.Boolean")));
+        List<Piece> pieces = pieces(source, at);
+        if (pieces.size() == 1 && pieces.getFirst().expression) return local(value(pieces.getFirst().text, context, at));
+        StringBuilder text = new StringBuilder("\"\"");
+        for (Piece p : pieces) {
+            text.append(" + ").append(p.expression ? RT + ".str(" + shown(value(p.text, context, p.line), p.line).code() + ")"
+                    : WiringWriter.quote(decode(p.text)));
+        }
+        return local(new Value(text.toString(), expressions.type("java.lang.String")));
+    }
+
+    private Value local(Value v) {
+        String name = "p" + names[0]++;
+        line("var " + name + " = " + v.code() + ";");
+        return new Value(name, v.type());
+    }
+
+    private void slot(Element e, Context context) throws IOException {
+        String name = e.attributes().getOrDefault("name", "");
+        Slot slot = context.slots.get(name);
+        if (slot == null) {
+            include(e.children(), context);
+            return;
+        }
+        String here = template;
+        template = slot.template;
+        include(slot.nodes, slot.context);
+        template = here;
+    }
+
+    private void pager(Element e, Context context) {
+        String of = e.attributes().get("of");
+        if (of == null || !of.startsWith("{") || !of.endsWith("}")) throw new Problem(template, e.line(), "write <sm-pager of=\"{page}\"/>");
+        Value page = value(of.substring(1, of.length() - 1), context, e.line());
+        if (!expression("", context).assignable(page.type(), PACKAGE + "Page")) throw new Problem(template, e.line(), "of= takes a Page");
+        String target = e.attributes().get("target");
+        line("h.pager(" + page.code() + ", " + (target == null ? "null" : WiringWriter.quote(target)) + ");");
+    }
+
+    // ---- scripts
+
+    private static boolean javascript(Element e) {
+        String type = e.attributes().get("type");
+        return !e.attributes().containsKey("src") && (type == null || type.isEmpty() || type.equalsIgnoreCase("module")
+                || type.equalsIgnoreCase("text/javascript"));
+    }
+
+    private void script(Element e, Context context) {
+        start(e, context);
+        if (!e.children().isEmpty()) {
+            Literal body = (Literal) e.children().getFirst();
+            int written = 0;
+            String js = body.text();
+            for (PageScript.Marker marker : PageScript.markers(template, body.line(), js)) {
+                out(js.substring(written, marker.from()));
+                value(marker, context);
+                written = marker.to();
+            }
+            out(js.substring(written));
+        }
+        out("</" + e.name() + ">");
+    }
+
+    private void value(PageScript.Marker marker, Context context) {
+        String[] path = (marker.path() == null ? marker.variable() : marker.path()).split("\\.");
+        Value v = context.scope.get(path[0]);
+        if (v == null) {
+            throw new Problem(template, marker.line(), "// @page: the page has no " + path[0] + "; it has: " + String.join(", ", context.scope.keySet()));
+        }
+        var expressions = expression("", context);
+        for (int i = 1; i < path.length; i++) {
+            String variable = "v" + names[0]++;
+            try {
+                Value member = expressions.member(v.type(), path[i], null, variable);
+                v = new Value(RT + ".get(" + v.code() + ", " + variable + " -> " + member.code() + ")", member.type());
+            } catch (IllegalArgumentException x) {
+                throw new Problem(template, marker.line(), "// @page: " + x.getMessage());
+            }
+        }
+        new PageJson(env, expressions, names, this::line, this::out, template, marker.line()).write(v, marker.sample(), String.join(".", path));
+    }
+}
