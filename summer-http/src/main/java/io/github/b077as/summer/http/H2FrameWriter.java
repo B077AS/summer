@@ -29,6 +29,18 @@ final class H2FrameWriter {
         return out.flip();
     }
 
+    /** HEADERS and the one DATA frame of a whole small response, in one buffer. */
+    static ByteBuffer response(int streamId, byte[] block, byte[] body, int maxFrameSize) {
+        if (block.length > maxFrameSize) {
+            ByteBuffer head = headers(streamId, block, false, maxFrameSize);
+            return ByteBuffer.allocate(head.remaining() + 9 + body.length).put(head)
+                    .put(data(streamId, body, 0, body.length, true)).flip();
+        }
+        ByteBuffer out = ByteBuffer.allocate(18 + block.length + body.length);
+        head(out, block.length, H2FrameReader.HEADERS, H2FrameReader.END_HEADERS, streamId).put(block);
+        return head(out, body.length, H2FrameReader.DATA, H2FrameReader.END_STREAM, streamId).put(body).flip();
+    }
+
     /** One DATA frame; {@code length} is at most the peer's frame size. */
     static ByteBuffer data(int streamId, byte[] bytes, int offset, int length, boolean endStream) {
         return frame(length, H2FrameReader.DATA, endStream ? H2FrameReader.END_STREAM : 0, streamId).put(bytes, offset, length).flip();

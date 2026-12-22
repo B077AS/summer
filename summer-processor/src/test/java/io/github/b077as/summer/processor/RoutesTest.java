@@ -208,7 +208,7 @@ class RoutesTest {
             org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
                     () -> stomp.on("/app/chat", String.class, (message, request) -> { }), "the @Topic method is registered");
         }
-        fails("add summer-stomp and @Use", "@io.github.b077as.summer.core.Component public class Talk {"
+        fails("add @Use", "@io.github.b077as.summer.core.Component public class Talk {"
                 + " @io.github.b077as.summer.stomp.Topic(\"/app/x\") void x(String s) { } }");
         fails("only the server publishes to", app, "@io.github.b077as.summer.core.Component public class Talk {"
                 + " @io.github.b077as.summer.stomp.Topic(\"/topic/x\") void x(String s) { } }");

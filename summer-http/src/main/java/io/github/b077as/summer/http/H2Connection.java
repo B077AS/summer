@@ -13,6 +13,8 @@ import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
@@ -21,7 +23,7 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * One HTTP/2 connection (RFC 9113), over TLS or as h2c. It is blocking code: the connection's virtual thread reads frames,
  * each request runs on a virtual thread of its own, and they take turns writing. {@code state} guards streams and windows,
- * {@code writing} guards the socket; neither is taken while the other is held for longer than a field update.
+ * {@code writing} guards the socket (frames are queued, and its holder sends them all); neither is taken while the other is held for longer than a field update.
  * <p>
  * Everything a client can make us do is bounded: streams in work (a reset stream counts until its handler returns), resets
  * and control frames per time window, buffered request bytes, header blocks, and the time a write may make no progress.
@@ -33,6 +35,7 @@ final class H2Connection implements Swept {
     private static final int INITIAL_WINDOW = 65_535;
     private static final long MAX_WINDOW = Integer.MAX_VALUE;
     private static final int CHUNK = H2FrameReader.MAX_FRAME_SIZE;
+    private static final int HIGH_WATER = 4 * CHUNK;
     private static final long BUDGET_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(30);
     private static final int BUDGET = 100;
     private static final int REMEMBERED_STREAMS = 256;
@@ -102,9 +105,10 @@ final class H2Connection implements Swept {
     private long peerStreamWindow = INITIAL_WINDOW;  // guarded by state
     private int connectionUnacknowledged;            // reader thread
     private int lastStreamId;                        // reader thread writes
-    private boolean tableSizeUpdateDue;              // guarded by writing
-    private final byte[] pending = new byte[2 * CHUNK];      // guarded by writing: frames not yet sent
-    private int pendingLength;
+    private boolean tableSizeUpdateDue;              // guarded by outbox
+    private final ConcurrentLinkedQueue<ByteBuffer> outbox = new ConcurrentLinkedQueue<>();     // whole frames, to be sent
+    private final AtomicInteger queued = new AtomicInteger();                                   // their bytes
+    private final byte[] pending = new byte[2 * CHUNK];      // guarded by writing: where they are gathered for one write
     private volatile boolean closed;
     private volatile boolean goingAway;
     private volatile boolean prefaceSeen;
@@ -142,7 +146,7 @@ final class H2Connection implements Swept {
             // a handler stuck writing to a client that does not read would otherwise hold up closing the socket
             if (writing.tryLock()) {
                 try {
-                    flushPending();
+                    drain();
                 } catch (IOException gone) {
                     // the caller closes the socket next
                 } finally {
@@ -460,14 +464,12 @@ final class H2Connection implements Swept {
                 state.unlock();
             }
         }
-        writing.lock();
-        try {
+        synchronized (outbox) {
             // we never use the peer's table, but its decoder still wants to hear that we respect the smaller size
             tableSizeUpdateDue |= smallerTable;
-            write(H2FrameWriter.settingsAck());
-        } finally {
-            unlockWriting();
+            enqueue(H2FrameWriter.settingsAck());
         }
+        flush();
     }
 
     private void reset(H2Frame.Reset r) throws H2Error {
@@ -622,14 +624,10 @@ final class H2Connection implements Swept {
             byte[] body = response.body();
             if (body.length <= CHUNK && reserve(s, body.length)) {   // the common case: one write for both frames
                 finish(s);
-                writing.lock();
-                try {
-                    ByteBuffer headers = H2FrameWriter.headers(s.id, prefixed(block), false, CHUNK);
-                    ByteBuffer data = H2FrameWriter.data(s.id, body, 0, body.length, true);
-                    write(ByteBuffer.allocate(headers.remaining() + data.remaining()).put(headers).put(data).flip());
-                } finally {
-                    unlockWriting();
+                synchronized (outbox) {
+                    enqueue(H2FrameWriter.response(s.id, prefixed(block), body, CHUNK));
                 }
+                flush();
             } else {
                 sendHeaders(s.id, block, false);
                 sendData(s, body, 0, body.length, true);
@@ -768,53 +766,68 @@ final class H2Connection implements Swept {
     // ---- writing
 
     private void send(ByteBuffer frames) throws IOException {
-        writing.lock();
-        try {
-            write(frames);
-        } finally {
-            unlockWriting();
-        }
+        enqueue(frames);
+        flush();
+    }
+
+    private void enqueue(ByteBuffer frames) {
+        queued.addAndGet(frames.remaining());
+        outbox.add(frames);
     }
 
     /**
-     * Caller holds {@code writing}, and gives it up with {@link #unlockWriting}. While others wait to write, frames are only
-     * collected, and the last in line sends them all at once: one system call for many responses on a busy connection, and
-     * no delay on a quiet one.
+     * Sends what is queued, unless another thread is already doing that: it will take these frames too, and the caller does
+     * not wait. So a busy connection needs far fewer system calls than it has responses, and a quiet one sends at once.
+     * Only a queue grown past {@link #HIGH_WATER}, a client reading too slowly, makes callers wait.
      */
-    private void write(ByteBuffer frames) throws IOException {
-        if (pendingLength + frames.remaining() > pending.length) {
-            flushPending();
-            if (frames.remaining() >= pending.length) {
-                toSocket(frames.array(), frames.arrayOffset() + frames.position(), frames.remaining());
-                return;
+    private void flush() throws IOException {
+        if (queued.get() > HIGH_WATER) {
+            writing.lock();
+            try {
+                drain();
+            } finally {
+                writing.unlock();
             }
         }
-        int length = frames.remaining();
-        frames.get(pending, pendingLength, length);
-        pendingLength += length;
-        if (!writing.hasQueuedThreads()) flushPending();
-    }
-
-    /** Every {@code writing.lock()} ends here: whoever finds nobody waiting sends what was collected. */
-    private void unlockWriting() throws IOException {
-        try {
-            if (!writing.hasQueuedThreads()) flushPending();
-        } finally {
-            writing.unlock();
+        // looking again after letting go: something may have been added just as the last holder stopped
+        while (!outbox.isEmpty() && writing.tryLock()) {
+            try {
+                if (working > 0) Thread.yield();      // other streams that are ready to run get to add theirs first
+                drain();
+            } finally {
+                writing.unlock();
+            }
         }
     }
 
-    private void flushPending() throws IOException {
-        int length = pendingLength;
-        if (length == 0) return;
-        pendingLength = 0;
-        toSocket(pending, 0, length);
+    /** Caller holds {@code writing}. */
+    private void drain() throws IOException {
+        int length = 0;
+        for (ByteBuffer next = outbox.poll(); next != null; next = outbox.poll()) {
+            int n = next.remaining();
+            queued.addAndGet(-n);
+            if (length + n > pending.length) {
+                toSocket(pending, 0, length);
+                length = 0;
+            }
+            if (n > pending.length) {
+                toSocket(next.array(), next.arrayOffset() + next.position(), n);
+            } else {
+                next.get(pending, length, n);
+                length += n;
+            }
+        }
+        if (length > 0) toSocket(pending, 0, length);
     }
 
     private void toSocket(byte[] bytes, int offset, int length) throws IOException {
         writeStart = System.nanoTime();
         try {
             wakeups.write(out, bytes, offset, length);
+        } catch (IOException e) {
+            closed = true;
+            abort.run();
+            throw e;
         } finally {
             writeStart = 0;
         }
@@ -830,12 +843,10 @@ final class H2Connection implements Swept {
     }
 
     private void sendHeaders(int streamId, byte[] block, boolean endStream) throws IOException {
-        writing.lock();
-        try {
-            write(H2FrameWriter.headers(streamId, prefixed(block), endStream, CHUNK));
-        } finally {
-            unlockWriting();
+        synchronized (outbox) {          // the block that announces the table size has to be the first one queued after the ack
+            enqueue(H2FrameWriter.headers(streamId, prefixed(block), endStream, CHUNK));
         }
+        flush();
     }
 
     // ---- ending
@@ -856,7 +867,13 @@ final class H2Connection implements Swept {
         signal();
         closingSince = System.nanoTime();
         try {
-            send(H2FrameWriter.goAway(lastStreamId, code));
+            enqueue(H2FrameWriter.goAway(lastStreamId, code));
+            writing.lock();                 // not left to another thread: the socket is closed soon after this returns
+            try {
+                drain();
+            } finally {
+                writing.unlock();
+            }
             byte[] rest = new byte[CHUNK];
             for (int left = 64 * 1024; left > 0; ) {
                 int n = in.read(rest);

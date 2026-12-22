@@ -400,7 +400,7 @@ final class Graph {
         stomp = brokers.size() == 1 ? brokers.getFirst() : null;
         for (Node n : controllers) {
             if (Routes.hasTopic(n.typeElement) && stomp == null) {
-                error(n.element, brokers.isEmpty() ? "@Topic needs a STOMP endpoint: add summer-stomp and @Use(Stomp.class)"
+                error(n.element, brokers.isEmpty() ? "@Topic needs a STOMP endpoint: add @Use(Stomp.class)"
                         : "the application has two STOMP endpoints: keep one");
             }
         }

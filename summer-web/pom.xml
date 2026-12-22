@@ -10,11 +10,15 @@
 
     <artifactId>summer-web</artifactId>
     <name>Summer web</name>
-    <description>Controllers, routing and JSON.</description>
+    <description>Controllers, routing, JSON and STOMP. Jackson and Gson are optional: add the library to use its codec.</description>
 
     <dependencies>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-http</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>io.github.b077as</groupId><artifactId>json77</artifactId><version>${json77.version}</version></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-core</artifactId><version>${project.version}</version></dependency>
+        <!-- optional: an application gets these only by asking for them itself -->
+        <dependency><groupId>tools.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>3.1.8</version><optional>true</optional></dependency>
+        <dependency><groupId>com.google.code.gson</groupId><artifactId>gson</artifactId><version>2.14.0</version><optional>true</optional></dependency>
         <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope></dependency>
     </dependencies>
 </project>

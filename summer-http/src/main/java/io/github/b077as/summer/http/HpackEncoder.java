@@ -2,6 +2,8 @@ package io.github.b077as.summer.http;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Encodes response headers. It refers to the static table only and adds nothing to the peer's dynamic table: a little
@@ -10,15 +12,21 @@ import java.nio.charset.StandardCharsets;
 final class HpackEncoder {
     private HpackEncoder() { }
 
+    /** Name to the 1-based index of its first entry in the static table. */
+    private static final Map<String, Integer> FIRST = new HashMap<>();
+
+    static {
+        for (int i = Hpack.STATIC.length; i > 0; i--) FIRST.put(Hpack.STATIC[i - 1][0], i);
+    }
+
     static void field(ByteArrayOutputStream out, String name, String value) {
-        int nameIndex = 0;
-        for (int i = 0; i < Hpack.STATIC.length; i++) {
-            if (!Hpack.STATIC[i][0].equals(name)) continue;
+        int nameIndex = FIRST.getOrDefault(name, 0);
+        // entries of one name sit next to each other in the table
+        for (int i = nameIndex - 1; i >= 0 && i < Hpack.STATIC.length && Hpack.STATIC[i][0].equals(name); i++) {
             if (Hpack.STATIC[i][1].equals(value)) {
                 integer(out, 0x80, 7, i + 1);
                 return;
             }
-            if (nameIndex == 0) nameIndex = i + 1;
         }
         // "never indexed" tells intermediaries not to put these in a table of theirs either
         boolean sensitive = name.equals("set-cookie") || name.equals("authorization") || name.equals("cookie");

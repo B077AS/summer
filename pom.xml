@@ -13,13 +13,11 @@
     <modules>
         <module>summer-http</module>
         <module>summer-web</module>
+        <module>summer-client</module>
         <module>summer-core</module>
         <module>summer-processor</module>
         <module>summer-starter</module>
         <module>summer-test</module>
-        <module>summer-jackson</module>
-        <module>summer-gson</module>
-        <module>summer-stomp</module>
         <module>summer-bom</module>
         <module>summer-sample</module>
         <module>summer-archetype</module>
