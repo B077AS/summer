@@ -13,6 +13,7 @@ import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.tools.Diagnostic;
 import javax.tools.FileObject;
@@ -47,7 +48,10 @@ public final class SummerProcessor extends AbstractProcessor {
 
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
-        if (!round.processingOver()) misplaced(round);
+        if (!round.processingOver()) {
+            misplaced(round);
+            unscheduled(round);
+        }
         if (done || round.processingOver()) return false;
         Set<TypeElement> found = new LinkedHashSet<>();
         for (Class<? extends Annotation> a : List.of(App.class, Component.class, io.github.b077as.summer.core.Module.class, Config.class)) {
@@ -55,10 +59,10 @@ public final class SummerProcessor extends AbstractProcessor {
                 if (e instanceof TypeElement t) found.add(t);
             }
         }
-        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET)) {
+        for (String annotation : List.of(Routes.CONTROLLER, Routes.SOCKET, ScheduledJobs.PACKAGE + "Job")) {
             TypeElement endpoint = processingEnv.getElementUtils().getAllTypeElements(annotation).stream().findFirst().orElse(null);
             if (endpoint == null) continue;
-            for (Element e : round.getElementsAnnotatedWith(endpoint)) {
+            for (Element e : round.getElementsAnnotatedWith(endpoint)) {   // a @Job method is inside a component found above
                 if (e instanceof TypeElement t) found.add(t);
             }
         }
@@ -122,11 +126,26 @@ public final class SummerProcessor extends AbstractProcessor {
         }
     }
 
+    /** A schedule on a class that is not a component would never run. An abstract class hands it to its subclasses. */
+    private void unscheduled(RoundEnvironment round) {
+        for (Class<? extends Annotation> schedule : ScheduledJobs.SCHEDULES) {
+            TypeElement annotation = typeNamed(schedule.getCanonicalName());
+            if (annotation == null) continue;
+            for (Element e : round.getElementsAnnotatedWith(annotation)) {
+                if (e.getEnclosingElement() instanceof TypeElement owner && !owner.getModifiers().contains(Modifier.ABSTRACT)
+                        && !isSummerType(owner)) {
+                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "nothing would run this: " + owner.getSimpleName()
+                            + " is not a @Component", e);
+                }
+            }
+        }
+    }
+
     private static boolean isSummerType(TypeElement t) {
         return (t.getKind() == ElementKind.CLASS || t.getKind() == ElementKind.RECORD)
                 && (t.getAnnotation(App.class) != null || t.getAnnotation(Component.class) != null || t.getAnnotation(Use.class) != null
                 || t.getAnnotation(Config.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null
-                || Routes.isEndpoint(t));
+                || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null);
     }
 
     private TypeElement typeNamed(String name) {

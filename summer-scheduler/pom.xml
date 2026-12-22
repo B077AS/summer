@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.b077as.summer</groupId>
+        <artifactId>summer-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>summer-scheduler</artifactId>
+    <name>Summer scheduler</name>
+    <description>Repeating and one-off jobs, in memory or in a database shared by a cluster.</description>
+
+    <build>
+        <plugins>
+            <!-- a test starts a second JVM from the test class path, to kill it -->
+            <plugin><artifactId>maven-surefire-plugin</artifactId><configuration><useModulePath>false</useModulePath></configuration></plugin>
+        </plugins>
+    </build>
+
+    <dependencies>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-core</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>io.github.b077as</groupId><artifactId>json77</artifactId><version>${json77.version}</version></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope></dependency>
+        <!-- databases for the store tests; loaded by URL, nothing compiles against them -->
+        <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><version>2.3.232</version><scope>test</scope></dependency>
+        <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.8</version><scope>test</scope></dependency>
+    </dependencies>
+</project>

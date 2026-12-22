@@ -4,6 +4,7 @@ import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.On;
+import io.github.b077as.summer.scheduler.Job;
 import io.github.b077as.summer.core.Order;
 import io.github.b077as.summer.core.PerRequest;
 import io.github.b077as.summer.core.Provide;
@@ -75,6 +76,7 @@ final class Graph {
         for (TypeElement t : all) declare(t);
         applyMissing();
         router();   // before resolving: something may ask for the Handler it provides
+        jobs();     // last: its node starts after every component has, and stops first
         for (Node b : List.copyOf(components)) resolve(b);
         if (!failed) sort();
     }
@@ -89,6 +91,7 @@ final class Graph {
                 continue;
             }
             boolean usable = e.getAnnotation(Component.class) != null || e.getAnnotation(Config.class) != null || Routes.isEndpoint(e)
+                    || e.getAnnotation(Job.class) != null
                     || e.getAnnotation(io.github.b077as.summer.core.Module.class) != null || e.getAnnotation(Use.class) != null;
             if (!usable) error(from, "@Use: " + e.getQualifiedName() + " is not a @Component, @Module or @Config type");
             else if (into.add(e)) imports(e, into);
@@ -112,7 +115,7 @@ final class Graph {
     }
 
     private void declare(TypeElement t) {
-        boolean component = t.getAnnotation(Component.class) != null || Routes.isEndpoint(t);
+        boolean component = t.getAnnotation(Component.class) != null || Routes.isEndpoint(t) || t.getAnnotation(Job.class) != null;
         boolean module = t.getAnnotation(io.github.b077as.summer.core.Module.class) != null;
         if (t.getAnnotation(Config.class) != null) {
             if (component || module) error(t, "@Config types are bound from properties: they cannot also be a @Component or @Module");
@@ -380,6 +383,42 @@ final class Graph {
     boolean guarded;
 
 
+    /** If there are jobs, adds the {@code JobRunner} that lists and starts them. */
+    private void jobs() {
+        TypeElement runner = elements.getTypeElement(ScheduledJobs.PACKAGE + "JobRunner");
+        TypeElement engine = elements.getTypeElement(ScheduledJobs.PACKAGE + "Jobs");
+        Node node = new Node();
+        Map<String, ScheduledJobs.Found> names = new HashMap<>();
+        for (Node n : components) {
+            if (n.kind != Node.Kind.COMPONENT) continue;
+            List<ScheduledJobs.Found> found = ScheduledJobs.of(this, n);
+            if (found.isEmpty()) continue;
+            if (n.scope != Node.Scope.SINGLETON) error(n.element, "a component with jobs is a singleton");
+            for (ScheduledJobs.Found job : found) {
+                if (names.put(job.name(), job) != null) {
+                    error(job.method() == null ? n.element : job.method(), "two jobs are named " + job.name() + ": give one a @Job(\"...\") name");
+                }
+            }
+            node.controllers.add(n);
+            node.jobs.addAll(found);
+        }
+        if (node.jobs.isEmpty()) return;
+        List<Node> engines = engine == null ? List.of() : candidates(engine.asType());
+        if (engines.size() != 1) {
+            error(node.controllers.getFirst().element, "nothing would run these jobs: add @Use(Scheduler.class)");
+            return;
+        }
+        node.kind = Node.Kind.JOBS;
+        node.element = app;
+        node.typeElement = runner;
+        node.type = runner.asType();
+        node.name = "jobRunner";
+        Node.Dep dep = new Node.Dep(Node.Need.INSTANCE, engine.asType(), null);
+        dep.resolved.add(engines.getFirst());
+        node.deps.add(dep);
+        components.add(node);
+    }
+
     /** If there are controllers, adds the {@code Router} that serves them: the application's {@code Handler}. */
     private void router() {
         List<Node> controllers = new ArrayList<>();
@@ -502,7 +541,7 @@ final class Graph {
     // ------------------------------------------------------------------ resolution
 
     private void resolve(Node b) {
-        if (b.kind == Node.Kind.CONFIG || b.kind == Node.Kind.ROUTER) return;
+        if (b.kind == Node.Kind.CONFIG || b.kind == Node.Kind.ROUTER || b.kind == Node.Kind.JOBS) return;
         for (VariableElement p : b.callable.getParameters()) {
             Node.Dep d = dependency(b, p);
             if (d != null) b.deps.add(d);

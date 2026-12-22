@@ -16,6 +16,7 @@
         <module>summer-security</module>
         <module>summer-client</module>
         <module>summer-core</module>
+        <module>summer-scheduler</module>
         <module>summer-processor</module>
         <module>summer-starter</module>
         <module>summer-test</module>

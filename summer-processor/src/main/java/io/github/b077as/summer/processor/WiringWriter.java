@@ -179,7 +179,9 @@ final class WiringWriter {
 
     private void init(Node b, String type) {
         methods.append("\n    private void init_").append(b.field).append('(').append(CORE).append("Container c, ").append(type).append(" component) {\n");
-        for (Node controller : b.controllers) {
+        boolean routing = b.kind != Node.Kind.JOBS;
+        if (!routing) jobs(b);
+        for (Node controller : routing ? b.controllers : List.<Node>of()) {
             String method = "routes_" + controller.field;
             String condition = condition(controller);
             methods.append(condition.isEmpty() ? "        " : "        if (" + condition + ") ").append(method).append("(component);\n");
@@ -201,11 +203,29 @@ final class WiringWriter {
         }
         methods.append("    }\n");
         routes.resolvers.putAll(b.resolvers);
-        for (Node controller : b.controllers) {
+        for (Node controller : routing ? b.controllers : List.<Node>of()) {
             methods.append("\n    /** ").append(controller.describe()).append(" */\n    private void routes_").append(controller.field)
                     .append('(').append(type).append(" router) {\n").append(routes.register(controller)).append("    }\n");
             methods.append(routes.validators.take());
         }
+    }
+
+    /** Lists the jobs with the runner, then has it start once everything else has. */
+    private void jobs(Node runner) {
+        for (ScheduledJobs.Found job : runner.jobs) {
+            String condition = condition(job.component());
+            methods.append(condition.isEmpty() ? "        " : "        if (" + condition + ") ");
+            if (job.method() == null) {
+                hints.add(job.data());
+                methods.append("component.oneShot(").append(quote(job.name())).append(", ").append(type(job.data())).append(".class, ")
+                        .append(job.options()).append(", ").append(job.component().field).append(");\n");
+            } else {
+                methods.append("component.repeat(").append(quote(job.name())).append(", ").append(quote(job.schedule())).append(", ")
+                        .append(job.options()).append(", ").append(job.component().field).append("::").append(job.method().getSimpleName())
+                        .append(");\n");
+            }
+        }
+        methods.append("        c.onStart(\"jobs\", component::start);\n        c.onStop(component, component::stop);\n");
     }
 
     private void close(Node b, String type) {
@@ -227,7 +247,9 @@ final class WiringWriter {
             args.add("container.settings().under(\"json77\")");
             args.add("container.settings().under(\"web\")");
         }
-        if (b.kind == Node.Kind.COMPONENT || b.kind == Node.Kind.ROUTER) return "new " + type(graph.types.erasure(b.type)) + args;
+        if (b.kind == Node.Kind.COMPONENT || b.kind == Node.Kind.ROUTER || b.kind == Node.Kind.JOBS) {
+            return "new " + type(graph.types.erasure(b.type)) + args;
+        }
         String owner = b.module == null
                 ? type(graph.types.erasure(b.element.getEnclosingElement().asType()))
                 : b.module.field;

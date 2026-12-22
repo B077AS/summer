@@ -1,0 +1,51 @@
+package io.github.b077as.summer.scheduler;
+
+import java.sql.Connection;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Where jobs are kept. All that happens to a job is decided by {@link Jobs}; a store only reads rows and writes them on
+ * condition that nobody else has, which is all a cluster needs.
+ */
+public interface JobStore {
+
+    /**
+     * This store writing through a connection the caller holds, so that the writes are part of its transaction.
+     *
+     * @throws UnsupportedOperationException if this store is not a database
+     */
+    default JobStore on(Connection connection) {
+        throw new UnsupportedOperationException("to join a transaction the jobs must be in the database: add @Use(JdbcSchedule.class)");
+    }
+
+    /** The one clock all instances go by. */
+    Instant now();
+
+    Optional<JobRow> read(String name, String key);
+
+    /** False if there is such a row already. */
+    boolean insert(JobRow row);
+
+    /** Writes the row if the stored one still has {@code row.version()}, and raises the version. */
+    boolean replace(JobRow row);
+
+    /** Deletes the row if it still has {@code row.version()}. */
+    boolean delete(JobRow row);
+
+    /** The rows with an empty key of these jobs. */
+    List<JobRow> controls(Collection<String> names);
+
+    /** Rows of these jobs that are due and {@link JobRow#free free}, earliest first. */
+    List<JobRow> due(Collection<String> names, Instant now, int limit);
+
+    /** The first moment after {@code now} at which something becomes due or a lease runs out. */
+    Optional<Instant> nextDue(Collection<String> names, Instant now);
+
+    List<JobRow> rows(String name);
+
+    /** Moves every row of one name to another, unless the new name has rows. */
+    void rename(String from, String to);
+}

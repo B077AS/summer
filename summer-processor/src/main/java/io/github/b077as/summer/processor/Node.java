@@ -12,7 +12,7 @@ import java.util.Set;
 
 /** A node of the dependency graph. Identity semantics on purpose: the graph has back references. */
 final class Node {
-    enum Kind { COMPONENT, PROVIDE, CONFIG, ROUTER }
+    enum Kind { COMPONENT, PROVIDE, CONFIG, ROUTER, JOBS }
 
     enum Scope { SINGLETON, LAZY, EACH, REQUEST }
 
@@ -68,7 +68,9 @@ final class Node {
     final List<ExecutableElement> starts = new ArrayList<>();
     final List<ExecutableElement> stops = new ArrayList<>();
     final List<ExecutableElement> listeners = new ArrayList<>();
-    /** For the router: the controllers whose routes it serves. */
+    /** For the job runner: what it registers. */
+    final List<ScheduledJobs.Found> jobs = new ArrayList<>();
+    /** For the router: the controllers whose routes it serves. For the job runner: the components with jobs. */
     final List<Node> controllers = new ArrayList<>();
     /** For the router: resolvers by the erased name of the type they supply. */
     final java.util.Map<String, Node> resolvers = new java.util.TreeMap<>();
