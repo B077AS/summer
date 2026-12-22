@@ -1,0 +1,18 @@
+package io.github.b077as.summer.security;
+
+import io.github.b077as.summer.http.Status;
+import io.github.b077as.summer.web.HttpError;
+
+/** 429: too many failed logins. */
+public class TooManyAttempts extends HttpError {
+    private static final long serialVersionUID = 1L;
+
+    private final long retrySeconds;
+
+    TooManyAttempts(long retrySeconds) {
+        super(Status.TOO_MANY_REQUESTS, "too many failed logins, try again later");
+        this.retrySeconds = retrySeconds;
+    }
+
+    public long retrySeconds() { return retrySeconds; }
+}

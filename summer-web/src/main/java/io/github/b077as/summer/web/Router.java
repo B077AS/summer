@@ -4,6 +4,7 @@ import io.github.b077as.json.Json77;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Handler;
 import io.github.b077as.summer.http.Method;
+import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.Status;
 
@@ -32,7 +33,7 @@ public final class Router implements Handler {
         void handle(E thrown, Call call) throws Exception;
     }
 
-    private record Endpoint(List<String> variables, Route route) { }
+    private record Endpoint(List<String> variables, Access access, Route route) { }
 
     private static final class Node {
         final Map<String, Node> fixed = new HashMap<>();
@@ -47,18 +48,21 @@ public final class Router implements Handler {
     final WebOptions options;
     private final StaticFiles files;
     final JsonCodec json;
+    private final Guard guard;   // null without summer-security
 
     /**
      * @param codec    a replacement for json77, if the application has one
      * @param mapper   the application's own {@code Json77}, if it provides one
      * @param filters  run around every request, in this order
      * @param codecs   body formats besides JSON
+     * @param guard    decides who may call what, if the application has one
      * @param settings the {@code json77.*} properties, used to build one otherwise
      * @param web      the {@code web.*} properties
      */
     public Router(Optional<JsonCodec> codec, Optional<Json77> mapper, List<Filter> filters, List<BodyCodec> codecs,
-                  Map<String, String> settings, Map<String, String> web) {
+                  Optional<Guard> guard, Map<String, String> settings, Map<String, String> web) {
         this.filters = List.copyOf(filters);
+        this.guard = guard.orElse(null);
         this.codecs = List.copyOf(codecs);
         this.options = WebOptions.of(web);
         this.files = options.staticDirectory() == null ? null : new StaticFiles(options.staticDirectory(), options.staticCache());
@@ -66,6 +70,14 @@ public final class Router implements Handler {
     }
 
     public void add(Method method, String path, Route route) {
+        add(method, path, Access.UNSAID, route);
+    }
+
+    public void add(Method method, String path, Access access, Route route) {
+        // without a guard nothing would enforce it: refusing to start is better than serving it open
+        if (guard == null && (access.login() || !access.roles().isEmpty() || !access.permission().isEmpty())) {
+            throw new IllegalStateException(method + " " + path + " restricts its callers, and nothing enforces that: @Use(Security.class)");
+        }
         Node node = root;
         List<String> variables = new ArrayList<>();
         for (String segment : path.substring(1).split("/", -1)) {
@@ -77,14 +89,26 @@ public final class Router implements Handler {
                 node = node.fixed.computeIfAbsent(segment, k -> new Node());
             }
         }
-        if (node.endpoints.put(method, new Endpoint(List.copyOf(variables), route)) != null) {
+        if (node.endpoints.put(method, new Endpoint(List.copyOf(variables), access, route)) != null) {
             throw new IllegalStateException("two routes for " + method + " " + path);
         }
+        if (guard != null) guard.declare(method, path, access);
     }
 
     /** A WebSocket endpoint at {@code path}. */
     public void socket(String path, SocketHandler handler) {
-        add(Method.GET, path, call -> call.response().webSocket(handler));
+        socket(path, Access.UNSAID, handler);
+    }
+
+    /** As {@link #socket(String, SocketHandler)}; {@code access} is checked on the opening request. */
+    public void socket(String path, Access access, SocketHandler handler) {
+        add(Method.GET, path, access, call -> call.response().webSocket(guard == null ? handler
+                : guard.protect(handler, call.request(), access, segments(call.request()))));
+    }
+
+    /** Asks the {@link Guard} about something that is not a route, such as a STOMP destination. */
+    public void check(Access access, String path) throws Exception {
+        if (guard != null) guard.check(access, path.substring(1).split("/", -1));
     }
 
     public <E extends Exception> void onError(Class<E> type, ErrorRoute<E> route) {
@@ -96,7 +120,11 @@ public final class Router implements Handler {
     @Override public void handle(Exchange exchange) throws Exception {
         if (Cors.handle(options, exchange)) return;   // a preflight carries no credentials, so no filter sees it
         try {
-            filter(exchange, 0);
+            if (guard == null) {
+                filter(exchange, 0);
+            } else {
+                guard.around(exchange, segments(exchange.request()), () -> filter(exchange, 0));
+            }
         } catch (Exception e) {
             failed(exchange, e);
         }
@@ -143,21 +171,30 @@ public final class Router implements Handler {
         return null;
     }
 
-    private void dispatch(Exchange exchange) throws Exception {
-        String raw = exchange.request().rawPath();
+    private static String[] segments(Request request) {
+        String raw = request.rawPath();
         if (!raw.startsWith("/")) throw new NotFound("no such resource");
         String[] segments = raw.substring(1).split("/", -1);
         for (int i = 0; i < segments.length; i++) {
             segments[i] = Urls.decode(segments[i], false);
             if (segments[i].equals(".") || segments[i].equals("..")) throw new BadRequest("dot segments are not allowed");
         }
+        return segments;
+    }
+
+    private void dispatch(Exchange exchange) throws Exception {
+        String[] segments = segments(exchange.request());
         Method method = exchange.request().method() == Method.HEAD ? Method.GET : exchange.request().method();
         List<String> allowed = new ArrayList<>(0);
         List<String> values = new ArrayList<>(2);
         Endpoint endpoint = find(root, segments, 0, method, values, allowed);
         if (endpoint == null) {
             if (allowed.isEmpty()) {
-                if (files != null && method == Method.GET && files.serve(exchange, segments)) return;
+                if (files != null && method == Method.GET) {
+                    // before looking for the file, so a stranger does not learn which ones exist
+                    if (guard != null) guard.check(Access.UNSAID, segments);
+                    if (files.serve(exchange, segments, guard)) return;
+                }
                 throw new NotFound("no such resource");
             }
             exchange.response().setHeader("Allow", String.join(", ", new TreeSet<>(allowed)));
@@ -165,6 +202,7 @@ public final class Router implements Handler {
         }
         Map<String, String> variables = new HashMap<>();
         for (int i = 0; i < values.size(); i++) variables.put(endpoint.variables().get(i), values.get(i));
+        if (guard != null) guard.check(endpoint.access(), segments);
         endpoint.route().handle(new Call(exchange, variables, this));
     }
 

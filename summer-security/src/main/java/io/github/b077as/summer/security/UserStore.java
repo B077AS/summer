@@ -1,0 +1,26 @@
+package io.github.b077as.summer.security;
+
+import java.util.Optional;
+
+/**
+ * Where the application's users are. The one thing to write for logins:
+ *
+ * <pre>{@code
+ * @Component class Accounts implements UserStore {
+ *     public Optional<Account> byId(String id)       { return repo.findById(id); }
+ *     public Optional<Account> byLogin(String email) { return repo.findByEmail(email); }
+ * }
+ * }</pre>
+ */
+public interface UserStore {
+    Optional<? extends User> byId(String id);
+
+    /** By what is typed into the login form. */
+    Optional<? extends User> byLogin(String login);
+
+    /**
+     * Called after a login whose stored hash is weaker than what {@link Passwords#hash} makes today, with a new hash of the
+     * same password. Save it to move old accounts over; the default keeps the old one.
+     */
+    default void rehashed(User user, String hash) { }
+}

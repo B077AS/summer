@@ -31,8 +31,30 @@ public final class TestClient {
 
     private final Transport transport;
 
-    private TestClient(Transport transport) {
+    private final boolean inProcess;
+
+    private TestClient(Transport transport, boolean inProcess) {
         this.transport = transport;
+        this.inProcess = inProcess;
+    }
+
+    /**
+     * A client whose requests come from a logged-in user with these roles, without going through any
+     * {@code Authenticator}. Needs {@code summer-security}, and requests in process (no {@code server = true}).
+     */
+    public TestClient asUser(String id, String... roles) {
+        if (!inProcess) throw new IllegalStateException("asUser works in process only: over a connection, send real credentials");
+        var user = io.github.b077as.summer.security.User.of(id, roles);
+        Transport plain = transport;
+        return new TestClient((method, target, headers, body) -> {
+            TestResponse[] response = new TestResponse[1];
+            try {
+                io.github.b077as.summer.security.Auth.as(user, () -> response[0] = plain.send(method, target, headers, body));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            return response[0];
+        }, true);
     }
 
     /** Hands requests to the application's handler: no socket, no parsing. */
@@ -52,7 +74,7 @@ public final class TestClient {
             for (int i = 0; i < headers.size(); i++) call.header(headers.nameAt(i), headers.valueAt(i));
             InProcess.Result result = call.send(scoped);
             return new TestResponse(result.status(), result.headers(), result.body());
-        });
+        }, true);
     }
 
     /** Talks to a server on this machine. */
@@ -76,7 +98,7 @@ public final class TestClient {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(e);
             }
-        });
+        }, false);
     }
 
     public Request get(String target) { return request(Method.GET, target); }

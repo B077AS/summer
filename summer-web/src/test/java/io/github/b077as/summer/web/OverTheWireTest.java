@@ -24,7 +24,7 @@ class OverTheWireTest {
 
     @Test void staticAnswersAreFramedSoThatTheConnectionCanBeReused() throws Exception {
         Files.writeString(dir.resolve("a.txt"), "0123456789");
-        Router router = new Router(Optional.empty(), Optional.empty(), List.of(), List.of(), Map.of(), Map.of("static.dir", dir.toString()));
+        Router router = new Router(Optional.empty(), Optional.empty(), List.of(), List.of(), Optional.empty(), Map.of(), Map.of("static.dir", dir.toString()));
         router.add(Method.GET, "/hello", call -> call.text("hello"));
         try (HttpServer server = HttpServer.start(ServerConfig.builder().host("127.0.0.1").port(0).build(), router);
              Socket socket = new Socket("127.0.0.1", server.port())) {

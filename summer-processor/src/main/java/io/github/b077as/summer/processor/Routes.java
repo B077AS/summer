@@ -29,6 +29,7 @@ final class Routes {
     static final String ROUTER = WEB + "Router";
     static final String SOCKET = WEB + "Socket";
     static final String STOMP = "io.github.b077as.summer.stomp.Stomp";
+    static final String SECURITY = "io.github.b077as.summer.security.";
     static final String TOPIC = "io.github.b077as.summer.stomp.Topic";
 
     static boolean isTopic(ExecutableElement method) { return annotation(method, TOPIC) != null; }
@@ -113,6 +114,42 @@ final class Routes {
         return out.toString();
     }
 
+    /**
+     * The access argument of a registration, with its comma, or nothing if no annotation speaks. A method's annotations
+     * replace those of its class.
+     */
+    private String access(TypeElement type, ExecutableElement method) {
+        Element at = method != null && restricts(method) ? method : type;
+        if (!restricts(at)) return "";
+        AnnotationMirror open = annotation(at, SECURITY + "Public");
+        AnnotationMirror allow = annotation(at, SECURITY + "Allow");
+        AnnotationMirror can = annotation(at, SECURITY + "Can");
+        if (open != null && (allow != null || can != null)) {
+            graph.error(at, "@Public opens to anyone: it cannot be combined with @Allow or @Can");
+            return "";
+        }
+        if (!graph.guarded) graph.error(at, "nothing enforces this annotation: add @Use(Security.class) to the application");
+        if (open != null) return WEB + "Access.PUBLIC, ";
+        String permission = can == null ? "" : value(can);
+        if (can != null && permission.isBlank()) graph.error(at, "@Can names a permission");
+        StringBuilder out = new StringBuilder(WEB + "Access.allow(").append(WiringWriter.quote(permission));
+        if (allow != null) {
+            for (var entry : allow.getElementValues().values()) {
+                for (Object role : (List<?>) entry.getValue()) {
+                    String name = String.valueOf(((javax.lang.model.element.AnnotationValue) role).getValue());
+                    if (name.isBlank()) graph.error(at, "@Allow names roles: a blank one is a mistake");
+                    out.append(", ").append(WiringWriter.quote(name));
+                }
+            }
+        }
+        return out.append("), ").toString();
+    }
+
+    private static boolean restricts(Element e) {
+        return annotation(e, SECURITY + "Public") != null || annotation(e, SECURITY + "Allow") != null
+                || annotation(e, SECURITY + "Can") != null;
+    }
+
     /** A {@code @Topic} method as a registration on the application's STOMP endpoint. */
     private void topic(Node holder, ExecutableElement method, StringBuilder out) {
         if (!callable(method, "a @Topic")) return;
@@ -142,9 +179,13 @@ final class Routes {
         String previous = taken.putIfAbsent("SEND " + destination, holder.typeElement.getSimpleName().toString());
         if (previous != null) graph.error(method, "two @Topic methods for " + destination + ": " + previous + " and " + holder.typeElement.getSimpleName());
         if (graph.stomp == null) return;            // reported once, for the application
+        String access = access(holder.typeElement, method);
+        String check = !graph.guarded ? "" : "router.check("
+                + (access.isEmpty() ? WEB + "Access.UNSAID" : access.substring(0, access.length() - 2)) + ", "
+                + WiringWriter.quote(destination) + "); ";
         out.append("        ").append(graph.stomp.field).append(".on(").append(WiringWriter.quote(destination)).append(", ")
-                .append(graph.types.erasure(message)).append(".class, (message, request) -> ").append(holder.field).append('.')
-                .append(method.getSimpleName()).append(arguments).append(");\n");
+                .append(graph.types.erasure(message)).append(".class, (message, request) -> { ").append(check).append(holder.field)
+                .append('.').append(method.getSimpleName()).append(arguments).append("; });\n");
     }
 
     /** A {@code @Socket} component as a registration on {@code router}. */
@@ -157,7 +198,12 @@ final class Routes {
         else {
             String previous = taken.putIfAbsent("GET" + (path.equals("/") ? "/" : path), type.getSimpleName().toString());
             if (previous != null) graph.error(type, "two routes for GET " + path + ": " + previous + " and " + type.getSimpleName());
-            out.append("        router.socket(").append(WiringWriter.quote(path)).append(", ").append(holder.field).append(");\n");
+            out.append("        router.socket(").append(WiringWriter.quote(path)).append(", ").append(access(type, null))
+                    .append(holder.field).append(");\n");
+            if (graph.guarded && isA(type.asType(), STOMP)) {
+                out.append("        ").append(holder.field).append(".authorize(destination -> router.check(")
+                        .append(WEB + "Access.UNSAID, destination));\n");
+            }
         }
     }
 
@@ -288,7 +334,7 @@ final class Routes {
             statement = "call.json(" + invocation + ");";
         }
         out.append("        router.add(").append(HTTP).append("Method.").append(verb).append(", ").append(WiringWriter.quote(path))
-                .append(", call -> {\n            ").append(statement).append("\n        });\n");
+                .append(", ").append(access(controller.typeElement, method)).append("call -> {\n            ").append(statement).append("\n        });\n");
     }
 
     /** The expression that supplies one parameter of a route, or null after reporting why there is none. */

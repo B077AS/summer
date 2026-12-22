@@ -13,6 +13,7 @@
     <modules>
         <module>summer-http</module>
         <module>summer-web</module>
+        <module>summer-security</module>
         <module>summer-client</module>
         <module>summer-core</module>
         <module>summer-processor</module>

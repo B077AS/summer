@@ -12,6 +12,7 @@ import javax.annotation.processing.SupportedAnnotationTypes;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
 import javax.tools.Diagnostic;
 import javax.tools.FileObject;
@@ -46,6 +47,7 @@ public final class SummerProcessor extends AbstractProcessor {
 
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        if (!round.processingOver()) misplaced(round);
         if (done || round.processingOver()) return false;
         Set<TypeElement> found = new LinkedHashSet<>();
         for (Class<? extends Annotation> a : List.of(App.class, Component.class, io.github.b077as.summer.core.Module.class, Config.class)) {
@@ -102,6 +104,22 @@ public final class SummerProcessor extends AbstractProcessor {
             processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot write the wiring: " + e.getMessage(), app);
         }
         return false;
+    }
+
+    /** A security annotation where no route would carry it protects nothing, so it must not compile. */
+    private void misplaced(RoundEnvironment round) {
+        for (String name : List.of("Public", "Allow", "Can")) {
+            TypeElement annotation = typeNamed(Routes.SECURITY + name);
+            if (annotation == null) continue;
+            for (Element e : round.getElementsAnnotatedWith(annotation)) {
+                boolean onRoute = e instanceof ExecutableElement method
+                        && (Routes.isRoute(method) && Routes.isController(method.getEnclosingElement()) || Routes.isTopic(method));
+                if (!onRoute && !(e instanceof TypeElement && Routes.isEndpoint(e))) {
+                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@" + name + " works on a @Controller, a @Socket "
+                            + "or a route method; here it would protect nothing. In other code call Auth.require(role)", e);
+                }
+            }
+        }
     }
 
     private static boolean isSummerType(TypeElement t) {

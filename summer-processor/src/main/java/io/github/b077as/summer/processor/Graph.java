@@ -376,6 +376,8 @@ final class Graph {
     // ------------------------------------------------------------------ routes
     /** The application's STOMP endpoint, if it has one: where {@code @Topic} methods are registered. */
     Node stomp;
+    /** Whether something enforces what routes say about their callers. */
+    boolean guarded;
 
 
     /** If there are controllers, adds the {@code Router} that serves them: the application's {@code Handler}. */
@@ -394,7 +396,13 @@ final class Graph {
             }
             controllers.add(n);
         }
-        if (controllers.isEmpty()) return;
+        if (controllers.isEmpty()) {
+            TypeElement guard = elements.getTypeElement(Routes.WEB + "Guard");
+            if (guard != null) for (Node n : candidates(guard.asType())) {
+                error(app, "the application has a Guard (" + n.describe() + ") and no @Controller: nothing would be protected");
+            }
+            return;
+        }
         TypeElement broker = elements.getTypeElement(Routes.STOMP);
         List<Node> brokers = broker == null ? List.of() : controllers.stream().filter(n -> types.isAssignable(n.type, broker.asType())).toList();
         stomp = brokers.size() == 1 ? brokers.getFirst() : null;
@@ -445,6 +453,19 @@ final class Graph {
             }
             router.deps.add(dep);
         }
+        TypeElement guard = elements.getTypeElement(Routes.WEB + "Guard");
+        Node.Dep guardDep = new Node.Dep(Node.Need.OPTIONAL, guard.asType(), null);
+        List<Node> guards = candidates(guard.asType());
+        if (guards.size() > 1) error(guards.get(1).element, "only one Guard component can protect the routes");
+        if (!guards.isEmpty()) {
+            Node first = guards.getFirst();
+            guardDep.resolved.add(first);
+            if (first.scope != Node.Scope.SINGLETON || !first.conditions.isEmpty()) {
+                error(first.element, "a Guard is an unconditional singleton: a missing one would leave the routes open");
+            }
+        }
+        guarded = !guards.isEmpty();
+        router.deps.add(guardDep);
         resolvers(router);
         components.add(router);
     }

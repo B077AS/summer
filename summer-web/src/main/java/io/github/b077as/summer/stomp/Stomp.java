@@ -4,6 +4,7 @@ import io.github.b077as.json.Json77;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.WebSocket;
+import io.github.b077as.summer.web.HttpError;
 import io.github.b077as.summer.web.JsonCodec;
 import io.github.b077as.summer.web.Socket;
 
@@ -35,6 +36,12 @@ public class Stomp implements SocketHandler {
         void receive(T message, Request request) throws Exception;
     }
 
+    /** Decides whether the caller may subscribe to a destination; throws if not. */
+    @FunctionalInterface
+    public interface Subscriptions {
+        void check(String destination) throws Exception;
+    }
+
     private record Destination<T>(Class<T> type, Receiver<T> receiver) {
         void receive(Object message, Request request) throws Exception {
             receiver.receive(type.cast(message), request);
@@ -51,6 +58,7 @@ public class Stomp implements SocketHandler {
     private final Map<WebSocket, Session> sessions = new ConcurrentHashMap<>();
     private final Map<String, Map<WebSocket, List<String>>> topics = new ConcurrentHashMap<>();
     private final AtomicLong messages = new AtomicLong();
+    private Subscriptions allowed = destination -> { };
 
     public Stomp(Optional<JsonCodec> codec) {
         this.json = codec.orElseGet(Stomp::json77);
@@ -72,6 +80,11 @@ public class Stomp implements SocketHandler {
         if (destinations.put(destination, new Destination<>(type, receiver)) != null) {
             throw new IllegalStateException("two @Topic methods for " + destination);
         }
+    }
+
+    /** Called by the generated wiring when something protects the application. */
+    public void authorize(Subscriptions check) {
+        this.allowed = check;
     }
 
     /** Publishes to everyone following {@code destination}: a {@code String} as it is, anything else as JSON. */
@@ -138,6 +151,12 @@ public class Stomp implements SocketHandler {
                     error(socket, "SUBSCRIBE needs an id and a destination under " + TOPICS);
                     return;
                 }
+                try {
+                    allowed.check(destination);
+                } catch (HttpError refused) {
+                    error(socket, "not allowed");
+                    return;
+                }
                 if (session.subscriptions.size() >= MAX_SUBSCRIPTIONS || session.subscriptions.putIfAbsent(id, destination) != null) {
                     error(socket, "too many subscriptions, or an id used twice");
                     return;
@@ -169,6 +188,9 @@ public class Stomp implements SocketHandler {
                 }
                 try {
                     destination.receive(message, socket.request());
+                } catch (HttpError refused) {
+                    error(socket, "not allowed");
+                    return;
                 } catch (Exception e) {
                     LOG.log(System.Logger.Level.WARNING, "@Topic method failed", e);
                     error(socket, "the message could not be handled");

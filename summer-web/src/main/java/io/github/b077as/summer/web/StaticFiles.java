@@ -11,6 +11,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -46,9 +49,10 @@ final class StaticFiles {
     }
 
     /** False if there is no such file. */
-    boolean serve(Exchange exchange, String[] segments) throws IOException {
+    boolean serve(Exchange exchange, String[] segments, Guard guard) throws Exception {
         Path file = resolve(segments);
         if (file == null) return false;
+        if (guard != null) checkRealName(guard, segments, file);
         BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
         long size = attributes.size();
         String tag = "W/\"" + Long.toHexString(size) + "-" + Long.toHexString(attributes.lastModifiedTime().toMillis()) + "\"";
@@ -102,6 +106,18 @@ final class StaticFiles {
             }
         });
         return true;
+    }
+
+    /**
+     * A file can answer to names other than its own: another case on Windows and macOS, a short name, a link. The rules for
+     * its real path apply too.
+     */
+    private void checkRealName(Guard guard, String[] segments, Path file) throws Exception {
+        List<String> real = new ArrayList<>();
+        for (Path part : root.relativize(file)) real.add(part.toString());
+        List<String> asked = new ArrayList<>(Arrays.asList(segments));
+        if (asked.getLast().isEmpty()) asked.set(asked.size() - 1, "index.html");
+        if (!real.equals(asked)) guard.check(Access.UNSAID, real.toArray(String[]::new));
     }
 
     private static boolean matches(String header, String tag) {
