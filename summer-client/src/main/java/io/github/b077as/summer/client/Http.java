@@ -1,6 +1,7 @@
 package io.github.b077as.summer.client;
 
 import io.github.b077as.json.Json77;
+import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.http.Headers;
 import io.github.b077as.summer.web.JsonCodec;
 
@@ -31,6 +32,10 @@ import java.util.Objects;
  * Repo repo = github.get("/repos/octocat/hello-world").send().json(Repo.class);
  * }</pre>
  * <p>
+ * A client built while components are being wired uses the application's {@link Transport.Factory} and {@link JsonCodec}
+ * components ({@code @Use(OkHttpTransport.class)}, {@code @Use(JacksonCodec.class)}); {@code transport(...)} and
+ * {@code json(...)} override them. One built later, inside a request for example, gets the JDK's client and json77.
+ * <p>
  * Calls block, which is what a virtual thread is for. Redirects are not followed, so credentials never travel to a host
  * that was not named here; a path cannot change the host either.
  */
@@ -47,7 +52,7 @@ public final class Http implements AutoCloseable {
         defaults = b.headers;
         timeout = b.timeout;
         maxResponseBytes = b.maxResponseBytes;
-        json = b.json != null ? b.json : json77();
+        json = b.json != null ? b.json : Container.current(JsonCodec.class).orElseGet(Http::json77);
         this.transport = transport;
     }
 
@@ -82,7 +87,7 @@ public final class Http implements AutoCloseable {
     public static final class Builder {
         private final URI base;
         private final Headers headers = new Headers();
-        private Transport.Factory factory = JdkTransport::new;
+        private Transport.Factory factory;
         private Duration connectTimeout = Duration.ofSeconds(5);
         private Duration timeout = Duration.ofSeconds(30);
         private int maxResponseBytes = 10 << 20;
@@ -167,7 +172,9 @@ public final class Http implements AutoCloseable {
                     throw new IllegalArgumentException("unusable key store: " + e.getMessage(), e);
                 }
             }
-            return new Http(this, factory.create(new Transport.Settings(connectTimeout, version, tls, trust)));
+            Transport.Factory chosen = factory != null ? factory
+                    : Container.current(Transport.Factory.class).orElse(JdkTransport::new);
+            return new Http(this, chosen.create(new Transport.Settings(connectTimeout, version, tls, trust)));
         }
 
         private static Duration positive(Duration d) {

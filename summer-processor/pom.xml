@@ -32,6 +32,7 @@
             <scope>test</scope>
         </dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-web</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-client</artifactId><version>${project.version}</version><scope>test</scope></dependency>
     </dependencies>
 
     <build>

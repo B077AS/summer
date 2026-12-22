@@ -51,8 +51,11 @@ public final class Summer {
             }
             Container c = new Container(settings);
             try {
-                wiring.wire(c);
-                c.start();
+                c.within(() -> {
+                    wiring.wire(c);
+                    c.start();
+                    return null;
+                });
             } catch (RuntimeException | Error e) {
                 c.close();
                 throw e;

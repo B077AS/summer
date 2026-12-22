@@ -52,6 +52,42 @@ class WiringTest {
         }
     }
 
+    @Test void clientsUseTheApplicationsTransportWhereverTheyAreBuilt() throws Exception {
+        String client = "io.github.b077as.summer.client.";
+        String build = client + "Http.to(\"http://localhost\").build()";
+        Compile c = compile(
+                // named so that the clients come first unless the wiring orders the transport before them
+                "@Component public class Zulu implements " + client + "Transport.Factory { private final Log log;"
+                        + " public Zulu(Log log) { this.log = log; } public " + client + "Transport create(" + client
+                        + "Transport.Settings s) { log.add(\"mine\"); return new " + client + "Transport() {"
+                        + " public Received exchange(" + client + "Transport.Sent r) { return null; } public void close() { } }; } }",
+                "@Component public class Api { public Api() { " + build + ".close(); } }",
+                "public class Later { }",
+                "@Module public class Clients { @Provide(lazy = true) public Later later() { " + build + ".close(); return new Later(); } }",
+                "@Component public class User implements java.util.function.Supplier<Object> { private final Provider<Later> later;"
+                        + " public User(Provider<Later> later) { this.later = later; } public Object get() { return later.get(); } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            @SuppressWarnings("unchecked") List<String> lines = (List<String>) c.value(app, "t.Log");
+            assertEquals(List.of("mine"), lines);
+            c.value(app, "t.User");
+            assertEquals(List.of("mine", "mine"), lines);
+        }
+    }
+
+    @Test void clientsUseTheApplicationsJsonCodec() throws Exception {
+        String client = "io.github.b077as.summer.client.";
+        Compile c = compile(
+                "@Component public class Zulu implements io.github.b077as.summer.web.JsonCodec { private final Log log;"
+                        + " public Zulu(Log log) { this.log = log; }"
+                        + " public byte[] write(Object value) { log.add(\"mine\"); return new byte[0]; }"
+                        + " public Object read(byte[] json, java.lang.reflect.Type type) { return null; } }",
+                "@Component public class Api { public Api() { try (var http = " + client + "Http.to(\"http://localhost\").build()) {"
+                        + " http.post(\"/x\").json(\"body\"); } } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals(List.of("mine"), c.value(app, "t.Log"));
+        }
+    }
+
     @Test void factoriesNameBeansAfterMethodsAndSupportEachAndLazy() throws Exception {
         Compile c = compile(
                 "public class Client { public final String name; Client(String name) { this.name = name; } }",

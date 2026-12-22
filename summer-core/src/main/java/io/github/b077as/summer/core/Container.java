@@ -3,6 +3,7 @@ package io.github.b077as.summer.core;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.locks.ReentrantLock;
@@ -15,6 +16,9 @@ import java.util.function.Supplier;
  */
 public final class Container implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(Container.class.getName());
+
+    /** Bound while a container is building or starting components. */
+    private static final ScopedValue<Container> CURRENT = ScopedValue.newInstance();
 
     /** An event listener method. */
     @FunctionalInterface
@@ -56,6 +60,22 @@ public final class Container implements AutoCloseable {
     public Settings settings() { return settings; }
 
     public Events events() { return events; }
+
+    /**
+     * For library code that an application calls while it is being wired, such as a builder that takes its default from
+     * the application's components. Empty outside component construction and {@code @Start} (a request handler, a plain
+     * {@code main}), and when there is no such component.
+     */
+    public static <T> Optional<T> current(Class<T> type) {
+        if (!CURRENT.isBound()) return Optional.empty();
+        Container c = CURRENT.get();
+        return c.matching(type).isEmpty() ? Optional.empty() : Optional.of(c.get(type));
+    }
+
+    /** Runs {@code work} with this container as the one {@link #current} reads. */
+    <T, X extends Throwable> T within(ScopedValue.CallableOp<T, X> work) throws X {
+        return ScopedValue.where(CURRENT, this).call(work);
+    }
 
     // ---------------------------------------------------------------- used by generated code
 
@@ -107,25 +127,26 @@ public final class Container implements AutoCloseable {
 
     /** Registers a singleton created on first use; {@code init} attaches its lifecycle methods and listeners. */
     public <T> Provider<T> lazy(String name, Supplier<T> factory, Consumer<T> init, Class<?>... types) {
-        Lazy<T> lazy = new Lazy<>(() -> {
+        Lazy<T> lazy = new Lazy<>(() -> within(() -> {
             T component = factory.get();
             if (component == null) throw new WiringException("the factory for component '" + name + "' returned null");
             track(component);
             init.accept(component);
             return component;
-        });
+        }));
         entries.add(new Entry(name, List.of(types), lazy::get));
         return lazy;
     }
 
     public <T> Provider<T> each(String name, Supplier<T> factory, Class<?>... types) {
-        entries.add(new Entry(name, List.of(types), factory));
-        return factory::get;
+        Provider<T> p = () -> within(factory::get);
+        entries.add(new Entry(name, List.of(types), p::get));
+        return p;
     }
 
     public <T> Provider<T> perRequest(String name, Supplier<T> factory, Consumer<T> onClose, Class<?>... types) {
         Object key = new Object();
-        Provider<T> p = () -> RequestScope.get(key, factory, onClose);
+        Provider<T> p = () -> RequestScope.get(key, () -> within(factory::get), onClose);
         entries.add(new Entry(name, List.of(types), p::get));
         return p;
     }
