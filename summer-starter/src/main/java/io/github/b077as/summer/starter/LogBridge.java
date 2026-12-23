@@ -13,6 +13,10 @@ import org.slf4j.bridge.SLF4JBridgeHandler;
 @Component
 public class LogBridge {
     public LogBridge() {
+        if ("runtime".equals(System.getProperty("org.graalvm.nativeimage.imagecode"))
+                && LoggerFactory.getILoggerFactory().getClass().getName().equals("ch.qos.logback.classic.LoggerContext")) {
+            NativeLogging.configure(LoggerFactory.getILoggerFactory());
+        }
         if (System.getProperty("java.util.logging.config.file") != null || System.getProperty("java.util.logging.config.class") != null) return;
         // slf4j-jdk14 as the backend would hand every line back and forth for ever
         if (LoggerFactory.getILoggerFactory().getClass().getName().startsWith("org.slf4j.jul.")) return;

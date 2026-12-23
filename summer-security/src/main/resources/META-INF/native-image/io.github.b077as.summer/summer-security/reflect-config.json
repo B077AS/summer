@@ -1,0 +1,6 @@
+[
+  {"name": "io.github.b077as.summer.security.Tokens$Issued", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true},
+  {"name": "io.github.b077as.summer.security.Totp$Setup", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true},
+  {"name": "io.github.b077as.summer.security.Sessions$Active", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true},
+  {"name": "io.github.b077as.summer.security.ApiKeys$Key", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true}
+]

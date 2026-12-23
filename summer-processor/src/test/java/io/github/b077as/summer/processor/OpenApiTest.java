@@ -211,6 +211,32 @@ class OpenApiTest {
         assertEquals("what it is called", at(tree, "components", "schemas", "Thing", "properties", "name", "description"));
     }
 
+    /** OpenAPI forbids {@code /x/{id}} beside {@code /x/{name}}: one path, and the later routes take the first names. */
+    @Test void onePathIsSpeltOnce() throws Exception {
+        Compile compile = new Compile(dir.resolve("spelt")).sources("t", MAIN, IMPORTS + "@Controller(\"/x\") public class Things {"
+                + " @Get(\"/{id}/{part}\") public String read(long id, String part) { return \"\"; }"
+                + " @Delete(\"/{name}/{piece}\") public void drop(String name, String piece) { } }").expectSuccess();
+        Object tree = Json77.builder().build().read(Files.readString(compile.out.resolve("META-INF/summer/openapi/t.MainWiring.json"),
+                StandardCharsets.UTF_8), Object.class);
+        Map<?, ?> paths = at(tree, "paths");
+        assertEquals(1, paths.size(), paths.toString());
+        Object path = paths.values().iterator().next();
+        List<String> names = List.of(((String) paths.keySet().iterator().next()).split("/"));
+        for (String verb : List.of("get", "delete")) {
+            List<Map<String, Object>> parameters = at(path, verb, "parameters");
+            for (Map<String, Object> parameter : parameters) {
+                assertTrue(names.contains("{" + parameter.get("name") + "}"), verb + " " + parameter + " in " + paths.keySet());
+            }
+        }
+    }
+
+    @Test void aRecordJavaRejectsIsJavacsToReport() throws IOException {
+        Compile compile = new Compile(dir.resolve("illegal")).sources("t", MAIN, "public record Item(String wait) { }",
+                IMPORTS + "@Controller public class Items { @Get(\"/item\") public Item item() { return null; } }");
+        assertFalse(compile.ok);
+        assertTrue(compile.errors().contains("wait"), compile.errors());
+    }
+
     @Test void theGlobalJsonNamingIsFollowed() throws Exception {
         Compile compile = new Compile(dir.resolve("snake"));
         compile.resource("application.properties", "json77.naming=snake_case\n");

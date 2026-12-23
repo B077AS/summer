@@ -46,8 +46,20 @@ public final class SummerProcessor extends AbstractProcessor {
 
     @Override public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
 
+    /** A record with an illegal component name ({@code wait}, {@code hashCode}, ...) has no accessor for it. */
+    private static boolean rejected(java.util.Collection<? extends Element> elements) {
+        for (Element e : elements) {
+            if (!(e instanceof TypeElement t)) continue;
+            if (t.getRecordComponents().stream().anyMatch(c -> c.getAccessor() == null)) return true;
+            if (rejected(t.getEnclosedElements())) return true;
+        }
+        return false;
+    }
+
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        // javac has already said what is wrong with such a record, and reading it would only crash on top of that
+        if (rejected(round.getRootElements())) return false;
         if (!round.processingOver()) {
             misplaced(round);
             unscheduled(round);

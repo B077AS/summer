@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -135,11 +136,14 @@ final class ApiSpec {
         Map<String, Object> paths = new TreeMap<>();
         Map<ExecutableElement, Map<String, Object>> operations = new LinkedHashMap<>();
         Set<String> ids = new LinkedHashSet<>();
+        Map<String, String> templates = new LinkedHashMap<>();   // a path without its names -> as first written
         for (Routes.Described route : described) {
             Map<String, Object> operation = operation(route, ids);
             operations.put(route.method(), operation);
+            String template = templates.computeIfAbsent(VARIABLE.matcher(route.path()).replaceAll("{}"), shape -> route.path());
+            if (!template.equals(route.path())) rename(operation, route.path(), template);
             @SuppressWarnings("unchecked")
-            Map<String, Object> path = (Map<String, Object>) paths.computeIfAbsent(route.path(), p -> new LinkedHashMap<String, Object>());
+            Map<String, Object> path = (Map<String, Object>) paths.computeIfAbsent(template, p -> new LinkedHashMap<String, Object>());
             path.put(route.verb().toLowerCase(java.util.Locale.ROOT), operation);
         }
         files(described, operations);
@@ -434,6 +438,24 @@ final class ApiSpec {
     }
 
     // ------------------------------------------------------------------ one operation
+
+    private static final Pattern VARIABLE = Pattern.compile("\\{([^}]*)}");
+
+    /**
+     * OpenAPI allows one spelling of a path: {@code /x/{id}} and {@code /x/{name}} are the same one. The routes keep their
+     * own names in the code; here the later one takes the names of the first.
+     */
+    private static void rename(Map<String, Object> operation, String from, String to) {
+        List<String> old = VARIABLE.matcher(from).results().map(m -> m.group(1)).toList();
+        List<String> names = VARIABLE.matcher(to).results().map(m -> m.group(1)).toList();
+        if (!(operation.get("parameters") instanceof List<?> parameters)) return;
+        for (Object each : parameters) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> parameter = (Map<String, Object>) each;
+            int at = old.indexOf((String) parameter.get("name"));
+            if (at >= 0 && "path".equals(parameter.get("in"))) parameter.put("name", names.get(at));
+        }
+    }
 
     private Map<String, Object> operation(Routes.Described route, Set<String> ids) {
         ExecutableElement method = route.method();

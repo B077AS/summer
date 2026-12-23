@@ -1,0 +1,2 @@
+# run by bash, also from a Windows checkout
+.github/native/check.sh text eol=lf

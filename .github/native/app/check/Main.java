@@ -1,0 +1,166 @@
+package check;
+
+import io.github.b077as.summer.core.App;
+import io.github.b077as.summer.core.Container;
+import io.github.b077as.summer.core.Summer;
+import io.github.b077as.summer.core.Use;
+import io.github.b077as.summer.data.Database;
+import io.github.b077as.summer.mail.Mail;
+import io.github.b077as.summer.mail.Mailer;
+import io.github.b077as.summer.scheduler.Scheduler;
+import io.github.b077as.summer.security.FormLogin;
+import io.github.b077as.summer.security.JdbcStores;
+import io.github.b077as.summer.security.Passwords;
+import io.github.b077as.summer.security.TokenLogin;
+import io.github.b077as.summer.starter.ServerModule;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.stream.Stream;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
+
+/**
+ * What the sample does not use, in one application that calls itself and says what failed: security, TLS, HTTP/2, the
+ * scheduler, the HTTP client, mail and file logging. {@code .github/native/check.sh} builds it natively, where a missing
+ * reflection or resource hint shows up only when it is used. Arguments: a PKCS12 keystore for localhost, its password.
+ */
+@App
+@Use({ServerModule.class, Database.class, FormLogin.class, TokenLogin.class, JdbcStores.class, Scheduler.class, Mailer.class})
+public class Main {
+    static final String PASSWORD = "correct horse battery";
+    private static int failures;
+
+    public static void main(String[] args) throws Exception {
+        var mail = Path.of("mail");
+        Files.createDirectories(mail);
+        var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        Files.writeString(Path.of("dkim.pem"), "-----BEGIN PRIVATE KEY-----\n"
+                + Base64.getMimeEncoder().encodeToString(keys.getPrivate().getEncoded()) + "\n-----END PRIVATE KEY-----\n");
+        var trusted = KeyStore.getInstance("PKCS12");
+        try (var in = Files.newInputStream(Path.of(args[0]))) {
+            trusted.load(in, args[1].toCharArray());
+        }
+
+        try (Container app = Summer.builder(new MainWiring())
+                .property("server.host", "127.0.0.1").property("server.port", "8443")
+                .property("server.tls.keystore", args[0]).property("server.tls.keystore-password", args[1])
+                .property("db.url", "jdbc:h2:mem:check;DB_CLOSE_DELAY=-1").property("db.schema", "apply")
+                .property("security.jwt.secret", Base64.getEncoder().encodeToString(new byte[48]))
+                .property("mail.folder", mail.toString()).property("mail.from", "Check <check@example.com>")
+                .property("mail.dkim.domain", "example.com").property("mail.dkim.selector", "s1").property("mail.dkim.key", "dkim.pem")
+                .start()) {
+            run(app, trusted, mail);
+        }
+        System.out.println(failures == 0 ? "all checks passed" : failures + " checks FAILED");
+        System.exit(failures == 0 ? 0 : 1);
+    }
+
+    private static void run(Container app, KeyStore trusted, Path mail) throws Exception {
+        var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(trusted);
+        var tls = SSLContext.getInstance("TLS");
+        tls.init(null, trust.getTrustManagers(), null);
+        var http = HttpClient.newBuilder().sslContext(tls).version(HttpClient.Version.HTTP_2).build();
+
+        check("TLS and HTTP/2", () -> {
+            var r = get(http, "/open");
+            expect(r.statusCode() == 200 && r.version() == HttpClient.Version.HTTP_2, r.version() + " " + r.statusCode() + " " + r.body());
+        });
+        check("a stranger is refused", () -> expect(get(http, "/me").statusCode() == 401, get(http, "/me")));
+        check("a page of records as JSON", () -> {
+            var r = get(http, "/things");
+            expect(r.statusCode() == 200 && r.body().equals("[{\"name\":\"one\"}]"), r.body());     // a Page is written as its items
+        });
+        check("a validation error as JSON", () -> {
+            var r = send(http, request("/things").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"\"}")));
+            expect(r.statusCode() == 400 && r.body().contains("\"field\":\"name\""), r.statusCode() + " " + r.body());
+        });
+        check("form login and its session", () -> {
+            var wrong = form(http, "/login", "login=ann&password=wrong");
+            var right = form(http, "/login", "login=ann&password=" + PASSWORD.replace(' ', '+'));
+            String cookie = right.headers().firstValue("set-cookie").orElse("").split(";")[0];
+            var me = send(http, request("/me").header("Cookie", cookie));
+            expect(wrong.statusCode() == 401 && me.statusCode() == 200 && me.body().equals("ann"),
+                    wrong.statusCode() + " " + right.statusCode() + " " + me.statusCode() + " " + me.body());
+        });
+        check("token login and a bearer call", () -> {
+            var issued = form(http, "/token", "login=ann&password=" + PASSWORD.replace(' ', '+'));
+            expect(issued.statusCode() == 200, issued.statusCode() + " " + issued.body());
+            String token = issued.body().replaceAll(".*\"access_token\":\"([^\"]+)\".*", "$1");
+            var me = send(http, request("/me").header("Authorization", "Bearer " + token));
+            expect(me.statusCode() == 200 && me.body().equals("ann"), me.statusCode() + " " + me.body());
+        });
+        check("common passwords are known", () -> expect(Passwords.weakness("password1234").isPresent(), "not found weak"));
+        check("argon2id and bcrypt", () -> expect(Passwords.verify(PASSWORD, Passwords.hash(PASSWORD))
+                && Passwords.verify(PASSWORD, Passwords.bcrypt(PASSWORD)), "a hash did not verify"));
+        check("scheduled and one-off jobs", () -> {
+            app.get(Once.class).now("k", new Once.Order("first"));
+            var work = app.get(Work.class);
+            for (int i = 0; i < 100 && (work.repeated.get() < 2 || !work.once.contains("first")); i++) Thread.sleep(100);
+            expect(work.repeated.get() >= 2 && work.once.contains("first"), work.repeated.get() + " " + work.once);
+        });
+        check("the HTTP client", () -> {
+            try (var client = io.github.b077as.summer.client.Http.to("https://localhost:8443").trust(trusted)
+                    .timeout(Duration.ofSeconds(10)).build()) {
+                var reply = client.post("/echo").json(new NewThing("sent")).send();
+                expect(reply.status() == 200 && reply.json(NewThing.class).name().equals("sent"), reply.status());
+            }
+        });
+        check("mail, signed", () -> {
+            app.get(Mailer.class).send(Mail.to("Zoë <zoe@example.com>").subject("Héllo").text("body"));
+            try (Stream<Path> files = Files.list(mail)) {
+                String message = Files.readString(files.findFirst().orElseThrow());
+                expect(message.contains("DKIM-Signature:") && message.contains("Subject:"), message);
+            }
+        });
+        check("the log file", () -> {
+            String log = Files.readString(Path.of("check.log"));
+            expect(log.contains("listening"), log);
+        });
+    }
+
+    private static HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create("https://localhost:8443" + path)).timeout(Duration.ofSeconds(10));
+    }
+
+    private static HttpResponse<String> send(HttpClient http, HttpRequest.Builder request) throws IOException, InterruptedException {
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> get(HttpClient http, String path) throws IOException, InterruptedException {
+        return send(http, request(path));
+    }
+
+    private static HttpResponse<String> form(HttpClient http, String path, String body) throws IOException, InterruptedException {
+        return send(http, request(path).header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(body)));
+    }
+
+    private interface Check { void run() throws Exception; }
+
+    private static void check(String name, Check check) {
+        try {
+            check.run();
+            System.out.println("ok    " + name);
+        } catch (Throwable failed) {
+            failures++;
+            System.out.println("FAIL  " + name + ": " + failed);
+        }
+    }
+
+    private static void expect(boolean condition, Object otherwise) {
+        if (!condition) throw new AssertionError(String.valueOf(otherwise));
+    }
+}

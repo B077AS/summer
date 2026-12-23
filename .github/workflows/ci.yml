@@ -37,3 +37,18 @@ jobs:
           cache: maven
       - name: Parser fuzzing, 20 million rounds
         run: mvn -B -ntp -pl summer-http test -Dtest=ParserFuzzTest -Dsummer.fuzz.rounds=20000000
+
+  native:
+    name: native image check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build the jars
+        run: mvn -B -ntp install -DskipTests
+      - name: Build natively and call it    # a missing hint shows up only when the binary is used
+        run: bash .github/native/check.sh

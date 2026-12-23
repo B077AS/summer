@@ -1,0 +1,4 @@
+[
+  {"name": "io.github.b077as.summer.web.Invalid$Violation", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true},
+  {"name": "io.github.b077as.summer.web.Client", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true}
+]
