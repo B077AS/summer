@@ -237,6 +237,19 @@ class OpenApiTest {
         assertTrue(compile.errors().contains("wait"), compile.errors());
     }
 
+    /** A page says where it is, not only what is on it: in the answer and in the description alike. */
+    @Test void aPageIsAnObject() throws Exception {
+        Compile compile = new Compile(dir.resolve("page")).sources("t", MAIN, "public record Item(String name) { }",
+                IMPORTS + "import io.github.b077as.summer.core.Page; @Controller public class Items { @Get(\"/items\")"
+                        + " public Page<Item> items() { return new Page<>(List.of(new Item(\"a\")), 2, 1, 3); } }").expectSuccess();
+        try (Container app = compile.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals("{\"items\":[{\"name\":\"a\"}],\"number\":2,\"size\":1,\"total\":3}", InProcess.get("/items").send(h).text());
+            Object spec = Json77.builder().build().read(InProcess.get("/openapi.json").send(h).text(), Object.class);
+            assertEquals(Set.of("items", "number", "size", "total"), ((Map<?, ?>) at(spec, "components", "schemas", "PageOfItem", "properties")).keySet());
+        }
+    }
+
     @Test void theGlobalJsonNamingIsFollowed() throws Exception {
         Compile compile = new Compile(dir.resolve("snake"));
         compile.resource("application.properties", "json77.naming=snake_case\n");

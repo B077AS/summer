@@ -393,6 +393,9 @@ final class PageExpression {
             return a.getComponentType();
         }
         if (t instanceof DeclaredType d && assignable(d, "java.lang.Iterable")) return argumentOf(d, "java.lang.Iterable", 0);
+        if (t instanceof DeclaredType d && assignable(d, "io.github.b077as.summer.core.Page")) {
+            return argumentOf(d, "io.github.b077as.summer.core.Page", 0);
+        }
         throw fail("sm-each needs a list, an array or a Page");
     }
 

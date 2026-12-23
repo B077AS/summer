@@ -118,6 +118,8 @@ public final class PageRuntime {
 
     public static <T> Iterable<T> each(Iterable<T> items) { return items == null ? List.of() : items; }
 
+    public static <T> Iterable<T> each(Page<T> page) { return page == null ? List.of() : page.items(); }
+
     public static <T> Iterable<T> each(T[] items) { return items == null ? List.of() : Arrays.asList(items); }
 
     public static <T> Iterable<T> each(Optional<? extends Iterable<T>> items) { return items == null || items.isEmpty() ? List.of() : each(items.get()); }

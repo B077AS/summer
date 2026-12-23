@@ -80,7 +80,7 @@ public class Main {
         check("a stranger is refused", () -> expect(get(http, "/me").statusCode() == 401, get(http, "/me")));
         check("a page of records as JSON", () -> {
             var r = get(http, "/things");
-            expect(r.statusCode() == 200 && r.body().equals("[{\"name\":\"one\"}]"), r.body());     // a Page is written as its items
+            expect(r.statusCode() == 200 && r.body().equals("{\"items\":[{\"name\":\"one\"}],\"number\":1,\"size\":10,\"total\":1}"), r.body());
         });
         check("a validation error as JSON", () -> {
             var r = send(http, request("/things").header("Content-Type", "application/json")
