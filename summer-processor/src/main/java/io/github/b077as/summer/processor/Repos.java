@@ -53,19 +53,22 @@ final class Repos {
         return null;
     }
 
-    private String name(TypeMirror t) {
-        if (t instanceof DeclaredType d && d.asElement() instanceof TypeElement e) {
-            if (d.getTypeArguments().isEmpty()) return e.getQualifiedName().toString();
-            StringJoiner args = new StringJoiner(", ", "<", ">");
-            d.getTypeArguments().forEach(a -> args.add(name(a)));
-            return e.getQualifiedName() + args.toString();
-        }
-        if (t.getKind() == TypeKind.ARRAY) return name(((javax.lang.model.type.ArrayType) t).getComponentType()) + "[]";
-        return t.getKind().name().toLowerCase(java.util.Locale.ROOT);
-    }
+    private static String name(TypeMirror t) { return Conversion.name(t); }
 
     private static String qualified(TypeMirror t) {
         return t instanceof DeclaredType d && d.asElement() instanceof TypeElement e ? e.getQualifiedName().toString() : "";
+    }
+
+    /** Types that queries take or give as JSON: a native image has to keep them. */
+    final List<TypeMirror> json = new ArrayList<>();
+    private Conversion.Constants constants = new Conversion.Constants();
+
+    private Conversion conversion(Element member, TypeMirror type, Element at, String name) {
+        Conversion c = Conversion.of(env, member, type);
+        if (c == null) return null;
+        if (c.problem() != null) error(at, name + " " + c.problem());
+        else if (c.json()) json.add(type);
+        return c;
     }
 
     /** The database of the repository being written. */
@@ -82,6 +85,14 @@ final class Repos {
         if (entity == null) return false;
         register(entity);
         database = entity.db;
+        constants = new Conversion.Constants();
+        if (!env.getElementUtils().getPackageOf(repo).equals(env.getElementUtils().getPackageOf(entity.type))) {
+            for (Element e = entity.type; e instanceof TypeElement; e = e.getEnclosingElement()) {
+                if (e.getModifiers().contains(Modifier.PUBLIC)) continue;
+                error(repo, e.getSimpleName() + " is in another package than " + repo.getSimpleName() + ": make it public");
+                return false;
+            }
+        }
         String type = entity.type.getQualifiedName().toString();
         TypeMirror key = shape.getTypeArguments().get(1);
         String parts = parts(repo, entity, key);
@@ -98,17 +109,17 @@ final class Repos {
             if (owner.getQualifiedName().contentEquals(REPO)) continue;
             AnnotationMirror query = Annotations.find(m, D + "Query");
             String body = query != null ? query(entity, m, (ExecutableType) env.getTypeUtils().asMemberOf((DeclaredType) repo.asType(), m), query, setup)
-                    : redeclared(entity, m);
+                    : redeclared(entity, m, (ExecutableType) env.getTypeUtils().asMemberOf((DeclaredType) repo.asType(), m), repo);
             if (body == null) ok = false;
             else methods.append(body);
         }
         if (!ok) return false;
 
         String out = "public final class " + simple + " extends " + D + "TableRepo<" + type + ", " + name(key) + "> implements "
-                + repo.getQualifiedName() + " {\n"
+                + repo.getQualifiedName() + " {\n" + constants.write()
                 + "    public " + simple + "(" + Rows.DB + " db) {\n        super(db);\n" + setup + "    }\n\n"
-                + "    @Override protected java.lang.Class<" + type + "> type() { return " + type + ".class; }\n\n"
-                + "    @Override protected java.lang.Object[] parts(" + name(key) + " key) { return " + parts + "; }\n"
+                + "    @Override protected java.lang.Class<" + type + "> summerType() { return " + type + ".class; }\n\n"
+                + "    @Override protected java.lang.Object[] summerParts(" + name(key) + " key) { return " + parts + "; }\n"
                 + methods + "}\n";
         Entities.source(env, generated, out, repo);
         return true;
@@ -125,37 +136,37 @@ final class Repos {
         if (keys.size() == 1) {
             TypeMirror id = keys.getFirst().inner;
             if (id.getKind().isPrimitive()) id = env.getTypeUtils().boxedClass((javax.lang.model.type.PrimitiveType) id).asType();
-            if (!qualified(id).equals(qualified(key))) {
-                error(repo, "the @Id of " + entity.type.getSimpleName() + " is a " + qualified(id) + ": extends Repo<" + entity.type.getSimpleName() + ", that>");
+            if (!name(id).equals(name(key))) {
+                error(repo, "the @Id of " + entity.type.getSimpleName() + " is a " + name(id) + ": extends Repo<" + entity.type.getSimpleName() + ", that>");
                 return null;
             }
-            return "new java.lang.Object[] {key}";
+            return "new java.lang.Object[] {" + constants.write(keys.getFirst().conversion, "key") + "}";
         }
         if (key instanceof DeclaredType d && d.asElement() instanceof TypeElement record && record.getKind() == ElementKind.RECORD
                 && record.getRecordComponents().size() == keys.size()) {
             StringJoiner out = new StringJoiner(", ", "new java.lang.Object[] {", "}");
             for (Entities.Field f : keys) {
                 var match = record.getRecordComponents().stream().filter(c -> c.getSimpleName().contentEquals(f.name)).findFirst().orElse(null);
-                if (match == null || !env.getTypeUtils().isSameType(env.getTypeUtils().erasure(match.getAccessor().getReturnType()),
-                        env.getTypeUtils().erasure(f.inner))) {
-                    break;
-                }
-                out.add("key." + f.name + "()");
+                if (match == null || !name(match.getAccessor().getReturnType()).equals(name(f.inner))) break;
+                out.add(constants.write(f.conversion, "key." + f.name + "()"));
             }
             if (out.toString().split("key\\.", -1).length - 1 == keys.size()) return out.toString();
         }
         StringJoiner wanted = new StringJoiner(", ", "record Key(", ")");
-        keys.forEach(f -> wanted.add(env.getTypeUtils().erasure(f.inner) + " " + f.name));
+        keys.forEach(f -> wanted.add(name(f.inner) + " " + f.name));
         error(repo, entity.type.getSimpleName() + " has a composite key: use " + wanted + " as the second type of Repo");
         return null;
     }
+
+    /** Its own name could hide something that the generated code names. */
+    private static String argument(int i) { return "summer" + i; }
 
     private String signature(ExecutableElement m, ExecutableType type) {
         StringJoiner parameters = new StringJoiner(", ", "(", ")");
         for (int i = 0; i < m.getParameters().size(); i++) {
             String parameter = name(type.getParameterTypes().get(i));
             if (m.isVarArgs() && i == m.getParameters().size() - 1) parameter = parameter.substring(0, parameter.length() - 2) + "...";
-            parameters.add(parameter + " " + m.getParameters().get(i).getSimpleName());
+            parameters.add(parameter + " " + argument(i));
         }
         return "\n    @Override public " + name(type.getReturnType()) + " " + m.getSimpleName() + parameters + " {\n";
     }
@@ -163,34 +174,50 @@ final class Repos {
     private List<String> loads(Entities.Entity entity, ExecutableElement m) {
         List<String> names = Annotations.strings(Annotations.find(m, D + "Load"), "value");
         for (String n : names) {
-            if (entity.relation(n) == null) {
-                error(m, "@Load: " + entity.type.getSimpleName() + " has no relation " + n);
-                return null;
+            Entities.Entity at = entity;
+            for (String step : n.split("\\.", -1)) {
+                Entities.Relation r = at.relation(step);
+                if (r == null) {
+                    error(m, "@Load: " + at.type.getSimpleName() + " has no relation " + step);
+                    return null;
+                }
+                at = entities.of(r.target, m);
+                if (at == null) return null;
             }
         }
         return names;
     }
 
     /** {@code find} and {@code all} declared again, to say what to load with them. */
-    private String redeclared(Entities.Entity entity, ExecutableElement m) {
-        String method = m.getSimpleName().toString();
+    private String redeclared(Entities.Entity entity, ExecutableElement m, ExecutableType declared, TypeElement repo) {
+        boolean known = ElementFilter.methodsIn(env.getElementUtils().getTypeElement(REPO).getEnclosedElements()).stream()
+                .anyMatch(of -> env.getElementUtils().overrides(m, of, repo));
+        String method = known ? m.getSimpleName().toString() : "";
         List<String> loads = loads(entity, m);
         if (loads == null) return null;
         String type = entity.type.getQualifiedName().toString();
-        ExecutableType declared = (ExecutableType) m.asType();
         if (method.equals("find") && m.getParameters().size() == 1) {
-            return signature(m, declared) + "        return super.find(" + m.getParameters().getFirst().getSimpleName() + ").map(summerRow -> "
+            return signature(m, declared) + "        return super.find(" + argument(0) + ").map(summerRow -> "
                     + loaded("java.util.List.of(summerRow)", type, loads) + ".getFirst());\n    }\n";
         }
         if (method.equals("all") && m.getParameters().isEmpty()) {
             return signature(m, declared) + "        return " + loaded("super.all()", type, loads) + ";\n    }\n";
         }
         if (method.equals("all") && m.getParameters().size() == 1) {
-            return signature(m, declared) + "        var summerPage = super.all(" + m.getParameters().getFirst().getSimpleName() + ");\n"
+            return signature(m, declared) + "        var summerPage = super.all(" + argument(0) + ");\n"
                     + "        return new " + PAGE + "<>(" + loaded("summerPage.items()", type, loads) + ", summerPage.number(), summerPage.size(), summerPage.total());\n    }\n";
         }
-        error(m, method + " needs @Query: methods are not derived from their names");
+        if (method.equals("each") && m.getParameters().size() == 1) {
+            return signature(m, declared) + "        summerEach(" + argument(0) + loadNames(loads) + ");\n    }\n";
+        }
+        error(m, m.getSimpleName() + " needs @Query: methods are not derived from their names");
         return null;
+    }
+
+    private static String loadNames(List<String> loads) {
+        StringBuilder out = new StringBuilder();
+        loads.forEach(n -> out.append(", ").append(WiringWriter.quote(n)));
+        return out.toString();
     }
 
     private static String loaded(String rows, String type, List<String> loads) {
@@ -212,13 +239,21 @@ final class Repos {
             }
             return other != null;
         }
+        Conversion c = conversion(null, element.asType(), at, name);
+        if (c != null) {
+            if (c.problem() != null) return false;
+            String raw = c.json() ? "row.json(1)" : Rows.readAt(env, c.column(), "", "1");
+            if (raw == null) return false;
+            String line = "        db.register(" + name + ".class, row -> " + constants.read(c, raw) + ");\n";
+            if (setup.indexOf(line) < 0) setup.append(line);
+            return true;
+        }
         if (element.getKind() == ElementKind.ENUM) {
             String line = "        db.register(" + name + ".class, row -> row.constant(1, " + name + ".class));\n";
             if (setup.indexOf(line) < 0) setup.append(line);
             return true;
         }
-        if (Annotations.has(element, Rows.ROW)) return true;
-        if (element.getKind() == ElementKind.RECORD) {
+        if (Annotations.has(element, Rows.ROW) || element.getKind() == ElementKind.RECORD) {       // a library's @Row has to be registered here
             rows.add(element);
             return true;
         }
@@ -237,11 +272,104 @@ final class Repos {
                 ? name : null;
     }
 
+    /** What is bound for a parameter, and the class that its null has. */
+    private record Bound(String value, String kind) { }
+
+    private Bound bound(Entities.Entity entity, String sql, VariableElement p, TypeMirror declared, String argument) {
+        String name = p.getSimpleName().toString();
+        boolean optional = qualified(declared).equals("java.util.Optional");
+        TypeMirror inner = declared;
+        if (optional) {
+            List<? extends TypeMirror> of = ((DeclaredType) declared).getTypeArguments();
+            if (of.isEmpty()) return refused(p, "say what is in " + name + ": Optional<String>");
+            inner = upper(of.getFirst());
+        }
+        TypeMirror each = element(inner);
+        boolean list = each != null && inner.getKind() != TypeKind.ARRAY;
+        if (list && Annotations.has(p, Conversion.AS)) {        // on a list it can mean each
+            Conversion c = Conversion.of(env, p, each);
+            if (c.problem() == null && !optional && collection(inner)) return new Bound(constants.writeAll(c, argument), null);
+        }
+        Conversion c = conversion(p, inner, p, name);
+        if (c != null) {
+            if (c.problem() != null) return null;
+            return new Bound(optional ? constants.writeOptional(c, argument) : constants.write(c, argument), c.json() ? null : typeOfNull(c.column()));
+        }
+        if (each == null) {
+            if (!bindable(inner)) return refused(p, "no column is a " + name(inner) + ": give " + name + " a value, a list of them, @Json, or an @As of your own");
+            return forgotten(entity, p, inner) ? null : new Bound(argument, inner.getKind().isPrimitive() ? null : typeOfNull(inner));
+        }
+        Conversion of = conversion(null, each, p, name);
+        if (of != null && of.problem() != null) return null;
+        if (!list) {
+            // some databases have arrays: any(:ids)
+            boolean in = java.util.regex.Pattern.compile("(?i)\\bin\\s*\\(\\s*:" + java.util.regex.Pattern.quote(name) + "\\b").matcher(sql).find();
+            return in || of != null || optional || !bindable(each) ? refused(p, "take a Collection, not an array: " + name) : new Bound(argument, null);
+        }
+        if (optional) return refused(p, name + " is an Optional list: leave the Optional out, an empty list matches nothing");
+        if (!collection(inner)) return refused(p, "take a Collection: " + name + " is a " + name(inner));
+        if (of != null) return new Bound(constants.writeAll(of, argument), null);
+        if (!bindable(each)) return refused(p, "no column is a " + name(each) + ": give " + name + " values, @Json, or an @As of your own");
+        return forgotten(entity, p, each) ? null : new Bound(argument, null);
+    }
+
+    private Bound refused(Element at, String message) {
+        error(at, message);
+        return null;
+    }
+
+    /** An enum that a field keeps in its own way, and this does not: the query would quietly find nothing. */
+    private boolean forgotten(Entities.Entity entity, Element at, TypeMirror type) {
+        if (!(type instanceof DeclaredType d) || d.asElement().getKind() != ElementKind.ENUM) return false;
+        for (Entities.Field f : entity.fields) {
+            if (f.conversion == null || !name(f.inner).equals(name(type))) continue;
+            error(at, "the field " + f.name + " keeps a " + d.asElement().getSimpleName() + " in its own way, and this does not: put the annotation on "
+                    + (at.getKind() == ElementKind.PARAMETER ? "this parameter too, or on " : "") + d.asElement().getSimpleName() + " itself");
+            return true;
+        }
+        return false;
+    }
+
+    private static TypeMirror upper(TypeMirror t) {
+        return t instanceof javax.lang.model.type.WildcardType w && w.getExtendsBound() != null ? w.getExtendsBound() : t;
+    }
+
+    private boolean collection(TypeMirror t) {
+        return env.getTypeUtils().isAssignable(env.getTypeUtils().erasure(t), env.getTypeUtils().erasure(env.getElementUtils().getTypeElement("java.util.Collection").asType()));
+    }
+
+    /** What a list or an array is of, or null if it is neither; of a raw one, itself. */
+    private TypeMirror element(TypeMirror t) {
+        if (t instanceof javax.lang.model.type.ArrayType a) return a.getComponentType().getKind() == TypeKind.BYTE ? null : a.getComponentType();
+        if (!(t instanceof DeclaredType d)) return null;
+        if (qualified(t).equals("java.lang.Iterable")) return d.getTypeArguments().isEmpty() ? t : upper(d.getTypeArguments().getFirst());
+        for (TypeMirror parent : env.getTypeUtils().directSupertypes(t)) {
+            TypeMirror found = element(parent);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /** What a driver can be given as it is. */
+    private static boolean bindable(TypeMirror t) {
+        if (t.getKind().isPrimitive() || t instanceof javax.lang.model.type.ArrayType a && a.getComponentType().getKind() == TypeKind.BYTE) return true;
+        if (t instanceof javax.lang.model.type.WildcardType) return true;       // Collection<?>
+        if (!(t instanceof DeclaredType d)) return false;
+        if (d.asElement().getKind() == ElementKind.ENUM) return true;
+        String name = qualified(t);
+        return List.of("java.math.", "java.time.", "java.sql.", "org.postgresql.").stream().anyMatch(name::startsWith)
+                || name.startsWith("java.lang.") && !name.equals("java.lang.Iterable") || name.equals("java.util.UUID") || name.equals("java.util.Date");
+    }
+
     private static final Set<String> CHANGES = Set.of("insert", "update", "delete", "merge", "replace", "truncate", "create", "alter", "drop");
     /** With a number as the return type these give one; of any other statement it is how many rows it changed. */
     private static final Set<String> READS = Set.of("select", "with", "values", "table", "show", "explain", "describe", "desc", "pragma", "call");
 
     private String query(Entities.Entity entity, ExecutableElement m, ExecutableType type, AnnotationMirror annotation, StringBuilder setup) {
+        if (!m.getTypeParameters().isEmpty()) {
+            error(m, "a query says which types it takes and returns: " + m.getSimpleName() + " cannot have its own <" + m.getTypeParameters().getFirst() + ">");
+            return null;
+        }
         String sql = (String) Annotations.value(annotation, "value");
         StringBuilder bare = new StringBuilder();
         List<String> used = names(sql, m, bare);
@@ -249,12 +377,28 @@ final class Repos {
         List<String> bound = new ArrayList<>();
         List<String> types = new ArrayList<>();
         String page = null;
+        String each = null;
+        TypeMirror eachRow = null;
         StringBuilder binds = new StringBuilder();
         for (int i = 0; i < m.getParameters().size(); i++) {
             VariableElement p = m.getParameters().get(i);
             String parameter = p.getSimpleName().toString();
             if (qualified(type.getParameterTypes().get(i)).equals(PAGE_REQUEST)) {
-                page = parameter;
+                if (page != null) {
+                    error(p, "one PageRequest is enough");
+                    return null;
+                }
+                page = argument(i);
+                continue;
+            }
+            if (qualified(type.getParameterTypes().get(i)).equals("java.util.function.Consumer")) {
+                if (each != null) {
+                    error(p, "the rows go to one Consumer");
+                    return null;
+                }
+                each = argument(i);
+                List<? extends TypeMirror> of = ((DeclaredType) type.getParameterTypes().get(i)).getTypeArguments();
+                eachRow = of.isEmpty() ? null : of.getFirst() instanceof javax.lang.model.type.WildcardType w ? w.getSuperBound() : of.getFirst();
                 continue;
             }
             if (!used.contains(parameter)) {
@@ -262,11 +406,11 @@ final class Repos {
                 return null;
             }
             bound.add(parameter);
-            TypeMirror as = type.getParameterTypes().get(i);
-            String kind = as.getKind().isPrimitive() ? null : typeOfNull(as);
-            types.add(kind);
-            binds.append(".bind(\"").append(parameter).append("\", ").append(parameter)
-                    .append(kind == null ? "" : ", " + kind + ".class").append(')');
+            Bound given = bound(entity, sql, p, type.getParameterTypes().get(i), argument(i));
+            if (given == null) return null;
+            types.add(given.kind());
+            binds.append(".bind(\"").append(parameter).append("\", ").append(given.value())
+                    .append(given.kind() == null ? "" : ", " + given.kind() + ".class").append(')');
         }
         for (String n : used) {
             if (!bound.contains(n)) {
@@ -289,7 +433,23 @@ final class Repos {
         if (loads == null) return null;
 
         String body;
-        if (update) {
+        if (each != null) {
+            if (!(eachRow instanceof DeclaredType d) || !(d.asElement() instanceof TypeElement element) || !d.getTypeArguments().isEmpty() || !readable(element, m, setup)) {
+                if (!entities.failed) error(m, "a Consumer is given a @Table, a record or a single value: Consumer<" + entity.type.getSimpleName() + ">");
+                return null;
+            }
+            if (Conversion.of(env, null, eachRow) == null && forgotten(entity, m, eachRow)) return null;
+            if (returns.getKind() != TypeKind.VOID && returns.getKind() != TypeKind.LONG || page != null || changes) {
+                error(m, "a query that hands its rows to a Consumer reads them, and returns void, or how many there were as a long");
+                return null;
+            }
+            if (!loads.isEmpty() && !element.equals(entity.type)) {
+                error(m, "@Load works on the repository's own " + entity.type.getSimpleName());
+                return null;
+            }
+            row = element.getQualifiedName().toString();
+            body = "        " + (returns.getKind() == TypeKind.VOID ? "" : "return ") + statement + ".each(" + row + ".class, " + each + loadNames(loads) + ");\n";
+        } else if (update) {
             if (!counts) {
                 error(m, "a statement that changes rows returns void, int, long or boolean");
                 return null;
@@ -305,6 +465,10 @@ final class Repos {
             } + ";\n";
         } else {
             String container = qualified(returns);
+            if (Set.of("java.util.List", "java.util.Optional", PAGE).contains(container) && ((DeclaredType) returns).getTypeArguments().isEmpty()) {
+                error(m, "say what is in it: " + container.substring(container.lastIndexOf('.') + 1) + "<" + entity.type.getSimpleName() + ">");
+                return null;
+            }
             TypeMirror item = container.equals("java.util.List") || container.equals("java.util.Optional") || container.equals(PAGE)
                     ? ((DeclaredType) returns).getTypeArguments().getFirst() : returns;
             if (returns.getKind().isPrimitive() && returns.getKind() != TypeKind.VOID) {
@@ -315,6 +479,7 @@ final class Repos {
                 if (!entities.failed) error(m, "a query returns a @Table, a record or a single value, alone or in a List, Optional or Page");
                 return null;
             }
+            if (Conversion.of(env, null, item) == null && forgotten(entity, m, item)) return null;
             row = element.getQualifiedName().toString();
             if (!loads.isEmpty() && !element.equals(entity.type)) {
                 error(m, "@Load works on the repository's own " + entity.type.getSimpleName());

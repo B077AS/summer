@@ -306,6 +306,7 @@ final class Schema {
         return switch (f.type()) {
             case "string" -> "varchar(" + f.length() + ")";
             case "text" -> mysql ? "longtext" : "text";
+            case "json" -> postgres ? "jsonb" : mysql ? "json" : "text";
             case "int" -> "integer";
             case "long" -> "bigint";
             case "short" -> "smallint";
@@ -336,7 +337,7 @@ final class Schema {
             case "instant", "offset" -> !value.equals("now") ? literal(value) : mysql ? "(utc_timestamp(6))" : "current_timestamp";
             case "datetime" -> !value.equals("now") ? literal(value) : mysql ? "current_timestamp(6)" : "current_timestamp";
             // MySQL takes a default for these only as an expression
-            case "text", "bytes" -> mysql ? "(" + literal(value) + ")" : literal(value);
+            case "text", "bytes", "json" -> mysql ? "(" + literal(value) + ")" : literal(value);
             default -> literal(value);
         };
     }
@@ -735,6 +736,7 @@ final class Schema {
                         case "integer" -> "int";
                         case "boolean" -> "tinyint(1)";
                         case "double precision" -> "double";
+                        case "json" -> mariadb ? "longtext" : "json";
                         default -> type.replace("numeric(", "decimal(");
                     };
                     // MariaDB gives whole numbers a display width: int(11)

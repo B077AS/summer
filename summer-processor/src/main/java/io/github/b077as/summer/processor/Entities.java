@@ -36,6 +36,8 @@ final class Entities {
         String column;
         TypeMirror type;            // as declared, Optional and all
         TypeMirror inner;           // without Optional
+        Conversion conversion;      // of its own type into the column's, or null
+        TypeMirror stored;          // what the column holds: inner, unless converted; null for JSON
         boolean optional;
         String kind;
         Element at;
@@ -351,6 +353,10 @@ final class Entities {
         f.inner = declared;
         if (declared instanceof DeclaredType d && d.asElement() instanceof TypeElement t && t.getQualifiedName().contentEquals("java.util.Optional")) {
             f.optional = true;
+            if (d.getTypeArguments().isEmpty()) {
+                error(member, "say what is in " + name + ": Optional<String>");
+                return null;
+            }
             f.inner = d.getTypeArguments().getFirst();
         }
         AnnotationMirror column = Annotations.find(member, D + "Column");
@@ -376,10 +382,24 @@ final class Entities {
         if (otherwise != null) f.otherwise = (String) Annotations.value(otherwise, "value");
         AnnotationMirror was = Annotations.find(member, D + "Was");
         if (was != null) f.was = name(Rows.column((String) Annotations.value(was, "value")), member);
-        f.kind = kind(f, member);
+        if (Conversion.hidden(f.inner) != null) {
+            error(member, name + " names " + Conversion.hidden(f.inner) + ", which is private: the code that reads it could not see it");
+            return null;
+        }
+        f.conversion = Conversion.of(env, member, f.inner);
+        if (f.conversion != null && f.conversion.problem() != null) {
+            error(member, name + " " + f.conversion.problem());
+            return null;
+        }
+        f.stored = f.conversion == null ? f.inner : f.conversion.column();
+        f.kind = f.stored == null ? "json" : kind(f, f.stored, member);
+        if (f.kind == null && f.conversion != null) {
+            error(member, name + " is kept as a " + Conversion.name(f.stored) + ", and no column is one: text, numbers, booleans, enums, UUID, java.time or byte[]");
+            return null;
+        }
         if (f.kind == null) {
             error(member, "a @Table cannot store " + name + " of type " + declared
-                    + ": text, numbers, booleans, enums, UUID, java.time, byte[], an Optional of one, or a @Link relation");
+                    + ": text, numbers, booleans, enums, UUID, java.time, byte[], an Optional of one, or a @Link relation. @Json keeps any type as JSON, @As one of your own");
             return null;
         }
         for (String role : List.of("Created", "Updated", "Version")) {
@@ -387,14 +407,13 @@ final class Entities {
             f.role = role.toUpperCase(java.util.Locale.ROOT);
             boolean fits = role.equals("Version") ? f.kind.equals("long") || f.kind.equals("int")
                     : f.kind.equals("instant") || f.kind.equals("offset") || f.kind.equals("datetime");
-            if (!fits || f.optional) error(member, "@" + role + (role.equals("Version") ? " goes on a long or an int" : " goes on an Instant, OffsetDateTime or LocalDateTime"));
+            if (!fits || f.optional || f.conversion != null) error(member, "@" + role + (role.equals("Version") ? " goes on a long or an int" : " goes on an Instant, OffsetDateTime or LocalDateTime"));
         }
-        if (f.id && (f.nullable || f.kind.equals("bytes") || !f.role.equals("PLAIN"))) error(member, "an @Id is a plain value that is never null");
+        if (f.id && (f.nullable || f.kind.equals("bytes") || f.kind.equals("json") || !f.role.equals("PLAIN"))) error(member, "an @Id is a plain value that is never null");
         return f;
     }
 
-    private String kind(Field f, Element member) {
-        TypeMirror t = f.inner;
+    private String kind(Field f, TypeMirror t, Element member) {
         if (t.getKind().isPrimitive()) {
             return switch (t.getKind()) {
                 case BOOLEAN -> "boolean";
@@ -406,7 +425,7 @@ final class Entities {
                 default -> null;
             };
         }
-        if (t.getKind() == TypeKind.ARRAY) return t.toString().endsWith("byte[]") ? "bytes" : null;
+        if (t.getKind() == TypeKind.ARRAY) return ((javax.lang.model.type.ArrayType) t).getComponentType().getKind() == TypeKind.BYTE ? "bytes" : null;
         if (!(t instanceof DeclaredType d) || !(d.asElement() instanceof TypeElement e)) return null;
         if (e.getKind() == ElementKind.ENUM) {
             for (Element c : e.getEnclosedElements()) {
@@ -436,10 +455,13 @@ final class Entities {
         };
     }
 
+    private static final String JSON_INDEX = "a @Json field cannot be @Unique or have an @Index: the databases differ too much. Write the index in a change file";
+
     private void indexes(Entity entity, TypeElement type, List<Element> members) {
         for (Element member : members) {
             Field f = entity.field(member.getSimpleName().toString());
             if (f == null) continue;
+            if (f.kind.equals("json") && (Annotations.has(member, D + "Unique") || Annotations.has(member, D + "Index"))) error(member, JSON_INDEX);
             if (Annotations.has(member, D + "Unique")) entity.indexes.put(List.of(f.column), true);
             AnnotationMirror index = Annotations.find(member, D + "Index");
             if (index != null) entity.indexes.merge(List.of(f.column), Annotations.value(index, "unique") == Boolean.TRUE, Boolean::logicalOr);
@@ -456,6 +478,7 @@ final class Entities {
                 Field f = entity.field(name);
                 if (f == null) error(type, "@Index: " + type.getSimpleName() + " has no field " + name);
                 else columns.add(f.column);
+                if (f != null && f.kind.equals("json")) error(type, JSON_INDEX);
             }
             if (columns.isEmpty()) error(type, "@Index on a class names its fields");
             else entity.indexes.merge(columns, Annotations.value(index, "unique") == Boolean.TRUE, Boolean::logicalOr);
@@ -481,7 +504,7 @@ final class Entities {
 
     private String erased(TypeMirror t) { return env.getTypeUtils().erasure(t).toString().replaceAll("@[\\w.]+(\\([^)]*\\))? ?", ""); }
 
-    private static String read(Field f) {
+    private static String read(Field f, Conversion.Constants constants) {
         String at = "row.column(\"" + f.column + "\")";
         String raw = switch (f.kind) {
             case "string", "text" -> "row.text(" + at + ")";
@@ -499,19 +522,26 @@ final class Entities {
             case "offset" -> "row.offset(" + at + ")";
             case "instant" -> "row.instant(" + at + ")";
             case "bytes" -> "row.bytes(" + at + ")";
-            default -> "row.constant(" + at + ", " + ((TypeElement) ((DeclaredType) f.inner).asElement()).getQualifiedName() + ".class)";
+            case "json" -> "row.json(" + at + ")";
+            default -> "row.constant(" + at + ", " + ((TypeElement) ((DeclaredType) f.stored).asElement()).getQualifiedName() + ".class)";
         };
+        raw = constants.read(f.conversion, raw);
         if (f.optional) return "java.util.Optional.ofNullable(" + raw + ")";
         return f.inner.getKind().isPrimitive() ? "row.required(" + raw + ", \"" + f.column + "\")" : raw;
     }
 
     /** {@code value} as the type of the field. */
-    private String cast(Field f, String value) {
-        if (f.inner.getKind() == TypeKind.LONG) return "((java.lang.Number) " + value + ").longValue()";
-        if (f.inner.getKind() == TypeKind.INT) return "((java.lang.Number) " + value + ").intValue()";
+    private String cast(Field f, String value, Conversion.Constants constants) {
+        if (f.conversion != null) return constants.read(f.conversion, "(" + cast(f, f.stored, value) + ")");
+        return cast(f, f.inner, value);
+    }
+
+    private String cast(Field f, TypeMirror type, String value) {
+        if (type.getKind() == TypeKind.LONG) return "((java.lang.Number) " + value + ").longValue()";
+        if (type.getKind() == TypeKind.INT) return "((java.lang.Number) " + value + ").intValue()";
         if (f.kind.equals("long")) return value + " == null ? null : java.lang.Long.valueOf(((java.lang.Number) " + value + ").longValue())";
         if (f.kind.equals("int")) return value + " == null ? null : java.lang.Integer.valueOf(((java.lang.Number) " + value + ").intValue())";
-        return "(" + erased(f.inner) + ") " + value;
+        return "(" + erased(type) + ") " + value;
     }
 
     /** A copy of {@code row} with one constructor argument replaced, or the same object changed through its setter. */
@@ -530,6 +560,7 @@ final class Entities {
         String qualified = generatedName(env, e.type, "_Table");
         String simple = qualified.substring(qualified.lastIndexOf('.') + 1);
         String model = D + "Model";
+        Conversion.Constants constants = new Conversion.Constants();
 
         StringJoiner fields = new StringJoiner(",\n                        ", "java.util.List.of(\n                        ", ")");
         List<Field> keys = e.keys();
@@ -562,7 +593,7 @@ final class Entities {
         out.append("    private static ").append(type).append(" read(").append(D).append("Cursor row) throws java.sql.SQLException {\n");
         if (e.constructed == null) {
             out.append("        ").append(type).append(" made = new ").append(type).append("();\n");
-            for (Field f : e.fields) out.append("        made.").append(f.setter).append('(').append(read(f)).append(");\n");
+            for (Field f : e.fields) out.append("        made.").append(f.setter).append('(').append(read(f, constants)).append(");\n");
             for (Relation r : e.relations) {
                 out.append("        made.").append(r.setter).append('(').append(D).append(r.many ? "Many" : "One")
                         .append(".notLoaded(\"").append(r.name).append("\"));\n");
@@ -572,14 +603,14 @@ final class Entities {
             StringJoiner arguments = new StringJoiner(",\n                ", "        return new " + type + "(\n                ", ");\n");
             for (String member : e.constructed) {
                 Field f = e.field(member);
-                arguments.add(f != null ? read(f) : D + (e.relation(member).many ? "Many" : "One") + ".notLoaded(\"" + member + "\")");
+                arguments.add(f != null ? read(f, constants) : D + (e.relation(member).many ? "Many" : "One") + ".notLoaded(\"" + member + "\")");
             }
             out.append(arguments);
         }
         out.append("    }\n\n");
 
         StringJoiner values = new StringJoiner(", ", "new java.lang.Object[] {", "}");
-        for (Field f : e.fields) values.add("row." + f.getter + "()");
+        for (Field f : e.fields) values.add(f.optional && f.conversion != null ? constants.writeOptional(f.conversion, "row." + f.getter + "()") : constants.write(f.conversion, "row." + f.getter + "()"));
         out.append("    private static java.lang.Object[] values(").append(type).append(" row) {\n        return ").append(values).append(";\n    }\n\n");
 
         out.append("    private static ").append(type).append(" set(").append(type).append(" row, int index, java.lang.Object value) {\n")
@@ -587,7 +618,7 @@ final class Entities {
         for (int i = 0; i < e.fields.size(); i++) {
             Field f = e.fields.get(i);
             if (!f.id && f.role.equals("PLAIN")) continue;
-            String body = replaced(e, f.name, cast(f, "value"), f.setter);
+            String body = replaced(e, f.name, cast(f, "value", constants), f.setter);
             out.append("            case ").append(i).append(" -> ").append(body).append('\n');
         }
         out.append("            default -> throw new java.lang.IllegalArgumentException();\n        };\n    }\n\n");
@@ -604,6 +635,7 @@ final class Entities {
             }
             out.append("            default -> throw new java.lang.IllegalArgumentException();\n        };\n    }\n}\n");
         }
+        out.insert(out.indexOf("{\n") + 2, constants.write());
         source(env, qualified, out.toString(), e.type);
     }
 }

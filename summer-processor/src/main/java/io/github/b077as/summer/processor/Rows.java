@@ -47,14 +47,46 @@ final class Rows {
                 return;
             }
         }
+        if (Annotations.has(row, Conversion.JSON) || Annotations.has(row, Conversion.AS)) {
+            messager.printMessage(Diagnostic.Kind.ERROR, "a @Row is read from several columns, and @Json and @As from one: only one of them", row);
+            return;
+        }
         StringJoiner arguments = new StringJoiner(",\n                ");
         StringBuilder columns = new StringBuilder();
+        Conversion.Constants constants = new Conversion.Constants();
         for (RecordComponentElement c : row.getRecordComponents()) {
             String name = c.getSimpleName().toString();
-            String read = read(env, c.getAccessor().getReturnType(), column(name));
+            TypeMirror declared = c.getAccessor().getReturnType();
+            boolean optional = declared instanceof DeclaredType d && ((TypeElement) d.asElement()).getQualifiedName().contentEquals("java.util.Optional");
+            if (optional && ((DeclaredType) declared).getTypeArguments().isEmpty()) {
+                messager.printMessage(Diagnostic.Kind.ERROR, "say what is in " + name + ": Optional<String>", c);
+                return;
+            }
+            if (Conversion.hidden(declared) != null) {
+                messager.printMessage(Diagnostic.Kind.ERROR, name + " names " + Conversion.hidden(declared) + ", which is private: the code that reads it could not see it", c);
+                return;
+            }
+            Conversion conversion = Conversion.of(env, c, optional ? ((DeclaredType) declared).getTypeArguments().getFirst() : declared);
+            if (conversion != null && conversion.problem() != null) {
+                messager.printMessage(Diagnostic.Kind.ERROR, name + " " + conversion.problem(), c);
+                return;
+            }
+            String read;
+            if (conversion == null) {
+                read = read(env, declared, column(name));
+            } else {
+                read = conversion.json() ? "row.json(row.column(\"" + column(name) + "\"))" : read(env, conversion.column(), column(name));
+                if (read != null) read = constants.read(conversion, read);
+                if (read != null && optional) read = "java.util.Optional.ofNullable(" + read + ")";
+                if (read != null && declared.getKind().isPrimitive()) read = "row.required(" + read + ", \"" + column(name) + "\")";
+            }
+            if (read == null && conversion != null) {
+                messager.printMessage(Diagnostic.Kind.ERROR, name + " is kept as a " + Conversion.name(conversion.column()) + ", and no column is one: text, numbers, booleans, enums, UUID, java.time or byte[]", c);
+                return;
+            }
             if (read == null) {
                 messager.printMessage(Diagnostic.Kind.ERROR, "a @Row cannot read " + name + " of type " + c.getAccessor().getReturnType()
-                        + ": text, numbers, booleans, enums, UUID, java.time, byte[], or an Optional of one", c);
+                        + ": text, numbers, booleans, enums, UUID, java.time, byte[], or an Optional of one. @Json reads any type from JSON, @As one of your own", c);
                 return;
             }
             arguments.add(read);
@@ -66,8 +98,8 @@ final class Rows {
         String type = row.getQualifiedName().toString();
         String source = (dot < 0 ? "" : "package " + qualified.substring(0, dot) + ";\n\n")
                 + "// written by summer-processor\n"
-                + "@SuppressWarnings(\"all\")\n"
-                + "public final class " + simple + " {\n"
+                + "@SuppressWarnings({\"unchecked\", \"rawtypes\", \"deprecation\", \"removal\"})\n"
+                + "public final class " + simple + " {\n" + constants.write()
                 + "    public static void register(" + DB + " db) {\n"
                 + "        db.register(" + type + ".class, row -> new " + type + "(\n                " + arguments + ")" + columns + ");\n"
                 + "    }\n"
@@ -83,7 +115,11 @@ final class Rows {
     }
 
     private static String read(ProcessingEnvironment env, TypeMirror type, String column) {
-        String at = "row.column(\"" + column + "\")";
+        return readAt(env, type, column, "row.column(\"" + column + "\")");
+    }
+
+    /** The expression that reads this type at a position, or null if no column is one. */
+    static String readAt(ProcessingEnvironment env, TypeMirror type, String column, String at) {
         if (type.getKind().isPrimitive()) {
             String method = switch (type.getKind()) {
                 case BOOLEAN -> "bool";
@@ -98,7 +134,7 @@ final class Rows {
             return method == null ? null : "row.required(row." + method + "(" + at + "), \"" + column + "\")";
         }
         if (type.getKind() == TypeKind.ARRAY) {
-            return type.toString().equals("byte[]") ? "row.bytes(" + at + ")" : null;
+            return ((javax.lang.model.type.ArrayType) type).getComponentType().getKind() == TypeKind.BYTE ? "row.bytes(" + at + ")" : null;
         }
         if (!(type instanceof DeclaredType declared)) return null;
         TypeElement element = (TypeElement) declared.asElement();
@@ -106,7 +142,7 @@ final class Rows {
         if (name.equals("java.util.Optional")) {
             TypeMirror inner = declared.getTypeArguments().getFirst();
             if (inner.getKind() != TypeKind.DECLARED && inner.getKind() != TypeKind.ARRAY || inner.toString().startsWith("java.util.Optional")) return null;
-            String value = read(env, inner, column);
+            String value = readAt(env, inner, column, at);
             return value == null ? null : "java.util.Optional.ofNullable(" + value + ")";
         }
         if (element.getKind() == ElementKind.ENUM) return "row.constant(" + at + ", " + name + ".class)";

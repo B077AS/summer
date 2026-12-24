@@ -41,6 +41,9 @@ public final class Transaction {
 
     public static boolean active() { return CURRENT.isBound() && CURRENT.get() != null; }
 
+    /** Whether what is read now can be changed by the same transaction meanwhile. */
+    static boolean writable() { return active() && !CURRENT.get().readOnly; }
+
     public static void run(Work work) {
         call(false, () -> {
             work.run();

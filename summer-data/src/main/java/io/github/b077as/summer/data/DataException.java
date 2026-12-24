@@ -1,5 +1,6 @@
 package io.github.b077as.summer.data;
 
+import java.sql.BatchUpdateException;
 import java.sql.SQLException;
 import java.util.regex.Pattern;
 
@@ -31,6 +32,13 @@ public class DataException extends RuntimeException {
         Duplicate(String message, Throwable cause) { super(message, cause); }
     }
 
+    /** A {@link Link} that would point nowhere: the row it names does not exist, or a row that others point to was to be deleted. */
+    public static final class BrokenLink extends DataException {
+        private static final long serialVersionUID = 1L;
+
+        BrokenLink(String message, Throwable cause) { super(message, cause); }
+    }
+
     /** MySQL and MariaDB quote the value that was there already, and no setting stops them. */
     private static final Pattern DUPLICATE_VALUE = Pattern.compile("(?s)Duplicate entry '.*' for key");
 
@@ -44,6 +52,8 @@ public class DataException extends RuntimeException {
     }
 
     static DataException of(String sql, SQLException e) {
+        // a batch's own message has the values in it; what the database said is behind it
+        if (e instanceof BatchUpdateException) e = e.getNextException() != null ? e.getNextException() : e.getCause() instanceof SQLException why ? why : e;
         e = withoutValue(e);
         String message = e.getMessage() + " in: " + sql;
         boolean duplicate = "23505".equals(e.getSQLState())
@@ -51,6 +61,10 @@ public class DataException extends RuntimeException {
                 || "23000".equals(e.getSQLState()) && (e.getErrorCode() == 1062 || e.getErrorCode() == 1586)
                 || e.getMessage() != null && e.getMessage().contains("UNIQUE constraint failed")
                 || e.getMessage() != null && e.getMessage().contains("PRIMARY KEY constraint failed");
-        return duplicate ? new Duplicate(message, e) : new DataException(message, e);
+        if (duplicate) return new Duplicate(message, e);
+        boolean link = "23503".equals(e.getSQLState()) || "23001".equals(e.getSQLState()) || "23506".equals(e.getSQLState())
+                || "23000".equals(e.getSQLState()) && java.util.Set.of(1451, 1452, 1216, 1217).contains(e.getErrorCode())
+                || e.getMessage() != null && e.getMessage().contains("FOREIGN KEY constraint failed");
+        return link ? new BrokenLink(message, e) : new DataException(message, e);
     }
 }

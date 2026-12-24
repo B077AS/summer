@@ -50,7 +50,20 @@ public final class Pool implements DataSource, AutoCloseable {
     /** SQLite has one writer. Its own way of waiting polls and is not fair, so under load some callers never get a turn. */
     private final Semaphore writer = new Semaphore(1, true);
 
+    /** Rows being read one by one. {@code outer} is what was being read already, perhaps in another database. */
+    record Reading(Pool pool, Connection connection, boolean alone, boolean blocksWriters, Reading outer) {
+        static boolean any(java.util.function.Predicate<Reading> what) {
+            for (Reading r = READING.isBound() ? READING.get() : null; r != null; r = r.outer) if (what.test(r)) return true;
+            return false;
+        }
+    }
+
+    static final ScopedValue<Reading> READING = ScopedValue.newInstance();
+
     void lockWriter() throws SQLException {
+        if (Reading.any(r -> r.pool() == this && r.blocksWriters())) {
+            throw new SQLException("SQLite cannot write while each(...) is reading on another connection: put both in one transaction (@Tx), or use journal_mode=WAL");
+        }
         try {
             if (writer.tryAcquire(wait, TimeUnit.NANOSECONDS)) return;
         } catch (InterruptedException e) {

@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -173,23 +174,30 @@ public class Db {
     }
 
     /**
-     * For generated code: fetches relations of rows already read, one query for each relation however many rows there are.
+     * For generated code: fetches relations of rows already read, one query for each relation however many rows there are
+     * (up to 500). {@code room.owner} is the owner of each room.
      * Returns the rows, which for records are new ones.
      */
     public <T> List<T> load(List<T> rows, Class<T> type, String... names) {
         if (rows.isEmpty()) return rows;
         Model<T> model = model(type);
         List<T> out = new ArrayList<>(rows);
+        Map<String, List<String>> further = new LinkedHashMap<>();      // "room.owner": the owner is loaded with the rooms
         for (String name : names) {
+            int dot = name.indexOf('.');
+            List<String> rest = further.computeIfAbsent(dot < 0 ? name : name.substring(0, dot), x -> new ArrayList<>());
+            if (dot >= 0) rest.add(name.substring(dot + 1));
+        }
+        further.forEach((name, rest) -> {
             int at = -1;
             for (int i = 0; i < model.relations().size(); i++) if (model.relations().get(i).name().equals(name)) at = i;
             if (at < 0) throw new DataException(model.table() + " has no relation " + name);
-            relation(out, model, at, model.relations().get(at), model(model.relations().get(at).target()));
-        }
+            relation(out, model, at, model.relations().get(at), model(model.relations().get(at).target()), rest.toArray(String[]::new));
+        });
         return out;
     }
 
-    private <T, U> void relation(List<T> rows, Model<T> model, int at, Model.Relation relation, Model<U> target) {
+    private <T, U> void relation(List<T> rows, Model<T> model, int at, Model.Relation relation, Model<U> target, String[] further) {
         List<Integer> mine = relation.many() ? model.keys() : relation.columns().stream().map(model::column).toList();
         List<Integer> theirs = relation.many() ? relation.columns().stream().map(target::column).toList() : target.keys();
         Set<List<Object>> wanted = new LinkedHashSet<>();
@@ -215,7 +223,7 @@ public class Db {
             String order = relation.many() ? target.keys().stream().map(k -> '"' + target.fields().get(k).name() + '"').collect(Collectors.joining(", ", " order by ", "")) : "";
             Sql sql = sql("select " + target.columns() + " from \"" + target.table() + "\" where " + where + order);
             for (int k = 0; k < batch.size(); k++) for (int c = 0; c < theirs.size(); c++) sql.bind("k" + k + "_" + c, batch.get(k).get(c));
-            for (U row : sql.list(target.type())) {
+            for (U row : load(sql.list(target.type()), target.type(), further)) {
                 Object[] values = target.values().apply(row);
                 found.computeIfAbsent(Arrays.asList(theirs.stream().map(i -> plain(values[i])).toArray()), x -> new ArrayList<>()).add(row);
             }
@@ -252,10 +260,86 @@ public class Db {
 
         public <T> List<T> list(Reader<T> reader) { return query(text, reader, Integer.MAX_VALUE); }
 
+        /**
+         * Hands over every row as it arrives, and returns how many there were: a result of any size needs the memory of some
+         * hundred rows. The connection is busy until the last one. Not on H2 inside the application, which first puts the
+         * whole result together. What {@code row} asks the database meanwhile takes a second connection, unless a transaction
+         * is around it all. {@code load} names relations, fetched for 500 rows at a time.
+         */
+        @SafeVarargs @SuppressWarnings("varargs")
+        public final <T> long each(Class<T> type, Consumer<? super T> row, String... load) {
+            if (load.length == 0) return stream(reader(type), row);
+            if (pool.kind().equals("jdbc:mysql") && Transaction.active()) {
+                throw new DataException("MySQL's driver cannot load relations in a transaction while each(...) is reading in it: read outside the transaction. In: " + text);
+            }
+            boolean shares = !pool.mysql();     // those can answer another question on the connection that is reading
+            List<T> some = new ArrayList<>();
+            Runnable hand = () -> {
+                Pool.Reading reading = shares && Pool.READING.isBound() && Pool.READING.get().pool() == pool ? Pool.READING.get() : null;
+                List<T> loaded = reading == null ? load(some, type, load) : ScopedValue.where(LOADING, reading).call(() -> load(some, type, load));
+                loaded.forEach(row);
+                some.clear();
+            };
+            long rows = stream(reader(type), r -> {
+                some.add(r);
+                if (some.size() == 500) hand.run();
+            });
+            if (!some.isEmpty()) hand.run();
+            return rows;
+        }
+
+        private <T> long stream(Reader<T> reader, Consumer<? super T> row) {
+            NamedSql given = NamedSql.of(text, bound);
+            if (changesRows(given)) return Transaction.call(false, () -> stream(reader, row));      // stopped early, it changes nothing
+            // SQLite would also find the rows that are inserted meanwhile, and never end: so the whole result is put aside first
+            NamedSql named = pool.sqlite() && Transaction.writable() && SELECT.matcher(given.sql()).lookingAt()
+                    ? new NamedSql("with summer_rows as materialized (" + trimmed(given.sql()) + "\n) select * from summer_rows", given.values(), false) : given;
+            boolean theirs = pool.kind().equals("jdbc:mysql");      // that driver streams only when asked in this way
+            Call<Long> call = c -> {
+                boolean alone = !Transaction.active();
+                boolean blocks = false;
+                if (alone && pool.sqlite()) {
+                    try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("pragma journal_mode")) {
+                        blocks = r.next() && !r.getString(1).equalsIgnoreCase("wal");
+                    }
+                }
+                // PostgreSQL sends rows in parts only inside a transaction
+                boolean own = alone && pool.kind().equals("jdbc:postgresql");
+                if (own) c.setAutoCommit(false);
+                boolean done = false;
+                Pool.Reading outer = Pool.READING.isBound() ? Pool.READING.get() : null;
+                long count;
+                try (PreparedStatement s = c.prepareStatement(named.sql(), ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
+                    s.setFetchSize(theirs ? Integer.MIN_VALUE : 500);
+                    set(s, named.values());
+                    try (ResultSet rows = s.executeQuery()) {
+                        Cursor cursor = new Cursor(rows, pool.sqlite(), pool.mysql());
+                        try {
+                            count = ScopedValue.where(Pool.READING, new Pool.Reading(pool, c, alone, blocks, outer)).call(() -> {
+                                long n = 0;
+                                while (rows.next()) {
+                                    row.accept(reader.read(cursor));
+                                    n++;
+                                }
+                                return n;
+                            });
+                            done = true;
+                        } finally {
+                            // these drivers would first read all that is left, and cancel() does not stop them. In a transaction they have to
+                            if (!done && alone && pool.mysql()) c.abort(Runnable::run);
+                        }
+                    }
+                    if (own) c.commit();
+                    return count;
+                }
+                // what is left open after a failure the pool takes back
+            };
+            return named.writes() ? write(text, true, call) : run(text, call);
+        }
+
         /** One page of the query's rows, and how many there are in all. The query should have an {@code order by}. */
         public <T> Page<T> page(Class<T> type, PageRequest page) {
-            String inner = text.strip();
-            while (inner.endsWith(";")) inner = inner.substring(0, inner.length() - 1);
+            String inner = trimmed(text);
             List<T> items = query(inner + "\nlimit " + page.size() + " offset " + page.offset(), reader(type), Integer.MAX_VALUE);
             if (!items.isEmpty() && items.size() < page.size()) return new Page<>(items, page.number(), page.size(), page.offset() + items.size());
             long total = query("select count(*) from (" + inner + "\n) summer_count", Db.this.<Long>reader(Long.class), 1).getFirst();
@@ -264,16 +348,14 @@ public class Db {
 
         /** The one row, or empty. More than one is a mistake in the query. */
         public <T> Optional<T> find(Class<T> type) {
-            List<T> found = query(text, reader(type), 2);
-            if (found.size() > 1) throw new DataException("more than one row for: " + text);
+            List<T> found = query(text, reader(type), ONE);
             return found.isEmpty() ? Optional.empty() : Optional.ofNullable(found.getFirst());
         }
 
         /** The one row. */
         public <T> T one(Class<T> type) {
-            List<T> found = query(text, reader(type), 2);
+            List<T> found = query(text, reader(type), ONE);
             if (found.isEmpty()) throw new DataException("no row for: " + text);
-            if (found.size() > 1) throw new DataException("more than one row for: " + text);
             if (found.getFirst() == null) throw new DataException("the value is null: ask for an Optional, in: " + text);
             return found.getFirst();
         }
@@ -303,27 +385,173 @@ public class Db {
                     if (h2) s.executeUpdate();
                     try (ResultSet key = h2 ? s.getGeneratedKeys() : s.executeQuery()) {
                         if (!key.next()) throw new DataException("the database returned no key for: " + text);
-                        return key.getLong(1);
+                        long made = key.getLong(1);
+                        key.next();     // SQLite commits at the end of the rows, and only here says that it could not
+                        return made;
                     }
                 }
             });
         }
 
+        /** Asked for one, and a second is a mistake. */
+        private static final int ONE = -1;
+
         private <T> List<T> query(String sql, Reader<T> reader, int most) {
             NamedSql named = NamedSql.of(sql, bound);
+            if (changesRows(named)) return Transaction.call(false, () -> query(sql, reader, most));
             Call<List<T>> call = c -> {
                 try (PreparedStatement s = c.prepareStatement(named.sql())) {
                     set(s, named.values());
-                    try (ResultSet rows = s.executeQuery()) {
+                    if (named.writes() && !s.execute()) throw new DataException("it returns no rows: use update(), or add returning. In: " + sql);
+                    try (ResultSet rows = named.writes() ? s.getResultSet() : s.executeQuery()) {
                         Cursor cursor = new Cursor(rows, pool.sqlite(), pool.mysql());
                         List<T> out = new ArrayList<>();
-                        while (out.size() < most && rows.next()) out.add(reader.read(cursor));
+                        while ((most == ONE || out.size() < most) && rows.next()) {
+                            if (most == ONE && !out.isEmpty()) throw new DataException("more than one row for: " + sql);
+                            out.add(reader.read(cursor));
+                        }
                         return out;
                     }
                 }
             };
             return named.writes() ? write(sql, true, call) : run(sql, call);       // insert ... returning
         }
+    }
+
+    private static final int BATCH = 500;
+    /** Of a statement with many rows in it: servers refuse one that is too large, MySQL 5.7 from 4 MB. */
+    private static final long BYTES = 2_000_000;
+    private static final java.util.regex.Pattern SELECT = java.util.regex.Pattern.compile("(?i)[\\s(]*(select|with|values)\\b");
+    private static final java.util.regex.Pattern TABLES = java.util.regex.Pattern.compile("(?i)[\\s(]*(truncate|create|alter|drop)\\b");
+    /** The connection that is reading, for the relations of what it read. */
+    private static final ScopedValue<Pool.Reading> LOADING = ScopedValue.newInstance();
+
+    /** {@code insert ... returning} and the like, outside a transaction: if its rows cannot be read, nothing should have changed. */
+    private static boolean changesRows(NamedSql named) {
+        return named.writes() && !Transaction.active() && !TABLES.matcher(named.sql()).lookingAt();
+    }
+
+    private static String trimmed(String sql) {
+        String out = sql.strip();
+        while (out.endsWith(";")) out = out.substring(0, out.length() - 1).strip();
+        return out;
+    }
+
+    private static long size(Object value) {
+        return value instanceof String s ? 3L * s.length() : value instanceof Model.JsonText j ? 3L * j.text().length() : value instanceof byte[] b ? b.length : 16;
+    }
+
+    /** Which of these keys are in the table. The database compares them: it may hold "IT" to be "it". */
+    java.util.BitSet present(String table, List<String> names, List<Object[]> keys) {
+        java.util.BitSet out = new java.util.BitSet(keys.size());
+        for (int from = 0; from < keys.size(); from += 100) {
+            int to = Math.min(keys.size(), from + 100);
+            StringBuilder text = new StringBuilder();
+            for (int i = from; i < to; i++) {
+                text.append(i == from ? "" : " union all ").append("select ").append(i - from).append(" as n from \"").append(table).append("\" where ");
+                for (int k = 0; k < names.size(); k++) text.append(k == 0 ? "" : " and ").append('"').append(names.get(k)).append("\" = :k").append(i - from).append('_').append(k);
+            }
+            Sql sql = sql(text.toString());
+            for (int i = from; i < to; i++) for (int k = 0; k < names.size(); k++) sql.bind("k" + (i - from) + "_" + k, keys.get(i)[k]);
+            for (int i : sql.list(row -> row.integer(1))) out.set(from + i);
+        }
+        return out;
+    }
+
+    /** One statement for many rows of values, sent together. Says how many rows each changed. */
+    int[] updateAll(String text, List<Map<String, Object>> rows) {
+        int[] out = new int[rows.size()];
+        inBatches(text, rows, null, (s, from, count) -> System.arraycopy(s.executeBatch(), 0, out, from, count));
+        return out;
+    }
+
+    /** As {@link #updateAll}, for inserts. Returns the key that each row was given, or null if no {@code key} column is named. */
+    long[] insertAll(String text, List<Map<String, Object>> rows, String key) {
+        if (key == null) {
+            inBatches(text, rows, null, (s, from, count) -> s.executeBatch());
+            return null;
+        }
+        long[] out = new long[rows.size()];
+        if (pool.sqlite()) {        // no server to go to, and its driver gives only the last key of a batch
+            String returning = text + " returning \"" + key + "\"";
+            write(text, true, c -> {
+                try (PreparedStatement s = c.prepareStatement(NamedSql.of(returning, rows.getFirst()).sql())) {
+                    for (int i = 0; i < out.length; i++) {
+                        set(s, NamedSql.of(returning, rows.get(i)).values());
+                        try (ResultSet made = s.executeQuery()) {
+                            made.next();
+                            out[i] = made.getLong(1);
+                            made.next();
+                        }
+                    }
+                }
+                return null;
+            });
+            return out;
+        }
+        inBatches(text, rows, key, (s, from, count) -> {
+            s.executeBatch();
+            keys(s, out, from, count, text);
+        });
+        return out;
+    }
+
+    private static void keys(PreparedStatement s, long[] out, int from, int count, String text) throws SQLException {
+        try (ResultSet made = s.getGeneratedKeys()) {
+            int i = 0;
+            while (i < count && made.next()) out[from + i++] = made.getLong(1);
+            if (i < count) throw new DataException("the database returned " + i + " keys for " + count + " rows of: " + text);
+        }
+    }
+
+    /**
+     * Many rows in one insert, for MySQL's driver: it sends a batch one by one. {@code text} ends before {@code values}.
+     */
+    long[] insertTogether(String text, List<String> names, List<Map<String, Object>> rows, String key) {
+        long[] out = new long[rows.size()];
+        int most = Math.max(1, Math.min(BATCH, 60_000 / names.size()));     // 65535 parameters is the limit
+        write(text, true, c -> {
+            int count;
+            for (int from = 0; from < rows.size(); from += count) {
+                long bytes = 0;
+                for (count = 0; count < most && from + count < rows.size(); count++) {
+                    for (Object value : rows.get(from + count).values()) bytes += size(value);
+                    if (bytes > BYTES && count > 0) break;
+                }
+                String one = "(" + String.join(", ", java.util.Collections.nCopies(names.size(), "?")) + ")";
+                String sql = text + " values " + String.join(", ", java.util.Collections.nCopies(count, one));
+                try (PreparedStatement s = key == null ? c.prepareStatement(sql) : c.prepareStatement(sql, new String[] {key})) {
+                    List<Object> values = new ArrayList<>(count * names.size());
+                    for (int i = 0; i < count; i++) for (String name : names) values.add(rows.get(from + i).get(name));
+                    set(s, values);
+                    s.executeUpdate();
+                    if (key != null) keys(s, out, from, count, text);
+                }
+            }
+            return null;
+        });
+        return out;
+    }
+
+    private interface Sending {
+        void send(PreparedStatement s, int from, int count) throws SQLException;
+    }
+
+    private void inBatches(String text, List<Map<String, Object>> rows, String key, Sending sending) {
+        write(text, true, c -> {
+            String sql = NamedSql.of(text, rows.getFirst()).sql();
+            try (PreparedStatement s = key == null ? c.prepareStatement(sql) : c.prepareStatement(sql, new String[] {key})) {
+                for (int from = 0; from < rows.size(); from += BATCH) {
+                    int count = Math.min(BATCH, rows.size() - from);
+                    for (int i = from; i < from + count; i++) {
+                        set(s, NamedSql.of(text, rows.get(i)).values());
+                        s.addBatch();
+                    }
+                    sending.send(s, from, count);
+                }
+            }
+            return null;
+        });
     }
 
     private interface Call<T> {
@@ -349,8 +577,15 @@ public class Db {
     private <T> T run(String sql, Call<T> call) {
         tables();
         try {
+            if (LOADING.isBound() && LOADING.get().pool() == pool) return call.with(LOADING.get().connection());
             Connection joined = Transaction.connection(pool);
-            if (joined != null) return call.with(joined);
+            if (joined != null) {
+                if (pool.kind().equals("jdbc:mysql") && Pool.Reading.any(r -> !r.alone() && r.connection() == joined)) {
+                    throw new DataException("MySQL's driver takes no other statement in a transaction while each(...) is reading in it: "
+                            + "read outside the transaction, or collect the rows first. In: " + sql);
+                }
+                return call.with(joined);
+            }
             try (Connection own = pool.getConnection()) {
                 return call.with(own);
             }
@@ -370,9 +605,13 @@ public class Db {
 
     boolean sqlite() { return pool.sqlite(); }
 
+    /** Whether a batch is sent one by one: see {@link #insertTogether}. */
+    boolean batchesOneByOne() { return pool.kind().equals("jdbc:mysql"); }
+
     private void set(PreparedStatement s, List<Object> values) throws SQLException {
         for (int i = 0; i < values.size(); i++) {
             if (values.get(i) instanceof Null none) setNull(s, i + 1, none.type());
+            else if (values.get(i) instanceof Model.JsonText json && pool.kind().equals("jdbc:postgresql")) s.setObject(i + 1, json.text(), java.sql.Types.OTHER);
             else s.setObject(i + 1, stored(values.get(i)));
         }
     }
@@ -407,6 +646,7 @@ public class Db {
     private Object stored(Object value) {
         Object v = value instanceof Optional<?> o ? o.orElse(null) : value;
         if (v instanceof Enum<?> e) return e.name();
+        if (v instanceof Model.JsonText json) return json.text();
         if (v instanceof Instant i) v = i.atOffset(ZoneOffset.UTC);
         if (pool.mysql()) {
             // their datetime has no zone: a moment is kept as UTC

@@ -125,7 +125,7 @@ public final class SummerProcessor extends AbstractProcessor {
         String source = writer.write();
         if (graph.failed()) return false;
         for (TypeElement table : graph.repositories.tables) graph.entities.write(graph.entities.of(table, table));
-        for (TypeElement row : graph.repositories.rows) Rows.compile(processingEnv, row);
+        for (TypeElement row : graph.repositories.rows) if (!Annotations.has(row, Rows.ROW)) Rows.compile(processingEnv, row);
         for (Node node : graph.ordered) {
             if (!node.transactional.isEmpty()) TxSubclass.write(graph, node, writer::type);
         }
@@ -239,6 +239,17 @@ public final class SummerProcessor extends AbstractProcessor {
             for (Element e : round.getElementsAnnotatedWith(annotation)) {
                 if (e.getEnclosingElement().getKind() != ElementKind.INTERFACE) {
                     processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@" + name + " goes on a method of an interface that extends Repo", e);
+                }
+            }
+        }
+        for (String name : List.of(Conversion.JSON, Conversion.AS)) {
+            TypeElement annotation = typeNamed(name);
+            if (annotation == null) continue;
+            for (Element e : round.getElementsAnnotatedWith(annotation)) {
+                // the parameters of a record's constructor have it from the components
+                if (e.getKind() == ElementKind.PARAMETER && e.getEnclosingElement().getKind() == ElementKind.METHOD
+                        && !Annotations.has(e.getEnclosingElement(), Rows.PACKAGE + "Query")) {
+                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@" + annotation.getSimpleName() + " on a parameter is for a @Query", e);
                 }
             }
         }

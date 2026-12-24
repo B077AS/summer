@@ -188,6 +188,14 @@ final class WiringWriter {
         return b.site != null || !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty() || isDb(b) || isPages(b);
     }
 
+    /** json77 reads and writes it by reflection: a native image has to be told. */
+    private void json(javax.lang.model.element.Element member, javax.lang.model.type.TypeMirror type) {
+        if (type instanceof javax.lang.model.type.DeclaredType d && d.asElement() instanceof TypeElement e && e.getQualifiedName().contentEquals("java.util.Optional")
+                && !d.getTypeArguments().isEmpty()) type = d.getTypeArguments().getFirst();
+        Conversion c = Conversion.of(graph.env, member, type);
+        if (c != null && c.problem() == null && c.json()) hints.add(type);
+    }
+
     private void init(Node b, String type) {
         methods.append("\n    private void init_").append(b.field).append('(').append(CORE).append("Container c, ").append(type).append(" component) {\n");
         boolean routing = b.kind != Node.Kind.JOBS;
@@ -196,6 +204,13 @@ final class WiringWriter {
             Set<TypeElement> rows = new LinkedHashSet<>(graph.rows);
             rows.addAll(graph.repositories.rows);
             for (var row : rows) methods.append("        ").append(Rows.generatedName(graph.env, row)).append(".register(component);\n");
+            graph.repositories.json.forEach(hints::add);
+            for (var row : rows) {
+                for (var component : row.getRecordComponents()) json(component, component.getAccessor().getReturnType());
+            }
+            for (var table : graph.repositories.tables) {
+                for (var f : graph.entities.of(table, table).fields) json(f.at, f.inner);
+            }
             for (var table : graph.repositories.tables) {
                 if (!graph.entities.of(table, table).db.equals(b.database == null ? "" : b.database)) continue;
                 methods.append("        ").append(Entities.generatedName(graph.env, table, "_Table")).append(".register(component);\n");

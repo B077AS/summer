@@ -258,7 +258,7 @@ class EntityTest {
                         eq(1, users.find(ann.getUserId()).orElseThrow().getMemberships().get().size());
 
                         // the database keeps the relations
-                        has("DataException", thrown(() -> users.delete(ann.getUserId())));
+                        has("BrokenLink", thrown(() -> users.delete(ann.getUserId())));
                         eq(true, rooms.delete(lobby.id()));
                         eq(false, rooms.delete(lobby.id()));
                         eq(0L, messages.count());

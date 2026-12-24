@@ -63,6 +63,11 @@ public final class Cursor {
 
     public String text(int i) throws SQLException { return rows.getString(i); }
 
+    public Model.JsonText json(int i) throws SQLException {
+        String value = rows.getString(i);
+        return value == null ? null : new Model.JsonText(value);
+    }
+
     public Boolean bool(int i) throws SQLException {
         boolean value = rows.getBoolean(i);
         return rows.wasNull() ? null : value;

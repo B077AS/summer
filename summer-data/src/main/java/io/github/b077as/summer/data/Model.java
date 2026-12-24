@@ -20,6 +20,24 @@ public record Model<T>(Class<T> type, String table, String was, List<Field> fiel
     /** {@code columns} are of this table for one, of the target for many. */
     public record Relation(String name, boolean many, Class<?> target, List<String> columns, OnDelete onDelete) { }
 
+    /** The value of a {@link Json} column. */
+    public record JsonText(String text) { }
+
+    /** For generated code: a value on its way into a column of another type. */
+    public static <T, C> C write(ColumnType<T, C> type, T value) { return value == null ? null : type.write(value); }
+
+    public static <T, C> C writeOptional(ColumnType<T, C> type, java.util.Optional<? extends T> value) { return value == null ? null : write(type, value.orElse(null)); }
+
+    /** For {@code in (:list)}. */
+    public static <T, C> List<C> writeAll(ColumnType<T, C> type, java.util.Collection<? extends T> values) {
+        if (values == null) return null;
+        List<C> out = new java.util.ArrayList<>(values.size());
+        for (T value : values) out.add(write(type, value));
+        return out;
+    }
+
+    public static <T, C> T read(ColumnType<T, C> type, C column) { return column == null ? null : type.read(column); }
+
     /** Returns the object with one value changed: the same object, or a new record. */
     @FunctionalInterface
     public interface Change<T> {
