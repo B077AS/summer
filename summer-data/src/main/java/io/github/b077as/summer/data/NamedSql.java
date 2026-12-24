@@ -6,8 +6,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
-/** Turns {@code :name} into JDBC's {@code ?}, leaving alone what is inside quotes and comments, and {@code ::} casts. */
-record NamedSql(String sql, List<Object> values) {
+/**
+ * Turns {@code :name} into JDBC's {@code ?}, leaving alone what is inside quotes and comments, and {@code ::} casts.
+ *
+ * @param writes whether it surely changes data or tables
+ */
+record NamedSql(String sql, List<Object> values, boolean writes) {
     private static final Pattern NOT_IN = Pattern.compile("(?is).*\\bnot\\s+in\\s*\\(\\s*");
 
     /** Where the text quoted by {@code $$} or {@code $tag$} at {@code i} ends, or 0 if no such quote starts there. */
@@ -23,11 +27,17 @@ record NamedSql(String sql, List<Object> values) {
     }
 
     /** A statement without lists, already parsed: the JDBC text, the name behind each ? and how many names there are. */
-    private record Parsed(String sql, String[] names, int distinct) { }
+    private record Parsed(String sql, String[] names, int distinct, boolean writes) { }
 
     /** Bounded: code that builds its SQL text anew each time must not fill the memory. */
     private static final int REMEMBERED = 2000;
     private static final Map<String, Parsed> PARSED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final Pattern WRITES = Pattern.compile(
+            "(?is)[\\s(]*(insert|update|delete|merge|replace|truncate|create|alter|drop)\\b.*"
+            + "|[\\s(]*with\\b.*\\b(insert\\s+into|delete\\s+from|merge\\s+into|update\\b.*\\bset)\\b.*");
+
+    private static boolean writes(String bare) { return WRITES.matcher(bare).matches(); }
 
     static NamedSql of(String text, Map<String, Object> bound) {
         boolean plain = true;
@@ -41,10 +51,11 @@ record NamedSql(String sql, List<Object> values) {
                 if (values[i] == null && !bound.containsKey(known.names()[i])) all = false;
             }
             // anything that does not fit goes the long way, which says what is wrong
-            if (all) return new NamedSql(known.sql(), java.util.Arrays.asList(values));
+            if (all) return new NamedSql(known.sql(), java.util.Arrays.asList(values), known.writes());
         }
         List<String> order = new ArrayList<>();
         StringBuilder out = new StringBuilder(text.length());
+        StringBuilder bare = new StringBuilder(text.length());        // without quotes and comments
         List<Object> values = new ArrayList<>();
         var unused = new java.util.LinkedHashSet<>(bound.keySet());
         int i = 0;
@@ -69,12 +80,19 @@ record NamedSql(String sql, List<Object> values) {
             }
             if (end >= 0) {
                 out.append(text, i, end);
+                bare.append(' ');
                 i = end;
                 continue;
             }
             if (c != ':' || !Character.isJavaIdentifierStart(next)) {
-                if (c == '?') throw new DataException("write :name, not ?, in: " + text);
+                if (c == '?' && next == '?') {       // how PostgreSQL's driver is told of an operator that has a ?
+                    out.append("??");
+                    i += 2;
+                    continue;
+                }
+                if (c == '?') throw new DataException("write :name, not ? (and ?? for an operator with a ?), in: " + text);
                 out.append(c);
+                bare.append(c);
                 i++;
                 continue;
             }
@@ -107,7 +125,8 @@ record NamedSql(String sql, List<Object> values) {
         }
         if (!unused.isEmpty()) throw new DataException("the SQL has no :" + unused.iterator().next() + ": " + text);
         String sql = out.toString();
-        if (plain && PARSED.size() < REMEMBERED) PARSED.put(text, new Parsed(sql, order.toArray(String[]::new), bound.size()));
-        return new NamedSql(sql, values);
+        boolean writes = writes(bare.toString());
+        if (plain && PARSED.size() < REMEMBERED) PARSED.put(text, new Parsed(sql, order.toArray(String[]::new), bound.size(), writes));
+        return new NamedSql(sql, values, writes);
     }
 }

@@ -3,6 +3,7 @@ package io.github.b077as.summer.data;
 import io.github.b077as.summer.core.Page;
 import io.github.b077as.summer.core.PageRequest;
 
+import java.lang.ref.WeakReference;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -26,7 +27,7 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
     protected abstract Object[] parts(K key);
 
     /** What a repository says to the database, put together once. */
-    private record Statements<T>(Model<T> model, List<Integer> keys, int[] changed, int version, boolean generated, String find, String delete,
+    private record Statements<T>(Model<T> model, List<Integer> keys, int[] changed, int version, boolean generated, int[] managed, String find, String delete,
                                  String all, String count, String exists, String update, String insert, String insertKeyed) { }
 
     private volatile Statements<T> statements;
@@ -59,10 +60,10 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
             changed.add(i);
         }
         String guard = version < 0 ? "" : " and " + quoted(m.fields().get(version).name()) + " = :seen";
-        known = new Statements<>(m, keys, changed.stream().mapToInt(Integer::intValue).toArray(), version, generated,
-                "select * from " + table + " where " + where,
+        known = new Statements<>(m, keys, changed.stream().mapToInt(Integer::intValue).toArray(), version, generated, managed(m, generated),
+                "select " + m.columns() + " from " + table + " where " + where,
                 "delete from " + table + " where " + where,
-                "select * from " + table + " order by " + order,
+                "select " + m.columns() + " from " + table + " order by " + order,
                 "select count(*) from " + table,
                 "select count(*) from " + table + " where " + where,
                 changed.isEmpty() ? null : "update " + table + " set " + set + " where " + where + guard,
@@ -70,6 +71,12 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
                 counted ? insertText(m, true, db.mysql()) : null);
         statements = known;
         return known;
+    }
+
+    /** The fields that saving sets. */
+    private static int[] managed(Model<?> m, boolean generated) {
+        return java.util.stream.IntStream.range(0, m.fields().size())
+                .filter(i -> m.fields().get(i).id() ? generated : m.fields().get(i).role() != Model.Role.PLAIN).toArray();
     }
 
     private static String insertText(Model<?> m, boolean withoutKey, boolean mysql) {
@@ -104,7 +111,8 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
 
     @Override public Page<T> all(PageRequest page) {
         List<T> items = db.sql(statements().all() + " limit " + page.size() + " offset " + page.offset()).list(type());
-        return new Page<>(items, page.number(), page.size(), count());
+        long total = !items.isEmpty() && items.size() < page.size() ? page.offset() + items.size() : count();
+        return new Page<>(items, page.number(), page.size(), total);
     }
 
     @Override public long count() { return db.sql(statements().count()).one(Long.class); }
@@ -120,10 +128,51 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
         };
     }
 
+    /**
+     * If the row was not saved, or its transaction does not commit, an object that is changed in place gets back the id,
+     * version and times it had: it can be corrected and saved again.
+     */
     @Override public T save(T row) {
         Statements<T> st = statements();
+        Object[] values = st.model().values().apply(row);
+        Object[] before = new Object[st.managed().length];
+        for (int i = 0; i < before.length; i++) before[i] = values[st.managed()[i]];
+        T saved;
+        try {
+            saved = save(st, row, values);
+        } catch (RuntimeException | Error e) {
+            restore(st, row, before);
+            throw e;
+        }
+        if (saved == row && before.length > 0 && Transaction.active()) {
+            var weak = new WeakReference<>(row);        // a transaction that saves a million rows does not keep them
+            Transaction.onRollback(() -> {
+                T object = weak.get();
+                if (object != null) restore(st, object, before);
+            });
+        }
+        return saved;
+    }
+
+    /** For a record, whose changes are new records, this does nothing. */
+    private static <T> void restore(Statements<T> st, T row, Object[] before) {
+        for (int i = 0; i < before.length; i++) st.model().set().apply(row, st.managed()[i], before[i]);
+    }
+
+    /** SQLite takes any length. */
+    private void fits(Model<T> m, Object[] values) {
+        for (int i = 0; i < values.length; i++) {
+            Model.Field f = m.fields().get(i);
+            Object value = values[i] instanceof Optional<?> o ? o.orElse(null) : values[i];
+            if (!f.type().equals("string") || !(value instanceof String s) || s.length() <= f.length()) continue;
+            int length = s.codePointCount(0, s.length());
+            if (length > f.length()) throw new DataException(m.table() + "." + f.name() + " holds " + f.length() + " characters, and this has " + length);
+        }
+    }
+
+    private T save(Statements<T> st, T row, Object[] values) {
         Model<T> m = st.model();
-        Object[] values = m.values().apply(row);
+        if (db.sqlite()) fits(m, values);
         boolean fresh = st.generated() && unset(values[st.keys().getFirst()]);
         boolean changed = false;
         for (int i = 0; i < values.length; i++) {
@@ -153,10 +202,10 @@ public abstract class TableRepo<T, K> implements Repo<T, K> {
         for (int i : st.changed()) sql.bind("c" + i, i == version ? seen + 1 : values[i]);
         if (version >= 0) sql.bind("seen", seen);
         if (sql.update() > 0) return version < 0 ? row : m.set().apply(row, version, seen + 1);
-        if (version >= 0 && keyed(db.sql(st.exists()), parts).one(Long.class) > 0) {
-            throw new DataException.Conflict(m.table() + ": the row was saved by someone else since it was read");
-        }
-        return null;
+        if (version < 0) return null;
+        // it has a version, so it was there: to insert it again would undo somebody's delete
+        throw new DataException.Conflict(m.table() + (keyed(db.sql(st.exists()), parts).one(Long.class) > 0
+                ? ": the row was saved by someone else since it was read" : ": the row was deleted since it was read"));
     }
 
     private T insert(Statements<T> st, T row, Object[] values) {

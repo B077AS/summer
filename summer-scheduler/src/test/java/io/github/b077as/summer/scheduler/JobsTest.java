@@ -812,9 +812,18 @@ public class JobsTest {
     @Test void theMoreImportantGoesFirst() throws Exception {
         List<String> order = new CopyOnWriteArrayList<>();
         Map<String, Probe> probes = new LinkedHashMap<>();
+        CountDownLatch queued = new CountDownLatch(1);      // or a busy machine is through with the unimportant before there is anything else
         for (String name : new String[] {"low", "normal", "high"}) {
             Probe p = new Probe();
-            p.work = c -> order.add(name);
+            p.work = c -> {
+                order.add(name);
+                if (!name.equals("low")) return;
+                try {
+                    queued.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            };
             probes.put(name, p);
         }
         Jobs live = start(store(), r -> {
@@ -838,6 +847,7 @@ public class JobsTest {
         probes.get("high").now("h", new Closure("", 1));
         live.resume("high");
         live.resume("normal");
+        queued.countDown();
         await(() -> order.contains("high") && order.lastIndexOf("normal") > 6);
         int high = order.lastIndexOf("high");
         int normal = order.lastIndexOf("normal");

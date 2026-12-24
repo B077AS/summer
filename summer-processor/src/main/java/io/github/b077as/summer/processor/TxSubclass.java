@@ -50,7 +50,9 @@ final class TxSubclass {
             StringJoiner declared = new StringJoiner(", ", "(", ")");
             StringJoiner passed = new StringJoiner(", ", "(", ")");
             for (int i = 0; i < m.getParameters().size(); i++) {
-                declared.add(name.apply(as.getParameterTypes().get(i)) + " " + m.getParameters().get(i).getSimpleName());
+                String parameter = name.apply(as.getParameterTypes().get(i));
+                if (m.isVarArgs() && i == m.getParameters().size() - 1) parameter = parameter.substring(0, parameter.length() - 2) + "...";
+                declared.add(parameter + " " + m.getParameters().get(i).getSimpleName());
                 passed.add(m.getParameters().get(i).getSimpleName());
             }
             boolean readOnly = Annotations.value(Annotations.find(m, TX), "readOnly") == Boolean.TRUE;

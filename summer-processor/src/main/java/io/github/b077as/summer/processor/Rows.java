@@ -48,6 +48,7 @@ final class Rows {
             }
         }
         StringJoiner arguments = new StringJoiner(",\n                ");
+        StringBuilder columns = new StringBuilder();
         for (RecordComponentElement c : row.getRecordComponents()) {
             String name = c.getSimpleName().toString();
             String read = read(env, c.getAccessor().getReturnType(), column(name));
@@ -57,6 +58,7 @@ final class Rows {
                 return;
             }
             arguments.add(read);
+            columns.append(", \"").append(column(name)).append('"');
         }
         String qualified = generatedName(env, row);
         int dot = qualified.lastIndexOf('.');
@@ -67,7 +69,7 @@ final class Rows {
                 + "@SuppressWarnings(\"all\")\n"
                 + "public final class " + simple + " {\n"
                 + "    public static void register(" + DB + " db) {\n"
-                + "        db.register(" + type + ".class, row -> new " + type + "(\n                " + arguments + "));\n"
+                + "        db.register(" + type + ".class, row -> new " + type + "(\n                " + arguments + ")" + columns + ");\n"
                 + "    }\n"
                 + "}\n";
         try {

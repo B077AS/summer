@@ -16,6 +16,7 @@ final class PooledConnection implements Connection {
     boolean readOnlyChanged;
     Integer isolation;
     private final List<Statement> statements = new ArrayList<>(2);
+    private int prune = 64;
     private volatile boolean closed;
 
     PooledConnection(Pool pool, Pool.Physical physical) {
@@ -28,7 +29,12 @@ final class PooledConnection implements Connection {
         return physical.connection();
     }
 
-    private <S extends Statement> S kept(S statement) {
+    /** Remembered, to be closed with the connection. Those closed by then are let go, or a long transaction would collect them all. */
+    private <S extends Statement> S kept(S statement) throws SQLException {
+        if (statements.size() >= prune) {
+            for (var all = statements.iterator(); all.hasNext(); ) if (all.next().isClosed()) all.remove();
+            prune = Math.max(64, statements.size() * 2);
+        }
         statements.add(statement);
         return statement;
     }

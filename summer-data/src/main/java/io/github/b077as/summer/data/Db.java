@@ -11,7 +11,9 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -29,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * SQL with named parameters. {@code db.sql("select * from users where name like :name").bind("name", "a%").list(User.class)}.
@@ -43,7 +46,7 @@ public class Db {
         T read(Cursor row) throws SQLException;
     }
 
-    private record Checked(String sql, String[] names, Class<?>[] types) { }
+    private record Checked(String where, String sql, String[] names, Class<?>[] types, Class<?> row) { }
 
     /** A null that knows what it would have been: PostgreSQL cannot plan {@code :x is null} without that. */
     private record Null(Class<?> type) { }
@@ -54,6 +57,8 @@ public class Db {
     private final Path changes;
     private final Path pending;
     private final Map<Class<?>, Reader<?>> readers = new ConcurrentHashMap<>();
+    /** The columns a type is read from, by name. */
+    private final Map<Class<?>, List<String>> needed = new ConcurrentHashMap<>();
     private final Map<Class<?>, Model<?>> models = new LinkedHashMap<>();
     private final List<Checked> queries = new ArrayList<>();
 
@@ -84,30 +89,71 @@ public class Db {
 
     private <T> void basic(Class<T> type, Reader<T> reader) { readers.put(type, reader); }
 
-    /** For the generated wiring: how a record is read. */
-    public <T> void register(Class<T> type, Reader<T> reader) { readers.put(type, reader); }
+    /** For the generated wiring: how a record is read, and from which columns. */
+    public <T> void register(Class<T> type, Reader<T> reader, String... columns) {
+        readers.put(type, reader);
+        needed.put(type, List.of(columns));
+    }
 
     /** For the generated wiring: a table. */
     public <T> void register(Model<T> model) {
         models.put(model.type(), model);
         readers.put(model.type(), model.reader());
+        needed.put(model.type(), model.fields().stream().map(Model.Field::name).toList());
     }
 
-    /** For the generated wiring: a repository's query, to be tried against the database at startup. */
-    public void check(String sql, String[] names, Class<?>[] types) { queries.add(new Checked(sql, names, types)); }
+    /** For the generated wiring: a repository's query, to be tried against the database at startup. {@code row} is what it returns, if rows. */
+    public void check(String where, String sql, String[] names, Class<?>[] types, Class<?> row) { queries.add(new Checked(where, sql, names, types, row)); }
+
+    private volatile boolean tablesReady;
+
+    /** At the start, or before the first statement if a component's constructor already runs one. */
+    private void tables() {
+        if (tablesReady) return;
+        synchronized (this) {
+            if (tablesReady) return;
+            if (!mode.equals("off")) new Schema(pool, List.copyOf(models.values()), models, mode.equals("apply"), drop, changes, pending).run();
+            tablesReady = true;
+        }
+    }
 
     /** For the generated wiring, once everything is registered: brings the schema up to date and tries every query. */
     public void ready() {
-        if (!mode.equals("off")) new Schema(pool, List.copyOf(models.values()), models, mode.equals("apply"), drop, changes, pending).run();
+        tables();
         for (Checked q : queries) {
             Map<String, Object> bound = new LinkedHashMap<>();
             for (int i = 0; i < q.names().length; i++) bound.put(q.names()[i], q.types()[i] == null ? null : new Null(q.types()[i]));
             NamedSql named = NamedSql.of(q.sql(), bound);
-            try (Connection c = pool.getConnection(); PreparedStatement s = c.prepareStatement(named.sql())) {
-                set(s, named.values());
-                s.getParameterMetaData();           // PostgreSQL only looks at a statement when asked about it
+            try (Connection c = pool.getConnection()) {
+                if (pool.mysql()) prepareThere(c, named.sql());
+                try (PreparedStatement s = c.prepareStatement(named.sql())) {
+                    set(s, named.values());
+                    s.getParameterMetaData();           // PostgreSQL only looks at a statement when asked about it
+                    ResultSetMetaData meta = q.row() == null ? null : s.getMetaData();
+                    if (meta == null || meta.getColumnCount() == 0) continue;
+                    Map<String, Integer> columns = Cursor.columns(meta);
+                    for (String column : needed.getOrDefault(q.row(), List.of())) Cursor.column(columns, column);
+                }
             } catch (SQLException e) {
-                throw DataException.of(q.sql(), e);
+                throw DataException.of(q.where() + ": " + q.sql(), e);
+            } catch (DataException e) {
+                throw new DataException(q.where() + ": " + e.getMessage() + " in: " + q.sql());
+            }
+        }
+    }
+
+    /** MySQL's and MariaDB's drivers say nothing about a statement the server refuses to prepare, until it runs. */
+    private static void prepareThere(Connection c, String sql) throws SQLException {
+        try (PreparedStatement text = c.prepareStatement("set @summer_check = ?"); Statement s = c.createStatement()) {
+            text.setString(1, sql);
+            text.execute();
+            try {
+                s.execute("prepare summer_check from @summer_check");
+                s.execute("deallocate prepare summer_check");
+            } catch (SQLException e) {
+                if (e.getErrorCode() != 1295) throw e;      // a command that cannot be prepared, and may still be right
+            } finally {
+                s.execute("set @summer_check = null");
             }
         }
     }
@@ -166,7 +212,8 @@ public class Db {
                 }
                 where.append(')');
             }
-            Sql sql = sql("select * from \"" + target.table() + "\" where " + where);
+            String order = relation.many() ? target.keys().stream().map(k -> '"' + target.fields().get(k).name() + '"').collect(Collectors.joining(", ", " order by ", "")) : "";
+            Sql sql = sql("select " + target.columns() + " from \"" + target.table() + "\" where " + where + order);
             for (int k = 0; k < batch.size(); k++) for (int c = 0; c < theirs.size(); c++) sql.bind("k" + k + "_" + c, batch.get(k).get(c));
             for (U row : sql.list(target.type())) {
                 Object[] values = target.values().apply(row);
@@ -195,7 +242,8 @@ public class Db {
 
         /** As {@link #bind(String, Object)}, saying what type a null has: {@code :x is null or name = :x} needs it. */
         public Sql bind(String name, Object value, Class<?> type) {
-            bound.put(name, value == null ? new Null(type) : value);
+            Object v = value instanceof Optional<?> o ? o.orElse(null) : value;
+            bound.put(name, v == null ? new Null(type) : v);
             return this;
         }
 
@@ -209,6 +257,7 @@ public class Db {
             String inner = text.strip();
             while (inner.endsWith(";")) inner = inner.substring(0, inner.length() - 1);
             List<T> items = query(inner + "\nlimit " + page.size() + " offset " + page.offset(), reader(type), Integer.MAX_VALUE);
+            if (!items.isEmpty() && items.size() < page.size()) return new Page<>(items, page.number(), page.size(), page.offset() + items.size());
             long total = query("select count(*) from (" + inner + "\n) summer_count", Db.this.<Long>reader(Long.class), 1).getFirst();
             return new Page<>(items, page.number(), page.size(), total);
         }
@@ -222,16 +271,24 @@ public class Db {
 
         /** The one row. */
         public <T> T one(Class<T> type) {
-            return find(type).orElseThrow(() -> new DataException("no row for: " + text));
+            List<T> found = query(text, reader(type), 2);
+            if (found.isEmpty()) throw new DataException("no row for: " + text);
+            if (found.size() > 1) throw new DataException("more than one row for: " + text);
+            if (found.getFirst() == null) throw new DataException("the value is null: ask for an Optional, in: " + text);
+            return found.getFirst();
         }
 
-        /** Runs an insert, update, delete or a schema statement, and says how many rows changed. */
+        /**
+         * Runs any statement for its effect, and says how many rows it changed: insert, update, delete, truncate, create, vacuum
+         * and the like. Rows that it returns are left unread. What can be undone, and what a database counts for a
+         * statement that is not an insert, update or delete, differs between databases.
+         */
         public int update() {
             NamedSql named = NamedSql.of(text, bound);
-            return write(text, c -> {
+            return write(text, named.writes(), c -> {
                 try (PreparedStatement s = c.prepareStatement(named.sql())) {
                     set(s, named.values());
-                    return s.executeUpdate();
+                    return s.execute() ? 0 : Math.max(0, s.getUpdateCount());
                 }
             });
         }
@@ -240,7 +297,7 @@ public class Db {
             // H2 and MySQL have no "returning"
             boolean h2 = pool.kind().equals("jdbc:h2") || pool.mysql();
             NamedSql named = NamedSql.of(h2 ? text : text + " returning \"" + column + "\"", bound);
-            return write(text, c -> {
+            return write(text, true, c -> {
                 try (PreparedStatement s = h2 ? c.prepareStatement(named.sql(), new String[] {column}) : c.prepareStatement(named.sql())) {
                     set(s, named.values());
                     if (h2) s.executeUpdate();
@@ -254,7 +311,7 @@ public class Db {
 
         private <T> List<T> query(String sql, Reader<T> reader, int most) {
             NamedSql named = NamedSql.of(sql, bound);
-            return run(sql, c -> {
+            Call<List<T>> call = c -> {
                 try (PreparedStatement s = c.prepareStatement(named.sql())) {
                     set(s, named.values());
                     try (ResultSet rows = s.executeQuery()) {
@@ -264,7 +321,8 @@ public class Db {
                         return out;
                     }
                 }
-            });
+            };
+            return named.writes() ? write(sql, true, call) : run(sql, call);       // insert ... returning
         }
     }
 
@@ -272,8 +330,9 @@ public class Db {
         T with(Connection c) throws SQLException;
     }
 
-    private <T> T write(String sql, Call<T> call) {
-        Transaction.writing(pool);
+    /** @param surely it changes data, which a read-only transaction refuses */
+    private <T> T write(String sql, boolean surely, Call<T> call) {
+        Transaction.writing(pool, sql, surely);
         if (!pool.sqlite() || Transaction.active()) return run(sql, call);
         try {
             pool.lockWriter();
@@ -288,6 +347,7 @@ public class Db {
     }
 
     private <T> T run(String sql, Call<T> call) {
+        tables();
         try {
             Connection joined = Transaction.connection(pool);
             if (joined != null) return call.with(joined);
@@ -307,6 +367,8 @@ public class Db {
     }
 
     boolean mysql() { return pool.mysql(); }
+
+    boolean sqlite() { return pool.sqlite(); }
 
     private void set(PreparedStatement s, List<Object> values) throws SQLException {
         for (int i = 0; i < values.size(); i++) {
@@ -332,6 +394,15 @@ public class Db {
         else s.setNull(at, java.sql.Types.OTHER, name);
     }
 
+    /** As text it would be larger than every number, and SQLite rounds what has more digits than a double without a word. */
+    private static Number number(BigDecimal value) {
+        BigDecimal d = value.stripTrailingZeros();
+        if (d.scale() <= 0 && d.precision() - d.scale() <= 18) return d.longValueExact();
+        if (d.precision() <= 15) return d.doubleValue();
+        throw new DataException("SQLite keeps 15 digits of a number with a fraction, and this one has " + d.precision()
+                + ": round it, or keep it as text");
+    }
+
     /** What the driver is given. */
     private Object stored(Object value) {
         Object v = value instanceof Optional<?> o ? o.orElse(null) : value;
@@ -347,7 +418,8 @@ public class Db {
             if (v instanceof OffsetDateTime o) return SqliteTime.instant(o);
             if (v instanceof LocalDateTime d) return SqliteTime.LOCAL.format(d);
             if (v instanceof LocalTime t) return SqliteTime.TIME.format(t);
-            if (v instanceof UUID || v instanceof LocalDate || v instanceof BigDecimal) return v.toString();
+            if (v instanceof UUID || v instanceof LocalDate) return v.toString();
+            if (v instanceof BigDecimal d) return number(d);
         }
         return v;
     }

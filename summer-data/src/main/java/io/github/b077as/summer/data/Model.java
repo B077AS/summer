@@ -32,6 +32,9 @@ public record Model<T>(Class<T> type, String table, String was, List<Field> fiel
         return out;
     }
 
+    /** Named one by one: with {@code *}, a column that another version of the application adds breaks statements already prepared. */
+    String columns() { return fields.stream().map(f -> '"' + f.name() + '"').collect(java.util.stream.Collectors.joining(", ")); }
+
     int column(String name) {
         for (int i = 0; i < fields.size(); i++) if (fields.get(i).name().equals(name)) return i;
         throw new DataException(table + " has no column " + name);

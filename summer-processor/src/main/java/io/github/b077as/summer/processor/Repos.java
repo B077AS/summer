@@ -153,7 +153,9 @@ final class Repos {
     private String signature(ExecutableElement m, ExecutableType type) {
         StringJoiner parameters = new StringJoiner(", ", "(", ")");
         for (int i = 0; i < m.getParameters().size(); i++) {
-            parameters.add(name(type.getParameterTypes().get(i)) + " " + m.getParameters().get(i).getSimpleName());
+            String parameter = name(type.getParameterTypes().get(i));
+            if (m.isVarArgs() && i == m.getParameters().size() - 1) parameter = parameter.substring(0, parameter.length() - 2) + "...";
+            parameters.add(parameter + " " + m.getParameters().get(i).getSimpleName());
         }
         return "\n    @Override public " + name(type.getReturnType()) + " " + m.getSimpleName() + parameters + " {\n";
     }
@@ -177,15 +179,15 @@ final class Repos {
         String type = entity.type.getQualifiedName().toString();
         ExecutableType declared = (ExecutableType) m.asType();
         if (method.equals("find") && m.getParameters().size() == 1) {
-            return signature(m, declared) + "        return super.find(" + m.getParameters().getFirst().getSimpleName() + ").map(row -> "
-                    + loaded("java.util.List.of(row)", type, loads) + ".getFirst());\n    }\n";
+            return signature(m, declared) + "        return super.find(" + m.getParameters().getFirst().getSimpleName() + ").map(summerRow -> "
+                    + loaded("java.util.List.of(summerRow)", type, loads) + ".getFirst());\n    }\n";
         }
         if (method.equals("all") && m.getParameters().isEmpty()) {
             return signature(m, declared) + "        return " + loaded("super.all()", type, loads) + ";\n    }\n";
         }
         if (method.equals("all") && m.getParameters().size() == 1) {
-            return signature(m, declared) + "        var page = super.all(" + m.getParameters().getFirst().getSimpleName() + ");\n"
-                    + "        return new " + PAGE + "<>(" + loaded("page.items()", type, loads) + ", page.number(), page.size(), page.total());\n    }\n";
+            return signature(m, declared) + "        var summerPage = super.all(" + m.getParameters().getFirst().getSimpleName() + ");\n"
+                    + "        return new " + PAGE + "<>(" + loaded("summerPage.items()", type, loads) + ", summerPage.number(), summerPage.size(), summerPage.total());\n    }\n";
         }
         error(m, method + " needs @Query: methods are not derived from their names");
         return null;
@@ -195,7 +197,7 @@ final class Repos {
         if (loads.isEmpty()) return rows;
         StringJoiner names = new StringJoiner(", ");
         loads.forEach(n -> names.add(WiringWriter.quote(n)));
-        return "db.load(" + rows + ", " + type + ".class, " + names + ")";
+        return "this.db.load(" + rows + ", " + type + ".class, " + names + ")";
     }
 
     /** How one row of this type is read, registering what needs it. Null if it cannot be. */
@@ -228,15 +230,21 @@ final class Repos {
     /** The class a null of this parameter has, or null where it cannot matter. */
     private static String typeOfNull(TypeMirror t) {
         if (!(t instanceof DeclaredType d) || !(d.asElement() instanceof TypeElement e)) return null;
+        if (e.getQualifiedName().contentEquals("java.util.Optional") && !d.getTypeArguments().isEmpty()) return typeOfNull(d.getTypeArguments().getFirst());
         String name = e.getQualifiedName().toString();
         if (e.getKind() == ElementKind.ENUM) return "java.lang.String";
         return name.startsWith("java.lang.") || name.startsWith("java.time.") || name.equals("java.util.UUID") || name.equals("java.math.BigDecimal")
                 ? name : null;
     }
 
+    private static final Set<String> CHANGES = Set.of("insert", "update", "delete", "merge", "replace", "truncate", "create", "alter", "drop");
+    /** With a number as the return type these give one; of any other statement it is how many rows it changed. */
+    private static final Set<String> READS = Set.of("select", "with", "values", "table", "show", "explain", "describe", "desc", "pragma", "call");
+
     private String query(Entities.Entity entity, ExecutableElement m, ExecutableType type, AnnotationMirror annotation, StringBuilder setup) {
         String sql = (String) Annotations.value(annotation, "value");
-        List<String> used = names(sql, m);
+        StringBuilder bare = new StringBuilder();
+        List<String> used = names(sql, m, bare);
         if (used == null) return null;
         List<String> bound = new ArrayList<>();
         List<String> types = new ArrayList<>();
@@ -266,17 +274,17 @@ final class Repos {
                 return null;
             }
         }
-        setup.append("        db.check(").append(WiringWriter.quote(sql)).append(", new java.lang.String[] {")
-                .append(String.join(", ", bound.stream().map(WiringWriter::quote).toList())).append("}, new java.lang.Class<?>[] {")
-                .append(String.join(", ", types.stream().map(t -> t == null ? "null" : t + ".class").toList())).append("});\n");
-
-        String statement = "db.sql(" + WiringWriter.quote(sql) + ")" + binds;
+        String statement = "this.db.sql(" + WiringWriter.quote(sql) + ")" + binds;
         TypeMirror returns = type.getReturnType();
-        String first = sql.replaceAll("(?s)/\\*.*?\\*/|--[^\\n]*", " ").strip().split("[\\s(]+", 2)[0].toLowerCase(java.util.Locale.ROOT);
+        String text = bare.toString().replaceFirst("^[\\s(]+", "").toLowerCase(java.util.Locale.ROOT);
+        String first = text.split("[^a-z]", 2)[0];
         boolean counts = returns.getKind() == TypeKind.VOID || returns.getKind() == TypeKind.INT || returns.getKind() == TypeKind.LONG
                 || returns.getKind() == TypeKind.BOOLEAN;
-        boolean update = first.equals("with") ? counts
-                : !first.equals("select") && !sql.toLowerCase(java.util.Locale.ROOT).matches("(?s).*\\breturning\\b.*");
+        boolean changes = (CHANGES.contains(first)
+                || first.equals("with") && text.matches("(?s).*\\b(insert\\s+into|delete\\s+from|merge\\s+into|update\\b.*\\bset)\\b.*"))
+                && !text.matches("(?s).*\\breturning\\b.*");
+        boolean update = returns.getKind() == TypeKind.VOID || changes || counts && !READS.contains(first) && !CHANGES.contains(first);
+        String row = null;      // the type of a row, for the check at startup
         List<String> loads = loads(entity, m);
         if (loads == null) return null;
 
@@ -287,7 +295,7 @@ final class Repos {
                 return null;
             }
             if (page != null || !loads.isEmpty()) {
-                error(m, "a statement that changes rows has no page and nothing to @Load");
+                error(m, "a statement that returns no rows has no page and nothing to @Load");
                 return null;
             }
             body = "        " + switch (returns.getKind()) {
@@ -307,7 +315,7 @@ final class Repos {
                 if (!entities.failed) error(m, "a query returns a @Table, a record or a single value, alone or in a List, Optional or Page");
                 return null;
             }
-            String row = element.getQualifiedName().toString();
+            row = element.getQualifiedName().toString();
             if (!loads.isEmpty() && !element.equals(entity.type)) {
                 error(m, "@Load works on the repository's own " + entity.type.getSimpleName());
                 return null;
@@ -316,21 +324,30 @@ final class Repos {
                 error(m, "a method that returns a Page takes a PageRequest, and only such a method");
                 return null;
             }
+            if (container.equals(PAGE) && !text.matches("(?s).*\\border\\s+by\\b.*")) {
+                error(m, "a query for a Page needs an order by: without one a row can be on two pages, or on none");
+                return null;
+            }
             if (container.equals(PAGE)) {
                 String paged = statement + ".page(" + row + ".class, " + page + ")";
                 body = loads.isEmpty() ? "        return " + paged + ";\n"
-                        : "        var found = " + paged + ";\n        return new " + PAGE + "<>(" + loaded("found.items()", row, loads)
-                                + ", found.number(), found.size(), found.total());\n";
+                        : "        var summerPage = " + paged + ";\n        return new " + PAGE + "<>(" + loaded("summerPage.items()", row, loads)
+                                + ", summerPage.number(), summerPage.size(), summerPage.total());\n";
             } else if (container.equals("java.util.List")) {
                 body = "        return " + loaded(statement + ".list(" + row + ".class)", row, loads) + ";\n";
             } else if (container.equals("java.util.Optional")) {
                 body = "        return " + statement + ".find(" + row + ".class)"
-                        + (loads.isEmpty() ? "" : ".map(one -> " + loaded("java.util.List.of(one)", row, loads) + ".getFirst())") + ";\n";
+                        + (loads.isEmpty() ? "" : ".map(summerRow -> " + loaded("java.util.List.of(summerRow)", row, loads) + ".getFirst())") + ";\n";
             } else {
                 String one = statement + ".one(" + row + ".class)";
                 body = "        return " + (loads.isEmpty() ? one : loaded("java.util.List.of(" + one + ")", row, loads) + ".getFirst()") + ";\n";
             }
         }
+        setup.append("        db.check(").append(WiringWriter.quote(m.getEnclosingElement().getSimpleName() + "." + m.getSimpleName())).append(", ")
+                .append(WiringWriter.quote(sql)).append(", new java.lang.String[] {")
+                .append(String.join(", ", bound.stream().map(WiringWriter::quote).toList())).append("}, new java.lang.Class<?>[] {")
+                .append(String.join(", ", types.stream().map(t -> t == null ? "null" : t + ".class").toList())).append("}, ")
+                .append(row == null ? "null" : row + ".class").append(");\n");
         return signature(m, type) + body + "    }\n";
     }
 
@@ -345,8 +362,8 @@ final class Repos {
         return close < 0 ? text.length() : close + tag.length();
     }
 
-    /** The {@code :name}s of a statement, skipping what is in quotes and comments, as the runtime does. */
-    private List<String> names(String text, ExecutableElement at) {
+    /** The {@code :name}s of a statement, skipping what is in quotes and comments, as the runtime does. {@code bare} is given the rest. */
+    private List<String> names(String text, ExecutableElement at, StringBuilder bare) {
         Set<String> out = new LinkedHashSet<>();
         int i = 0;
         while (i < text.length()) {
@@ -370,10 +387,13 @@ final class Repos {
                 end = i + 1;
                 while (end < text.length() && Character.isJavaIdentifierPart(text.charAt(end))) end++;
                 out.add(text.substring(i + 1, end));
+            } else if (c == '?' && next == '?') {
+                end = i + 2;
             } else if (c == '?') {
-                error(at, "write :name, not ?, in a @Query");
+                error(at, "write :name, not ?, in a @Query (and ?? for an operator with a ?, such as PostgreSQL's)");
                 return null;
             }
+            bare.append(end >= 0 ? ' ' : c);
             i = end >= 0 ? end : i + 1;
         }
         return new ArrayList<>(out);

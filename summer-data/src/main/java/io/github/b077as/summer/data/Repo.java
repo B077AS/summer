@@ -11,7 +11,10 @@ import java.util.Optional;
  * as a constructor parameter: the class behind it is written at build time.
  */
 public interface Repo<T, K> {
-    /** Inserts or updates, and returns what was saved: for a record, a new one with its key and times filled in. */
+    /**
+     * Inserts or updates, and returns what was saved: for a record, a new one with its key and times filled in. A row with a
+     * {@link Version} that was changed or deleted since it was read is a {@link DataException.Conflict}.
+     */
     T save(T row);
 
     Optional<T> find(K key);

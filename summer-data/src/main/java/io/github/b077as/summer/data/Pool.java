@@ -77,6 +77,8 @@ public final class Pool implements DataSource, AutoCloseable {
             properties.setProperty("useServerPrepStmts", "true");
             if (!url.contains("cachePrepStmts")) properties.setProperty("cachePrepStmts", "true");
         }
+        // PostgreSQL's driver waits 10 s for a server that does not answer, MySQL's for ever
+        if (mysql() && !url.contains("connectTimeout")) properties.setProperty("connectTimeout", "10000");
         if (!user.isEmpty()) properties.setProperty("user", user);
         if (!password.isEmpty()) properties.setProperty("password", password);
         this.size = size;
@@ -118,9 +120,10 @@ public final class Pool implements DataSource, AutoCloseable {
 
     /**
      * Makes MySQL and MariaDB read SQL as the others do: {@code "name"} is a name, a backslash in a string is only a
-     * backslash (or a value written into a schema statement could end the string early), and {@code ||} joins text.
+     * backslash (or a value written into a schema statement could end the string early), {@code ||} joins text, and a value that
+     * does not fit is refused, not cut.
      */
-    static final String MYSQL_MODE = "set session sql_mode = concat(@@sql_mode, ',ANSI_QUOTES,NO_BACKSLASH_ESCAPES,PIPES_AS_CONCAT')";
+    static final String MYSQL_MODE = "set session sql_mode = concat(@@sql_mode, ',ANSI_QUOTES,NO_BACKSLASH_ESCAPES,PIPES_AS_CONCAT,STRICT_TRANS_TABLES')";
 
     @Override public Connection getConnection() throws SQLException {
         if (closed) throw new SQLException("the pool is closed");
@@ -192,8 +195,10 @@ public final class Pool implements DataSource, AutoCloseable {
             if (lent.readOnlyChanged) c.setReadOnly(false);
             if (lent.isolation != null) c.setTransactionIsolation(lent.isolation);
             c.clearWarnings();
-            if (!closed && !c.isClosed()) idle.addFirst(new Physical(c, p.opened, System.nanoTime()));
-            else discard(c);
+            Physical back = new Physical(c, p.opened, System.nanoTime());
+            if (c.isClosed()) return;
+            idle.addFirst(back);
+            if (closed && idle.remove(back)) discard(c);       // the pool may have closed just now
         } catch (SQLException e) {
             discard(p.connection);      // in a state nobody knows
         } finally {

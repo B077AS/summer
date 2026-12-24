@@ -29,6 +29,7 @@ public final class Transaction {
         final Thread owner = Thread.currentThread();
         final Map<Pool, Connection> connections = new LinkedHashMap<>(2);
         final List<Runnable> afterCommit = new ArrayList<>(0);
+        final List<Runnable> undo = new ArrayList<>(0);
         boolean doomed;
         /** The one database written to. */
         Pool written;
@@ -67,6 +68,12 @@ public final class Transaction {
         Context context = CURRENT.isBound() ? CURRENT.get() : null;
         if (context == null) action.run();
         else context.afterCommit.add(action);
+    }
+
+    /** For repositories: what gives a saved object its old id and version back, should this transaction not commit. */
+    static void onRollback(Runnable undo) {
+        Context context = CURRENT.isBound() ? CURRENT.get() : null;
+        if (context != null) context.undo.add(undo);
     }
 
     private static <T> T begin(boolean readOnly, Callable<T> work) {
@@ -115,6 +122,7 @@ public final class Transaction {
                     if (pool.sqlite() && !context.readOnly) pool.unlockWriter();
                 }
             }
+            if (!committed) context.undo.reversed().forEach(Runnable::run);
         }
         for (Runnable action : context.afterCommit) {
             try {
@@ -127,9 +135,11 @@ public final class Transaction {
     }
 
     /** Refuses the second database: committing the first and then failing on the second would keep half of the work. */
-    static void writing(Pool pool) {
+    static void writing(Pool pool, String sql, boolean surely) {
         Context context = CURRENT.isBound() ? CURRENT.get() : null;
         if (context == null) return;
+        // only PostgreSQL and MySQL would refuse it themselves
+        if (context.readOnly && surely) throw new DataException("this transaction is read-only (@Tx(readOnly = true)): " + sql);
         if (context.written != null && context.written != pool) {
             throw new DataException("a transaction writes to one database: nothing can commit two together. "
                     + "Run the other write in Transaction.separately(...)");

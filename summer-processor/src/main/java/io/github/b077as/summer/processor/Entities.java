@@ -234,13 +234,27 @@ final class Entities {
                 }
                 return true;
             }
-            if (c.getParameters().size() == order.size()) allArguments = true;
+            if (c.getParameters().size() == order.size()) allArguments |= inOrder(c, entity, order);
         }
         if (!allArguments) {
-            error(type, type.getSimpleName() + " needs a constructor without arguments (Lombok's @NoArgsConstructor) or one with all its fields");
+            error(type, type.getSimpleName() + " needs a constructor without arguments (Lombok's @NoArgsConstructor) or one with all its fields, in their order and with their names");
             return false;
         }
         entity.constructed = order;
+        return true;
+    }
+
+    /** Two strings the other way round would compile, and swap their values. */
+    private boolean inOrder(ExecutableElement constructor, Entity entity, List<String> order) {
+        for (int i = 0; i < order.size(); i++) {
+            VariableElement p = constructor.getParameters().get(i);
+            Field f = entity.field(order.get(i));
+            TypeMirror type = f != null ? f.type : entity.relation(order.get(i)).at.asType();
+            var types = env.getTypeUtils();
+            if (!types.isSameType(types.erasure(p.asType()), types.erasure(type))) return false;
+            // a class from a jar may not have the names
+            if (!p.getSimpleName().contentEquals(order.get(i)) && !p.getSimpleName().toString().matches("arg\\d+")) return false;
+        }
         return true;
     }
 

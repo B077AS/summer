@@ -12,14 +12,19 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 
 /**
  * Brings the database to what the entities say. What was applied last is kept in {@code summer_schema}, so that only what
@@ -45,6 +50,32 @@ final class Schema {
         final Map<String, Key> keys = new LinkedHashMap<>();
         /** A single generated whole-number key: the database counts it. */
         boolean identity;
+        /** Columns whose check for the constants is missing or has the name from before a rename. */
+        final Set<String> unchecked = new LinkedHashSet<>();
+
+        void renameColumn(String from, String to) {
+            Column c = columns.remove(from);
+            if (c == null) return;
+            columns.put(to, new Column(to, c.type(), c.notNull(), c.otherwise(), c.constants(), c.removed()));
+            primary.replaceAll(k -> k.equals(from) ? to : k);
+            unchecked.remove(from);
+            if (!c.constants().isEmpty()) unchecked.add(to);
+        }
+    }
+
+    /** A statement, and what the record then says of its table: H2, MySQL and MariaDB cannot take back the ones that ran before one that fails. */
+    private record Step(String sql, boolean early, Consumer<Map<String, Table>> effect) { }
+
+    private static Step on(String table, String sql, Consumer<Table> effect) {
+        return new Step(sql, false, all -> {
+            if (all.get(table) != null) effect.accept(all.get(table));      // null: the table was there before Summer
+        });
+    }
+
+    private static Step on(String table, String sql) { return on(table, sql, t -> { }); }
+
+    private static Consumer<Table> column(String name, UnaryOperator<Column> change) {
+        return t -> t.columns.computeIfPresent(name, (x, c) -> change.apply(c));
     }
 
     private final Pool pool;
@@ -57,17 +88,20 @@ final class Schema {
     private final boolean sqlite;
     private final boolean postgres;
     private final boolean mysql;
+    private final boolean h2;
     /** Known once connected: MariaDB and MySQL differ in a few words, whichever driver is used. */
     private boolean mariadb;
 
     private static final String MYSQL_LOCK = "concat('summer_', left(database(), 50))";
 
-    private final List<String> first = new ArrayList<>();
+    private final List<Step> first = new ArrayList<>();
     private final List<String> data = new ArrayList<>();
-    private final List<String> last = new ArrayList<>();
+    private final List<Step> last = new ArrayList<>();
     private final List<String> refused = new ArrayList<>();
     private final List<String> kept = new ArrayList<>();
     private boolean rebuilt;
+    /** What the record says as the statements run. */
+    private Map<String, Table> state;
 
     Schema(Pool pool, List<Model<?>> models, Map<Class<?>, Model<?>> byType, boolean apply, boolean drop, Path changeFiles, Path pending) {
         this.pool = pool;
@@ -80,6 +114,7 @@ final class Schema {
         this.sqlite = pool.sqlite();
         this.postgres = pool.kind().equals("jdbc:postgresql");
         this.mysql = pool.mysql();
+        this.h2 = pool.kind().equals("jdbc:h2");
     }
 
     private String options() {
@@ -91,8 +126,93 @@ final class Schema {
         return "alter table " + q(table) + (mysql ? " drop foreign key " : " drop constraint if exists ") + q(key);
     }
 
-    private String dropCheck(String table, String column) {
-        return "alter table " + q(table) + " drop constraint " + (mysql && !mariadb ? "" : "if exists ") + q("ck_" + table + "_" + column);
+    /** The checks on a column's constants that the database has, by the names they really have: a rename leaves the old one. */
+    private List<String> checks(Connection c, String table, Column had) throws SQLException {
+        String sql = postgres ? "select conname, pg_get_constraintdef(oid) from pg_constraint where contype = 'c' and conrelid = to_regclass(?)"
+                : mariadb ? "select constraint_name, check_clause from information_schema.check_constraints where constraint_schema = database() and table_name = ?"
+                : "select c.constraint_name, c.check_clause from information_schema.check_constraints c join information_schema.table_constraints t "
+                + "on t.constraint_schema = c.constraint_schema and t.constraint_name = c.constraint_name where t.table_schema = "
+                + (mysql ? "database()" : "current_schema") + " and t.table_name = ?";
+        List<String> out = new ArrayList<>();
+        try (PreparedStatement s = c.prepareStatement(sql)) {
+            s.setString(1, postgres ? q(table) : table);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) {
+                    String clause = r.getString(2);
+                    if (r.getString(1).startsWith("ck_") && mentions(clause, had.name()) && had.constants().stream().allMatch(x -> mentions(clause, x))) out.add(r.getString(1));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean mentions(String text, String word) { return Pattern.compile("(?i)\\b" + Pattern.quote(word) + "\\b").matcher(text).find(); }
+
+    private void dropChecks(Connection c, Table t, Column had, List<Step> to) throws SQLException {
+        for (String name : checks(c, currentName(t.name), had)) {
+            to.add(on(t.name, "alter table " + q(t.name) + " drop constraint " + q(name), x -> x.unchecked.add(had.name())));
+        }
+    }
+
+    private Step addCheck(Table t, Column want) {
+        return on(t.name, "alter table " + q(t.name) + " add " + check(t.name, want), x -> {
+            column(want.name(), c -> new Column(c.name(), c.type(), c.notNull(), c.otherwise(), want.constants(), c.removed())).accept(x);
+            x.unchecked.remove(want.name());
+        });
+    }
+
+    private Step addIndex(Table t, Index i) { return on(t.name, createIndex(t.name, i), x -> x.indexes.put(i.name(), i)); }
+
+    private Step addKey(Table t, Key k) { return on(t.name, "alter table " + q(t.name) + " add " + foreign(k), x -> x.keys.put(k.name(), k)); }
+
+    private static String raw(String kind, String table, List<String> columns) { return kind + "_" + table + "_" + String.join("_", columns); }
+
+    private static String shortened(String kind, String table, List<String> columns) {
+        CRC32 sum = new CRC32();
+        sum.update((kind + " " + table + " " + String.join(" ", columns)).getBytes(StandardCharsets.UTF_8));
+        String raw = raw(kind, table, columns);
+        return raw.substring(0, Math.min(raw.length(), 50)) + "_" + String.format("%08x", sum.getValue());
+    }
+
+    /**
+     * The name of an index or constraint. PostgreSQL cuts what is too long, and two that begin alike would become one; and
+     * column {@code b_c} of table {@code a} gives the same name as {@code c} of {@code a_b}. "if not exists" would then leave
+     * one of the two out, a unique one included, without a word.
+     */
+    private String named(String kind, String table, List<String> columns) {
+        String raw = raw(kind, table, columns);
+        return raw.length() > (mysql ? 64 : 63) || clashing.contains(kind + " " + table + " " + String.join(" ", columns))
+                ? shortened(kind, table, columns) : raw;
+    }
+
+    /** What would share its name with something of another table. One that is there already under that name keeps it. */
+    private final Set<String> clashing = new HashSet<>();
+
+    private void clashes(Map<String, Table> known) {
+        Map<String, Map<String, Boolean>> all = new LinkedHashMap<>();       // name, to whose it is and whether it is there
+        for (Model<?> m : models) {
+            Table old = known.get(m.table());
+            if (!mysql) {       // there each table has its own names for indexes
+                for (Model.IndexOn i : m.indexes()) {
+                    String kind = i.unique() ? "uq" : "ix";
+                    String raw = raw(kind, m.table(), i.columns());
+                    all.computeIfAbsent(raw, x -> new LinkedHashMap<>()).put(kind + " " + m.table() + " " + String.join(" ", i.columns()),
+                            old != null && old.indexes.containsKey(raw));
+                }
+            }
+            for (Model.Relation r : m.relations()) {
+                String holder = r.many() ? byType.get(r.target()) == null ? "" : byType.get(r.target()).table() : m.table();
+                String raw = raw("fk", holder, r.columns());
+                Table there = known.get(holder);
+                all.computeIfAbsent(raw, x -> new LinkedHashMap<>()).put("fk " + holder + " " + String.join(" ", r.columns()),
+                        there != null && there.keys.containsKey(raw));
+            }
+        }
+        for (Map<String, Boolean> same : all.values()) {
+            if (same.size() < 2) continue;
+            boolean one = same.values().stream().filter(there -> there).count() == 1;
+            same.forEach((whose, there) -> { if (!one || !there) clashing.add(whose); });
+        }
     }
 
     private static String q(String name) { return '"' + name + '"'; }
@@ -160,7 +280,7 @@ final class Schema {
                 if (f.id() && keys.size() == 1 && f.generated() && !f.type().equals("uuid")) t.identity = true;
             }
             for (Model.IndexOn i : m.indexes()) {
-                String name = (i.unique() ? "uq_" : "ix_") + t.name + "_" + String.join("_", i.columns());
+                String name = named(i.unique() ? "uq" : "ix", t.name, i.columns());
                 t.indexes.put(name, new Index(name, i.unique(), i.columns()));
             }
             out.put(t.name, t);
@@ -171,7 +291,7 @@ final class Schema {
                 if (other == null) throw new DataException(m.table() + "." + r.name() + " points to a class that is not a @Table");
                 Model<?> holder = r.many() ? other : m;
                 Model<?> target = r.many() ? m : other;
-                String name = "fk_" + holder.table() + "_" + String.join("_", r.columns());
+                String name = named("fk", holder.table(), r.columns());
                 List<String> targets = target.keys().stream().map(i -> target.fields().get(i).name()).toList();
                 Key existing = out.get(holder.table()).keys.get(name);
                 if (existing == null || existing.onDelete() == OnDelete.RESTRICT) {
@@ -196,7 +316,7 @@ final class Schema {
             case "uuid" -> sqlite ? "text" : mysql ? "char(36)" : "uuid";
             case "enum" -> "varchar(64)";
             case "date" -> "date";
-            case "time" -> mysql ? "time(6)" : "time";
+            case "time" -> mysql || h2 ? "time(6)" : "time";       // whole seconds there, unless said
             case "datetime" -> mysql ? "datetime(6)" : "timestamp";
             case "instant", "offset" -> mysql ? "datetime(6)" : "timestamp with time zone";     // theirs ends in 2038
             case "bytes" -> sqlite ? "blob" : postgres ? "bytea" : mysql ? "longblob" : "varbinary";
@@ -234,8 +354,8 @@ final class Schema {
         return out.toString();
     }
 
-    private static String check(String table, Column c) {
-        return "constraint " + q("ck_" + table + "_" + c.name()) + " check (" + q(c.name()) + " in ("
+    private String check(String table, Column c) {
+        return "constraint " + q(named("ck", table, List.of(c.name()))) + " check (" + q(c.name()) + " in ("
                 + c.constants().stream().map(Schema::literal).collect(Collectors.joining(", ")) + "))";
     }
 
@@ -312,7 +432,8 @@ final class Schema {
     private static String write(Map<String, Table> tables) {
         StringBuilder out = new StringBuilder();
         for (Table t : tables.values().stream().sorted(java.util.Comparator.comparing(t -> t.name)).toList()) {
-            out.append(String.join("\t", "T", t.name, String.valueOf(t.owned), String.valueOf(t.removed), join(t.primary), String.valueOf(t.identity))).append('\n');
+            out.append(String.join("\t", "T", t.name, String.valueOf(t.owned), String.valueOf(t.removed), join(t.primary), String.valueOf(t.identity)))
+                    .append(t.unchecked.isEmpty() ? "" : "\t" + String.join(",", t.unchecked)).append('\n');
             for (Column c : t.columns.values()) {
                 out.append(String.join("\t", "C", c.name(), c.type(), String.valueOf(c.notNull()), escape(c.otherwise()), join(c.constants()), String.valueOf(c.removed()))).append('\n');
             }
@@ -336,6 +457,7 @@ final class Schema {
                     t.removed = Boolean.parseBoolean(p[3]);
                     t.primary.addAll(split(p[4]));
                     t.identity = Boolean.parseBoolean(p[5]);
+                    if (p.length > 6) t.unchecked.addAll(split(p[6]));
                     out.put(t.name, t);
                 }
                 case "C" -> t.columns.put(p[1], new Column(p[1], p[2], Boolean.parseBoolean(p[3]), unescape(p[4]), split(p[5]), Boolean.parseBoolean(p[6])));
@@ -358,41 +480,7 @@ final class Schema {
             }
         }
         Map<String, Table> known = read(recorded);
-        Map<String, Table> target = wanted();
-
-        for (Table t : target.values()) {
-            Model<?> model = models.stream().filter(m -> m.table().equals(t.name)).findFirst().orElseThrow();
-            String old = model.was();
-            if (old != null && !there.containsKey(t.name) && there.containsKey(old)) {
-                first.add("alter table " + q(old) + " rename to " + q(t.name));
-                there.put(t.name, there.remove(old));
-                Table was = known.remove(old);
-                if (was != null) {
-                    was.name = t.name;
-                    known.put(t.name, was);
-                }
-            }
-            if (!there.containsKey(t.name)) {
-                t.owned = true;
-                first.add(create(t, t.name));
-                t.indexes.values().forEach(i -> last.add(createIndex(t.name, i)));
-                if (!sqlite) t.keys.values().forEach(k -> last.add("alter table " + q(t.name) + " add " + foreign(k)));
-            } else {
-                alter(c, t, model, there.get(t.name), known.get(t.name));
-            }
-        }
-        for (Table old : known.values()) {
-            if (target.containsKey(old.name) || !there.containsKey(old.name)) continue;
-            if (old.owned && drop) {
-                if (!sqlite) old.keys.values().forEach(k -> first.add(dropKey(old.name, k.name())));
-                last.add("drop table " + q(old.name) + (postgres ? " cascade" : ""));
-            } else {
-                old.removed = true;
-                target.put(old.name, old);
-                if (old.owned) kept.add("table " + old.name);
-            }
-        }
-
+        state = read(recorded);
         List<String> applied = new ArrayList<>();
         if (there.containsKey("summer_changes")) {
             try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("select name from summer_changes")) {
@@ -410,15 +498,60 @@ final class Schema {
             data.add("insert into summer_changes (name) values (" + literal(name) + ")");
         }
 
+        clashes(known);
+        Map<String, Table> target = wanted();
+
+        for (Table t : target.values()) {
+            Model<?> model = models.stream().filter(m -> m.table().equals(t.name)).findFirst().orElseThrow();
+            String old = model.was();
+            if (old != null && !there.containsKey(t.name) && there.containsKey(old)) {
+                first.add(new Step("alter table " + q(old) + " rename to " + q(t.name), false, all -> renameTable(all, old, t.name)));
+                there.put(t.name, there.remove(old));
+                renameTable(known, old, t.name);
+            } else if (old != null && there.containsKey(t.name) && !there.containsKey(old) && known.containsKey(old) && !known.containsKey(t.name)) {
+                renameTable(known, old, t.name);        // a start that was killed got this far
+                renameTable(state, old, t.name);
+            }
+            if (!there.containsKey(t.name)) {
+                t.owned = true;
+                // recorded before it is made: a table that is not there is made whatever the record says, one that is not recorded is not ours
+                first.add(new Step(create(t, t.name), true, all -> {
+                    Table made = new Table();
+                    made.name = t.name;
+                    made.owned = true;
+                    made.identity = t.identity;
+                    made.primary.addAll(t.primary);
+                    made.columns.putAll(t.columns);
+                    if (sqlite) made.keys.putAll(t.keys);
+                    all.put(t.name, made);
+                }));
+                t.indexes.values().forEach(i -> last.add(addIndex(t, i)));
+                if (!sqlite) t.keys.values().forEach(k -> last.add(addKey(t, k)));
+            } else {
+                alter(c, t, model, there.get(t.name), known.get(t.name));
+            }
+        }
+        for (Table old : known.values()) {
+            if (target.containsKey(old.name) || !there.containsKey(old.name)) continue;
+            if (old.owned && drop) {
+                if (!sqlite) old.keys.values().forEach(k -> first.add(on(old.name, dropKey(old.name, k.name()), x -> x.keys.remove(k.name()))));
+                last.add(new Step("drop table " + q(old.name) + (postgres ? " cascade" : ""), false, all -> all.remove(old.name)));
+            } else {
+                old.removed = true;
+                target.put(old.name, old);
+                if (old.owned) kept.add("table " + old.name);
+            }
+        }
+
         if (!refused.isEmpty()) {
             throw new DataException("the schema cannot be changed without losing or breaking data:\n  " + String.join("\n  ", refused));
         }
         if (!kept.isEmpty()) LOG.log(System.Logger.Level.WARNING, "no longer in the application, and kept (db.schema-drop=true removes them): " + String.join(", ", kept));
 
         String now = write(target);
-        List<String> all = new ArrayList<>(first);
+        List<String> all = new ArrayList<>(first.stream().map(Step::sql).toList());
         all.addAll(data);
-        all.addAll(last);
+        last.forEach(s -> all.add(s.sql()));
         // the record alone being behind is nothing the application needs: check mode lets it start
         if (all.isEmpty() && (now.equals(recorded) || !apply)) return;
 
@@ -427,12 +560,11 @@ final class Schema {
             bookkeeping.add("create table summer_schema (id integer primary key, model " + (mysql ? "longtext" : "text") + " not null)" + options());
         }
         if (!there.containsKey("summer_changes")) bookkeeping.add("create table summer_changes (name varchar(200) primary key)" + options());
-        List<String> script = new ArrayList<>(bookkeeping);
-        script.addAll(all);
-        script.add("delete from summer_schema");
-        script.add("insert into summer_schema (id, model) values (1, " + literal(now) + ")");
-
         if (!apply) {
+            List<String> script = new ArrayList<>(bookkeeping);
+            script.addAll(all);
+            script.add("delete from summer_schema");
+            script.add("insert into summer_schema (id, model) values (1, " + literal(now) + ")");
             StringBuilder text = new StringBuilder("-- Review, then run against the database (or start once with db.schema=apply).\n");
             if (sqlite) text.append("pragma foreign_keys = off;\n");
             if (mysql) text.append(Pool.MYSQL_MODE).append(";\n");
@@ -449,21 +581,58 @@ final class Schema {
             throw new DataException("the database is not what the application needs. The statements to review are in "
                     + pending.toAbsolutePath() + " (db.schema=apply runs them at startup)");
         }
-        execute(c, script);
+        execute(c, bookkeeping, now);
     }
 
-    private void execute(Connection c, List<String> script) throws SQLException {
+    private static void renameTable(Map<String, Table> all, String from, String to) {
+        Table t = all.remove(from);
+        if (t == null) return;
+        t.name = to;
+        t.columns.values().forEach(x -> { if (!x.constants().isEmpty() && !x.removed()) t.unchecked.add(x.name()); });
+        all.put(to, t);
+    }
+
+    /** The record must not say what is not so. */
+    private void changed(Connection c) throws SQLException {
+        for (var column : trusted.entrySet()) {
+            String table = column.getKey().getFirst();
+            String name = column.getKey().getLast();
+            if (described(c, table, name).equals(column.getValue().before())) {
+                throw new DataException("a change file names " + table + "." + name + ", but the type of the column is still " + column.getValue().before());
+            }
+            if (state.get(table) != null) {
+                column(name, x -> new Column(x.name(), column.getValue().type(), x.notNull(), x.otherwise(), x.constants(), x.removed())).accept(state.get(table));
+            }
+        }
+        newKeys.forEach((table, key) -> {
+            state.get(table).primary.clear();
+            state.get(table).primary.addAll(key);
+        });
+    }
+
+    private void execute(Connection c, List<String> bookkeeping, String now) throws SQLException {
         // off outside the transaction, or dropping a rebuilt table would delete the rows that point to it
         if (sqlite) execute(c, "pragma foreign_keys = off");
         boolean done = false;
-        String running = "";
+        boolean whole = sqlite || postgres;        // the others commit each schema statement by itself
         try {
-            if (sqlite || postgres) c.setAutoCommit(false);        // H2, MySQL and MariaDB commit each schema statement by itself
-            for (String sql : script) {
-                running = sql;
-                LOG.log(System.Logger.Level.INFO, "schema: " + (sql.length() > 300 || sql.startsWith("insert into summer_schema") ? sql.substring(0, Math.min(60, sql.length())) + "..." : sql));
-                execute(c, sql);
+            if (whole) c.setAutoCommit(false);
+            for (String sql : bookkeeping) step(c, sql);
+            for (Step s : first) step(c, s, whole);
+            if (!data.isEmpty()) {
+                c.setAutoCommit(false);         // a file that only changes rows runs whole or not at all, everywhere
+                for (String sql : data) {
+                    step(c, sql);
+                    if (!whole && sql.startsWith("insert into summer_changes ")) c.commit();
+                }
+                changed(c);
+                if (!whole) {
+                    c.setAutoCommit(true);
+                    record(c, write(state));
+                }
             }
+            for (Step s : last) step(c, s, whole);
+            record(c, now);
             if (sqlite && rebuilt) {
                 try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("pragma foreign_key_check")) {
                     if (r.next()) throw new DataException("the change would leave rows of " + r.getString(1) + " pointing nowhere");
@@ -471,8 +640,6 @@ final class Schema {
             }
             if (!c.getAutoCommit()) c.commit();
             done = true;
-        } catch (SQLException e) {
-            throw DataException.of(running, e);
         } finally {
             if (!c.getAutoCommit()) {
                 if (!done) c.rollback();
@@ -482,19 +649,132 @@ final class Schema {
         }
     }
 
+    private void step(Connection c, Step s, boolean whole) throws SQLException {
+        if (whole) {
+            step(c, s.sql());
+            return;
+        }
+        String before = write(state);
+        if (s.early()) {
+            s.effect().accept(state);
+            record(c, write(state));
+            step(c, s.sql());
+        } else {
+            step(c, s.sql());
+            s.effect().accept(state);
+            if (!write(state).equals(before)) record(c, write(state));
+        }
+    }
+
+    /** H2, MySQL and MariaDB: a start that was killed right after this statement had done it, and could not say so any more. */
+    private static boolean alreadyDone(String sql, SQLException e) {
+        int code = e.getErrorCode();
+        if (sql.startsWith("drop index ") || sql.contains(" drop foreign key ")) return code == 1091;
+        return (sql.startsWith("create ") || sql.contains(" add constraint "))
+                && (Set.of(90045, 1061, 1826, 3822).contains(code) || code == 1005 && String.valueOf(e.getMessage()).contains("errno: 121"));
+    }
+
+    private void step(Connection c, String sql) {
+        LOG.log(System.Logger.Level.INFO, "schema: " + (sql.length() > 300 ? sql.substring(0, 60) + "..." : sql));
+        try {
+            execute(c, sql);
+        } catch (SQLException e) {
+            if ((h2 || mysql) && alreadyDone(sql, e)) return;
+            DataException refusal = DataException.of(sql, e);
+            if (refusal instanceof DataException.Duplicate && sql.startsWith("create unique index ")) {
+                throw new DataException("rows that are there already have the same value where " + sql.substring(sql.indexOf(" on ") + 4)
+                        + " has to be unique: " + CHANGE_FILE + "corrects them", refusal);
+            }
+            throw refusal;
+        }
+    }
+
+    /** Never without a record, not even for a moment: what Summer made would no longer be its own. */
+    private static void record(Connection c, String text) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement("update summer_schema set model = ? where id = 1")) {
+            s.setString(1, text);
+            if (s.executeUpdate() > 0 || count(c, "select count(*) from summer_schema") > 0) return;      // MySQL may count only what differs
+        }
+        try (PreparedStatement s = c.prepareStatement("insert into summer_schema (id, model) values (1, ?)")) {
+            s.setString(1, text);
+            s.executeUpdate();
+        }
+    }
+
+    /** Whether a change file that has yet to run has a statement about this column: what Summer will not do itself is then taken as done by it. */
+    private boolean handled(String table, String column) {
+        Pattern both = Pattern.compile("(?is)(?=.*\\b" + Pattern.quote(table) + "\\b).*\\b" + Pattern.quote(column) + "\\b.*");
+        return data.stream().anyMatch(s -> !s.startsWith("insert into summer_changes ") && both.matcher(s).matches());
+    }
+
+    /** Columns whose type a change file is to change, and how the database described them before. */
+    private final Map<List<String>, Trusted> trusted = new LinkedHashMap<>();
+
+    private record Trusted(String before, String type) { }
+
+    /** Tables whose primary key a change file is to change. */
+    private final Map<String, List<String>> newKeys = new LinkedHashMap<>();
+
+    private static String described(Connection c, String table, String column) throws SQLException {
+        try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("select " + q(column) + " from " + q(table) + " where 1 = 0")) {
+            var meta = r.getMetaData();
+            return meta.getColumnTypeName(1) + "(" + meta.getPrecision(1) + "," + meta.getScale(1) + ")";
+        }
+    }
+
+    /** Whether the column has this type already: changed by hand, or by a change file in a start that was killed. */
+    private boolean is(Connection c, String table, String column, String type) throws SQLException {
+        if (sqlite) return false;           // changes there are made as a whole
+        if (mysql) {
+            String sql = "select column_type from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?";
+            try (PreparedStatement s = c.prepareStatement(sql)) {
+                s.setString(1, table);
+                s.setString(2, column);
+                try (ResultSet r = s.executeQuery()) {
+                    String theirs = switch (type) {
+                        case "integer" -> "int";
+                        case "boolean" -> "tinyint(1)";
+                        case "double precision" -> "double";
+                        default -> type.replace("numeric(", "decimal(");
+                    };
+                    // MariaDB gives whole numbers a display width: int(11)
+                    return r.next() && (theirs.endsWith("int") ? r.getString(1).replaceAll("\\(\\d+\\)$", "") : r.getString(1)).equalsIgnoreCase(theirs);
+                }
+            }
+        }
+        try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("select " + q(column) + ", cast(null as " + type + ") from " + q(table) + " where 1 = 0")) {
+            var meta = r.getMetaData();
+            return meta.getColumnTypeName(1).equals(meta.getColumnTypeName(2)) && meta.getPrecision(1) == meta.getPrecision(2) && meta.getScale(1) == meta.getScale(2);
+        }
+    }
+
+    private static Set<String> primary(Connection c, String table) throws SQLException {
+        Set<String> out = new LinkedHashSet<>();
+        try (ResultSet r = c.getMetaData().getPrimaryKeys(c.getCatalog(), c.getSchema(), table)) {
+            while (r.next()) out.add(r.getString("COLUMN_NAME").toLowerCase(Locale.ROOT));
+        }
+        return out;
+    }
+
+    private static final String CHANGE_FILE = "write a change file (db.changes, by default db/changes/0001-name.sql) that ";
+
     private void alter(Connection c, Table t, Model<?> model, Set<String> columns, Table old) throws SQLException {
         t.owned = old != null && old.owned;
         boolean rebuild = false;
+        boolean afterChanges = false;       // SQLite: the change files prepare what the rebuilt table takes
         Map<String, String> renamedColumns = new LinkedHashMap<>();         // new name to old
         Map<String, Map<String, String>> renamedConstants = new LinkedHashMap<>();
-        List<String> alterations = new ArrayList<>();
-        List<String> constraints = new ArrayList<>();
-        Set<String> uncheckedRenames = new LinkedHashSet<>();
+        List<Step> alterations = new ArrayList<>();
+        List<Step> constraints = new ArrayList<>();
         long rows = count(c, "select count(*) from " + q(columns.isEmpty() ? t.name : currentName(t.name)));
 
         for (Model.Field f : model.fields()) {
             Column want = t.columns.get(f.name());
             String was = f.was();
+            if (was != null && old != null && columns.contains(f.name()) && !columns.contains(was) && !old.columns.containsKey(f.name()) && old.columns.containsKey(was)) {
+                old.renameColumn(was, f.name());        // a start that was killed got this far
+                state.get(currentName(t.name)).renameColumn(was, f.name());
+            }
             String present = columns.contains(f.name()) ? f.name() : was != null && columns.contains(was) ? was : null;
             if (present == null) {
                 if (want.notNull() && want.otherwise() == null && rows > 0) {
@@ -502,54 +782,75 @@ final class Schema {
                 } else if (sqlite && (want.notNull() && want.otherwise() == null || "current_timestamp".equals(want.otherwise()) || !want.constants().isEmpty() || t.primary.contains(f.name()))) {
                     rebuild = true;
                 } else {
-                    alterations.add("alter table " + q(t.name) + " add column " + definition(t, want));
-                    if (!want.constants().isEmpty()) constraints.add("alter table " + q(t.name) + " add " + check(t.name, want));
+                    alterations.add(new Step("alter table " + q(t.name) + " add column " + definition(t, want), true, all -> {
+                        if (all.get(t.name) == null) return;
+                        all.get(t.name).columns.put(want.name(), want);
+                        if (!want.constants().isEmpty()) all.get(t.name).unchecked.add(want.name());
+                    }));
+                    if (!want.constants().isEmpty()) constraints.add(addCheck(t, want));
                 }
                 continue;
             }
+            Column had = old == null ? null : old.columns.get(present);
+            // a check keeps its name through a rename, and would be in the way of the next thing of that name
+            boolean recheck = !sqlite && had != null && (!had.constants().equals(want.constants())
+                    || !want.constants().isEmpty() && (old.unchecked.contains(present) || !present.equals(f.name())));
+            // before the column is renamed: MySQL will not rename one that a check names
+            if (recheck && !had.constants().isEmpty()) dropChecks(c, t, had, first);
             if (!present.equals(f.name())) {
-                // MySQL will not rename a column that a check names: it goes first and comes back under the new name
-                if (mysql && old != null && old.columns.containsKey(present) && !old.columns.get(present).constants().isEmpty()) {
-                    first.add(dropCheck(t.name, present));
-                    uncheckedRenames.add(f.name());
-                }
-                first.add("alter table " + q(t.name) + " rename column " + q(present) + " to " + q(f.name()));
+                first.add(on(t.name, "alter table " + q(t.name) + " rename column " + q(present) + " to " + q(f.name()), x -> x.renameColumn(present, f.name())));
                 renamedColumns.put(f.name(), present);
             }
-            Column had = old == null ? null : old.columns.get(present);
             if (had == null) continue;          // not ours to judge: the table was there before Summer
+            boolean later = false;              // required only once a change file has filled it
             boolean modify = false;             // MySQL changes a column by saying all of it again
-            if (!had.type().equals(want.type())) {
-                if (!widens(had.type(), want.type())) {
-                    refused.add(t.name + "." + f.name() + " changes from " + had.type() + " to " + want.type() + ": write a change file");
+            if (!had.type().equals(want.type()) && !is(c, currentName(t.name), present, want.type())) {
+                boolean handled = !widens(had.type(), want.type()) && handled(t.name, f.name());
+                if (!widens(had.type(), want.type()) && !handled) {
+                    refused.add(t.name + "." + f.name() + " changes from " + had.type() + " to " + want.type() + ": " + CHANGE_FILE + "changes it");
+                } else if (handled && !sqlite) {
+                    trusted.put(List.of(t.name, f.name()), new Trusted(described(c, currentName(t.name), present), want.type()));
                 } else if (sqlite) {
+                    afterChanges |= handled;
                     rebuild = true;
                 } else if (mysql) {
                     modify = true;
                 } else {
-                    alterations.add("alter table " + q(t.name) + " alter column " + q(f.name()) + (postgres ? " type " : " set data type ") + want.type());
+                    alterations.add(on(t.name, "alter table " + q(t.name) + " alter column " + q(f.name()) + (postgres ? " type " : " set data type ") + want.type(),
+                            column(f.name(), x -> new Column(x.name(), want.type(), x.notNull(), x.otherwise(), x.constants(), x.removed()))));
                 }
             }
             if (had.notNull() != want.notNull() && !t.primary.contains(f.name())) {
-                if (want.notNull() && count(c, "select count(*) from " + q(currentName(t.name)) + " where " + q(present) + " is null") > 0) {
-                    refused.add(t.name + "." + f.name() + " becomes required and has empty values: fill them with a change file first");
+                Consumer<Table> required = column(f.name(), x -> new Column(x.name(), x.type(), want.notNull(), x.otherwise(), x.constants(), x.removed()));
+                boolean empty = want.notNull() && count(c, "select count(*) from " + q(currentName(t.name)) + " where " + q(present) + " is null") > 0;
+                if (empty && !handled(t.name, f.name())) {
+                    refused.add(t.name + "." + f.name() + " becomes required and has empty values: " + CHANGE_FILE + "fills them");
+                } else if (empty && !sqlite) {
+                    later = true;
+                    last.add(on(t.name, "alter table " + q(t.name) + (mysql ? " modify column " + definition(t, want) : " alter column " + q(f.name()) + " set not null"), required));
                 } else if (sqlite) {
+                    afterChanges |= empty;
                     rebuild = true;
                 } else if (mysql) {
                     modify = true;
                 } else {
-                    alterations.add("alter table " + q(t.name) + " alter column " + q(f.name()) + (want.notNull() ? " set" : " drop") + " not null");
+                    alterations.add(on(t.name, "alter table " + q(t.name) + " alter column " + q(f.name()) + (want.notNull() ? " set" : " drop") + " not null", required));
                 }
             }
             if (!java.util.Objects.equals(had.otherwise(), want.otherwise())) {
                 if (sqlite) rebuild = true;
                 else if (mysql) modify = true;
-                else alterations.add("alter table " + q(t.name) + " alter column " + q(f.name())
-                        + (want.otherwise() == null ? " drop default" : " set default " + want.otherwise()));
+                else alterations.add(on(t.name, "alter table " + q(t.name) + " alter column " + q(f.name())
+                        + (want.otherwise() == null ? " drop default" : " set default " + want.otherwise()),
+                        column(f.name(), x -> new Column(x.name(), x.type(), x.notNull(), want.otherwise(), x.constants(), x.removed()))));
             }
-            if (modify) alterations.add("alter table " + q(t.name) + " modify column " + definition(t, want));
-            boolean unchecked = uncheckedRenames.contains(f.name());
-            if (unchecked && had.constants().equals(want.constants())) alterations.add("alter table " + q(t.name) + " add " + check(t.name, want));
+            if (modify) {
+                Column to = later ? new Column(want.name(), want.type(), false, want.otherwise(), want.constants(), false) : want;
+                Step change = on(t.name, "alter table " + q(t.name) + " modify column " + definition(t, to),
+                        column(f.name(), x -> new Column(x.name(), to.type(), to.notNull(), to.otherwise(), x.constants(), x.removed())));
+                // the type a change file is to change stays as it is until then
+                (trusted.containsKey(List.of(t.name, f.name())) ? last : alterations).add(change);
+            }
             if (!had.constants().equals(want.constants())) {
                 Map<String, String> renames = new LinkedHashMap<>();         // old constant to new
                 f.renamed().forEach((now, before) -> {
@@ -565,11 +866,24 @@ final class Schema {
                     rebuild = true;
                     if (!renames.isEmpty()) renamedConstants.put(f.name(), renames);
                 } else {
-                    if (!had.constants().isEmpty() && !unchecked) alterations.add(dropCheck(t.name, present));
-                    renames.forEach((before, after) -> alterations.add("update " + q(t.name) + " set " + q(f.name()) + " = " + literal(after)
-                            + " where " + q(f.name()) + " = " + literal(before)));
-                    if (!want.constants().isEmpty()) alterations.add("alter table " + q(t.name) + " add " + check(t.name, want));
+                    renames.forEach((before, after) -> alterations.add(on(t.name, "update " + q(t.name) + " set " + q(f.name()) + " = " + literal(after)
+                            + " where " + q(f.name()) + " = " + literal(before))));
                 }
+            }
+            if (recheck && !want.constants().isEmpty()) alterations.add(addCheck(t, want));
+        }
+
+        if (old != null && !old.primary.isEmpty()) {
+            Set<String> before = new LinkedHashSet<>();
+            old.primary.forEach(k -> before.add(renamedColumns.entrySet().stream().filter(e -> e.getValue().equals(k)).map(Map.Entry::getKey).findFirst().orElse(k)));
+            Set<String> wanted = new LinkedHashSet<>();
+            t.primary.forEach(k -> wanted.add(renamedColumns.getOrDefault(k, k)));
+            if (before.equals(new LinkedHashSet<>(t.primary)) || wanted.equals(primary(c, currentName(t.name)))) {
+                // as it was, or changed already
+            } else if (handled(t.name, "primary")) {
+                newKeys.put(t.name, t.primary);
+            } else {
+                refused.add(t.name + ": its @Id was " + before + " and is now " + t.primary + ": " + CHANGE_FILE + "replaces the primary key");
             }
         }
 
@@ -579,14 +893,21 @@ final class Schema {
                 if (t.columns.containsKey(had.name()) || renamedColumns.containsValue(had.name()) || !columns.contains(had.name())) continue;
                 if (drop && t.owned) {
                     if (sqlite) rebuild = true;
-                    else last.add("alter table " + q(t.name) + " drop column " + q(had.name()));
+                    else {
+                        if (!had.constants().isEmpty()) dropChecks(c, t, had, last);
+                        last.add(on(t.name, "alter table " + q(t.name) + " drop column " + q(had.name()), x -> {
+                            x.columns.remove(had.name());
+                            x.unchecked.remove(had.name());
+                        }));
+                    }
                 } else {
                     // kept, but an insert that does not name it must still work
                     if (had.notNull()) {
+                        Consumer<Table> free = column(had.name(), x -> new Column(x.name(), x.type(), false, x.otherwise(), x.constants(), true));
                         if (sqlite) rebuild = true;
-                        else if (mysql) alterations.add("alter table " + q(t.name) + " modify column "
-                                + definition(t, new Column(had.name(), had.type(), false, had.otherwise(), had.constants(), true)));
-                        else alterations.add("alter table " + q(t.name) + " alter column " + q(had.name()) + " drop not null");
+                        else if (mysql) alterations.add(on(t.name, "alter table " + q(t.name) + " modify column "
+                                + definition(t, new Column(had.name(), had.type(), false, had.otherwise(), had.constants(), true)), free));
+                        else alterations.add(on(t.name, "alter table " + q(t.name) + " alter column " + q(had.name()) + " drop not null", free));
                     }
                     t.columns.put(had.name(), new Column(had.name(), had.type(), false, had.otherwise(), had.constants(), true));
                     kept.add("column " + t.name + "." + had.name());
@@ -598,20 +919,21 @@ final class Schema {
         Map<String, Key> had = old == null ? Map.of() : old.keys;
         // keys before indexes: MySQL will not drop an index that a key still uses
         if (old != null && !sqlite) {
-            for (Key k : had.values()) if (!k.equals(t.keys.get(k.name()))) first.add(dropKey(t.name, k.name()));
+            for (Key k : had.values()) if (!k.equals(t.keys.get(k.name()))) first.add(on(t.name, dropKey(t.name, k.name()), x -> x.keys.remove(k.name())));
         }
         for (Index i : before.values()) {
             if (i.equals(t.indexes.get(i.name()))) continue;
-            first.add(mysql ? "drop index " + (mariadb ? "if exists " : "") + q(i.name()) + " on " + q(t.name) : "drop index if exists " + q(i.name()));
+            first.add(on(t.name, mysql ? "drop index " + (mariadb ? "if exists " : "") + q(i.name()) + " on " + q(t.name) : "drop index if exists " + q(i.name()),
+                    x -> x.indexes.remove(i.name())));
         }
-        List<String> indexes = new ArrayList<>();
-        for (Index i : t.indexes.values()) if (!i.equals(before.get(i.name()))) indexes.add(createIndex(t.name, i));
+        List<Step> indexes = new ArrayList<>();
+        for (Index i : t.indexes.values()) if (!i.equals(before.get(i.name()))) indexes.add(addIndex(t, i));
 
         if (old != null && !had.equals(t.keys)) {
             if (sqlite) {
                 rebuild = true;
             } else {
-                for (Key k : t.keys.values()) if (!k.equals(had.get(k.name()))) constraints.add("alter table " + q(t.name) + " add " + foreign(k));
+                for (Key k : t.keys.values()) if (!k.equals(had.get(k.name()))) constraints.add(addKey(t, k));
             }
         }
 
@@ -627,12 +949,13 @@ final class Schema {
             refused.add(t.name + " was not made by Summer and SQLite would have to rebuild it: write a change file");
             return;
         }
-        rebuild(c, t, columns, renamedColumns, renamedConstants);
+        rebuild(c, t, columns, renamedColumns, renamedConstants, afterChanges ? last : first);
     }
 
     /** The name the table has now, before any statement of this run. */
     private String currentName(String name) {
-        for (String s : first) {
+        for (Step step : first) {
+            String s = step.sql();
             if (s.startsWith("alter table ") && s.endsWith(" rename to " + q(name))) return s.substring(13, s.indexOf('"', 13));
         }
         return name;
@@ -641,6 +964,7 @@ final class Schema {
     private static boolean widens(String from, String to) {
         if (from.startsWith("varchar(") && (to.equals("text") || to.equals("longtext"))) return true;
         if (from.startsWith("varchar(") && to.startsWith("varchar(")) return length(to) > length(from);
+        if (from.equals("time") && to.equals("time(6)")) return true;
         return from.equals("smallint") && (to.equals("integer") || to.equals("bigint")) || from.equals("integer") && to.equals("bigint");
     }
 
@@ -648,7 +972,7 @@ final class Schema {
 
     /** SQLite alters very little: a new table, the rows copied over, the old one dropped. */
     private void rebuild(Connection c, Table t, Set<String> columns, Map<String, String> renamedColumns,
-                         Map<String, Map<String, String>> renamedConstants) throws SQLException {
+                         Map<String, Map<String, String>> renamedConstants, List<Step> to) throws SQLException {
         rebuilt = true;
         // columns somebody added by hand come along as they are
         Table made = new Table();
@@ -682,11 +1006,11 @@ final class Schema {
             }
         }
         String next = "summer_new_" + t.name;
-        first.add(create(made, next));
-        first.add("insert into " + q(next) + " (" + String.join(", ", into) + ") select " + String.join(", ", from) + " from " + q(t.name));
-        first.add("drop table " + q(t.name));
-        first.add("alter table " + q(next) + " rename to " + q(t.name));
-        t.indexes.values().forEach(i -> last.add(createIndex(t.name, i)));
+        to.add(on(t.name, create(made, next)));
+        to.add(on(t.name, "insert into " + q(next) + " (" + String.join(", ", into) + ") select " + String.join(", ", from) + " from " + q(t.name)));
+        to.add(on(t.name, "drop table " + q(t.name)));
+        to.add(on(t.name, "alter table " + q(next) + " rename to " + q(t.name)));
+        t.indexes.values().forEach(i -> last.add(addIndex(t, i)));
     }
 
     // ---- change files

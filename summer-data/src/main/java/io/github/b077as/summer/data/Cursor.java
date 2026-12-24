@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -13,6 +14,7 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.UUID;
 
 /**
@@ -23,26 +25,35 @@ public final class Cursor {
     private final ResultSet rows;
     private final boolean sqlite;
     private final boolean mysql;
-    private final Map<String, Integer> columns = new HashMap<>();
+    private final Map<String, Integer> columns;
+    private boolean[] fractions;
 
     Cursor(ResultSet rows, boolean sqlite, boolean mysql) throws SQLException {
         this.rows = rows;
         this.sqlite = sqlite;
         this.mysql = mysql;
-        ResultSetMetaData meta = rows.getMetaData();
-        for (int i = 1; i <= meta.getColumnCount(); i++) {
-            String name = meta.getColumnLabel(i).toLowerCase(Locale.ROOT);
-            if (columns.put(name, i) != null) columns.put(name, -1);
-        }
+        this.columns = columns(rows.getMetaData());
     }
 
-    /** The position of a column, for the other methods. */
-    public int column(String name) {
+    /** The position of each name, or -1 for a name that is there twice. */
+    static Map<String, Integer> columns(ResultSetMetaData meta) throws SQLException {
+        Map<String, Integer> out = new HashMap<>();
+        for (int i = 1; i <= meta.getColumnCount(); i++) {
+            String name = meta.getColumnLabel(i).toLowerCase(Locale.ROOT);
+            if (out.put(name, i) != null) out.put(name, -1);
+        }
+        return out;
+    }
+
+    static int column(Map<String, Integer> columns, String name) {
         Integer at = columns.get(name);
-        if (at == null) throw new DataException("the result has no column " + name + "; it has " + columns.keySet());
+        if (at == null) throw new DataException("the result has no column " + name + "; it has " + new TreeSet<>(columns.keySet()));
         if (at < 0) throw new DataException("the result has two columns called " + name + ": give one another name with `as`");
         return at;
     }
+
+    /** The position of a column, for the other methods. */
+    public int column(String name) { return column(columns, name); }
 
     /** For a value read into a primitive. */
     public <T> T required(T value, String column) {
@@ -57,26 +68,59 @@ public final class Cursor {
         return rows.wasNull() ? null : value;
     }
 
+    /** A number that has a fraction is refused: drivers would cut it off, so that an average of 1.5 is 1. */
     public Long whole(int i) throws SQLException {
-        long value = rows.getLong(i);
+        long value = read(i, Long.MIN_VALUE, Long.MAX_VALUE);
         return rows.wasNull() ? null : value;
     }
 
+    /** Zero for a null: {@code wasNull} then says which it was. */
+    private long read(int i, long least, long most) throws SQLException {
+        long value = fraction(i) ? exact(i) : rows.getLong(i);
+        if (value < least || value > most) throw new DataException("column " + label(i) + " is too large for its type here: use a long");
+        return value;
+    }
+
+    private long exact(int i) throws SQLException {
+        BigDecimal value = sqlite ? new BigDecimal(rows.getString(i)) : rows.getBigDecimal(i);
+        if (value == null) return 0;
+        try {
+            return value.longValueExact();
+        } catch (ArithmeticException e) {
+            throw new DataException("column " + label(i) + " is not a whole number, or too large: read it as a BigDecimal or a Double");
+        }
+    }
+
+    private boolean fraction(int i) throws SQLException {
+        if (sqlite) return rows.getObject(i) instanceof Double;       // there a value has a type, not a column
+        if (fractions == null) {
+            ResultSetMetaData meta = rows.getMetaData();
+            fractions = new boolean[meta.getColumnCount() + 1];
+            for (int c = 1; c < fractions.length; c++) {
+                fractions[c] = switch (meta.getColumnType(c)) {
+                    case Types.DECIMAL, Types.NUMERIC, Types.DOUBLE, Types.FLOAT, Types.REAL -> true;
+                    default -> false;
+                };
+            }
+        }
+        return fractions[i];
+    }
+
+    private String label(int i) throws SQLException { return rows.getMetaData().getColumnLabel(i); }
+
     public Integer integer(int i) throws SQLException {
-        Long value = whole(i);
-        return value == null ? null : Math.toIntExact(value);
+        int value = (int) read(i, Integer.MIN_VALUE, Integer.MAX_VALUE);
+        return rows.wasNull() ? null : value;
     }
 
     public Short small(int i) throws SQLException {
-        Long value = whole(i);
-        if (value != null && value != value.shortValue()) throw new ArithmeticException("short overflow");
-        return value == null ? null : value.shortValue();
+        short value = (short) read(i, Short.MIN_VALUE, Short.MAX_VALUE);
+        return rows.wasNull() ? null : value;
     }
 
     public Byte tiny(int i) throws SQLException {
-        Long value = whole(i);
-        if (value != null && value != value.byteValue()) throw new ArithmeticException("byte overflow");
-        return value == null ? null : value.byteValue();
+        byte value = (byte) read(i, Byte.MIN_VALUE, Byte.MAX_VALUE);
+        return rows.wasNull() ? null : value;
     }
 
     public Double number(int i) throws SQLException {
