@@ -62,6 +62,7 @@ public final class SummerProcessor extends AbstractProcessor {
         if (rejected(round.getRootElements())) return false;
         if (!round.processingOver()) {
             misplaced(round);
+            unreceived(round);
             unscheduled(round);
             undone(round);
         }
@@ -207,12 +208,25 @@ public final class SummerProcessor extends AbstractProcessor {
             if (annotation == null) continue;
             for (Element e : round.getElementsAnnotatedWith(annotation)) {
                 boolean onRoute = e instanceof ExecutableElement method
-                        && (Routes.isRoute(method) && Routes.isController(method.getEnclosingElement()) || Routes.isTopic(method));
-                if (!onRoute && !(e instanceof TypeElement && Routes.isEndpoint(e))) {
-                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@" + name + " works on a @Controller, a @Socket "
-                            + "or a route method; here it would protect nothing. In other code call "
+                        && (Routes.isRoute(method) && Routes.isController(method.getEnclosingElement()) || Routes.isTopic(method)
+                        || Routes.isReceive(method));
+                if (!onRoute && !(e instanceof TypeElement t && (Routes.isEndpoint(t) || !Routes.receiving(t).isEmpty()))) {
+                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@" + name + " works on a @Controller, a @Socket, "
+                            + "a route or a @Receive method; here it would protect nothing. In other code call "
                             + (name.equals("Limit") ? "RateLimiter.check" : "Auth.require(role)"), e);
                 }
+            }
+        }
+    }
+
+    /** A {@code @Receive} method nobody would ever call: only the methods a component declares itself are registered. */
+    private void unreceived(RoundEnvironment round) {
+        TypeElement annotation = typeNamed(Routes.RECEIVE);
+        if (annotation == null) return;
+        for (Element e : round.getElementsAnnotatedWith(annotation)) {
+            if (e.getEnclosingElement() instanceof TypeElement owner && (owner.getModifiers().contains(Modifier.ABSTRACT) || !isSummerType(owner))) {
+                processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "nothing would receive this: " + owner.getSimpleName()
+                        + " is not a @Component or a @Socket of its own", e);
             }
         }
     }

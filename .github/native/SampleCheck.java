@@ -60,8 +60,9 @@ public class SampleCheck {
                 return null;
             }
         }).get(5, TimeUnit.SECONDS);
-        chat.sendText("hi", true);
-        if (!echoed.get(5, TimeUnit.SECONDS).equals("hi")) throw new AssertionError("the chat did not repeat");
+        chat.sendText("{\"type\":\"SAY\",\"payload\":{\"text\":\"hi\"}}", true);
+        String said = echoed.get(5, TimeUnit.SECONDS);
+        if (!said.equals("{\"type\":\"SAID\",\"payload\":{\"text\":\"hi\"}}")) throw new AssertionError("the chat did not repeat: " + said);
         System.out.println("ok    websocket");
         System.out.println(failures == 0 ? "all checks passed" : failures + " checks FAILED");
         System.exit(failures == 0 ? 0 : 1);

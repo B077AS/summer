@@ -33,6 +33,12 @@ public final class Router implements Handler {
         void handle(E thrown, Call call) throws Exception;
     }
 
+    /** What a message on a socket asks for. */
+    @FunctionalInterface
+    public interface Action {
+        void run() throws Exception;
+    }
+
     private record Endpoint(List<String> variables, Access access, Route route) { }
 
     private static final class Node {
@@ -121,13 +127,33 @@ public final class Router implements Handler {
 
     /** As {@link #socket(String, SocketHandler)}; {@code access} is checked on the opening request. */
     public void socket(String path, Access access, SocketHandler handler) {
+        if (handler instanceof JsonSocket<?> typed) typed.codec(json);
         add(Method.GET, path, access, call -> call.response().webSocket(guard == null ? handler
                 : guard.protect(handler, call.request(), access, segments(call.request()))));
     }
 
-    /** Asks the {@link Guard} about something that is not a route, such as a STOMP destination. */
-    public void check(Access access, String path) throws Exception {
-        if (guard != null) guard.check(access, path.substring(1).split("/", -1));
+    /**
+     * Runs what a message on an open socket asks for, once the {@link Guard} allows it.
+     *
+     * @param access null if whoever could open the socket may do it
+     * @param path   what the path rules are applied to: a STOMP destination, or the path of the socket
+     * @param what   how a refusal is reported
+     */
+    public void message(Access access, String path, String what, Action action) throws Exception {
+        if (guard == null) {
+            action.run();
+            return;
+        }
+        CurrentSite.in(site, () -> {
+            try {
+                if (access != null) guard.check(access, path.substring(1).split("/", -1));
+                action.run();
+            } catch (Forbidden refused) {
+                guard.refused(what);
+                throw refused;
+            }
+            return null;
+        });
     }
 
     public <E extends Exception> void onError(Class<E> type, ErrorRoute<E> route) {

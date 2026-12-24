@@ -118,7 +118,12 @@ public final class Response {
      * Turns this request into a WebSocket. The handshake, including the origin check, happens when the handler returns;
      * a request that fails it gets an error response. HTTP/1.1 only.
      */
-    public Response webSocket(SocketHandler handler) { this.socket = java.util.Objects.requireNonNull(handler); return this; }
+    public Response webSocket(SocketHandler handler) {
+        int longest = handler.maxMessageBytes();
+        if (longest != 0 && (longest < 125 || longest > 1 << 28)) throw new IllegalArgumentException("maxMessageBytes: " + longest);
+        this.socket = handler;
+        return this;
+    }
 
     SocketHandler socket() { return socket; }
     BodyWriter streamWriter() { return streamWriter; }

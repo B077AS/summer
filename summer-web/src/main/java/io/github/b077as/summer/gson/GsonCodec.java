@@ -4,6 +4,7 @@ import com.google.gson.ExclusionStrategy;
 import com.google.gson.FieldAttributes;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParseException;
 import com.google.gson.Strictness;
 import com.google.gson.TypeAdapter;
@@ -116,6 +117,30 @@ public class GsonCodec implements JsonCodec {
     }
 
     @Override public byte[] write(Object value) { return gson.toJson(value).getBytes(StandardCharsets.UTF_8); }
+
+    @Override public Parts open(String json) {
+        JsonElement tree;
+        try {
+            refuseDuplicateKeys(json);
+            JsonReader in = new JsonReader(new StringReader(json));
+            in.setStrictness(Strictness.STRICT);
+            tree = gson.fromJson(in, JsonElement.class);
+            if (in.peek() != JsonToken.END_DOCUMENT) throw new BadRequest("invalid JSON");
+        } catch (IOException | JsonParseException | IllegalStateException | NumberFormatException e) {
+            throw new BadRequest("invalid JSON");
+        }
+        if (tree == null || !tree.isJsonObject()) throw new BadRequest("a JSON object is required");
+        return (key, type) -> {
+            JsonElement part = tree.getAsJsonObject().get(key);
+            if (part == null || part.isJsonNull()) return null;
+            try {
+                return gson.fromJson(part, TypeToken.get(type));
+            } catch (JsonParseException | IllegalStateException | NumberFormatException | UnsupportedOperationException
+                    | java.time.DateTimeException e) {
+                throw new BadRequest("invalid " + key);
+            }
+        };
+    }
 
     @Override public Object read(byte[] json, Type type) {
         Object value;

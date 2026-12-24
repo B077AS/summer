@@ -27,7 +27,7 @@ public sealed interface SecurityEvent {
 
     record PasswordReset(String userId) implements SecurityEvent { }
 
-    /** Logged in, but not allowed to do this. */
+    /** Logged in, but not allowed to do this; {@code method} is {@code message} for one on an open socket. */
     record Denied(String userId, String method, String path) implements SecurityEvent { }
 
     /** A refresh token was presented a second time: somebody holds a copy. Its whole login has been ended. */

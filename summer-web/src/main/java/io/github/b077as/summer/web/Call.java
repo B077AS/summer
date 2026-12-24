@@ -161,12 +161,7 @@ public final class Call {
     }
 
     /** Runs the constraints of a value and throws {@link Invalid} with everything that failed. */
-    public <T> T valid(T value, BiConsumer<T, Check> constraints) {
-        Check check = new Check();
-        constraints.accept(value, check);
-        check.done();
-        return value;
-    }
+    public <T> T valid(T value, BiConsumer<T, Check> constraints) { return Check.valid(value, constraints); }
 
     /** The generic type a body parameter needs, for generated code. */
     public static Type type(Class<?> raw, Type... arguments) { return TypeRef.of(raw, arguments).type(); }

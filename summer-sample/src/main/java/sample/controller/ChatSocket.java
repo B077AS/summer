@@ -1,39 +1,26 @@
 package sample.controller;
 
-import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.WebSocket;
+import io.github.b077as.summer.web.JsonSocket;
+import io.github.b077as.summer.web.Receive;
 import io.github.b077as.summer.web.Socket;
-
-import java.io.IOException;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import sample.model.ChatLine;
 
 /**
- * A WebSocket chat: whatever one person sends, everybody gets. In the console of a page served by this application:
- * {@code const s = new WebSocket("ws://localhost:8080/chat"); s.onmessage = e => console.log(e.data); s.onopen = () => s.send("hi")}
+ * A WebSocket chat: whatever one person says, everybody hears. In the console of a page served by this application:
+ * {@code const s = new WebSocket("ws://localhost:8080/chat"); s.onmessage = e => console.log(e.data);
+ * s.onopen = () => s.send('{"type": "SAY", "payload": {"text": "hi"}}')}
  */
 @Socket("/chat")
-public class ChatSocket implements SocketHandler {
-    private final Set<WebSocket> people = ConcurrentHashMap.newKeySet();
-
+public class ChatSocket extends JsonSocket<WebSocket> {
+    /** Everybody may come in, and there is nothing to remember about them. */
     @Override
-    public void open(WebSocket socket) {
-        people.add(socket);
+    protected WebSocket connected(WebSocket socket) {
+        return socket;
     }
 
-    @Override
-    public void message(WebSocket from, String text) {
-        for (WebSocket person : people) {
-            try {
-                person.send(text);
-            } catch (IOException gone) {
-                people.remove(person);
-            }
-        }
-    }
-
-    @Override
-    public void closed(WebSocket socket, int code, String reason) {
-        people.remove(socket);
+    @Receive("SAY")
+    public void say(ChatLine line) {
+        send(everybody -> true, "SAID", line);
     }
 }

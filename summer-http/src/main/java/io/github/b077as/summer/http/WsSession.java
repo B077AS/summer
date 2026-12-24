@@ -51,6 +51,7 @@ final class WsSession implements WebSocket, Swept {
     private final ServerConfig cfg;
     private final SocketHandler handler;
     private final Request request;
+    private final int maxMessageBytes;
     private final String protocol;
     private final Runnable abort;
     private final Deflater deflater;              // null without permessage-deflate
@@ -86,6 +87,8 @@ final class WsSession implements WebSocket, Swept {
         this.cfg = cfg;
         this.handler = handler;
         this.request = request;
+        int own = handler.maxMessageBytes();
+        this.maxMessageBytes = own == 0 ? cfg.maxMessageBytes : own;
         this.protocol = accepted.protocol();
         this.abort = abort;
         this.deflater = accepted.deflate() ? new Deflater(Deflater.DEFAULT_COMPRESSION, true) : null;
@@ -206,7 +209,7 @@ final class WsSession implements WebSocket, Swept {
         }
         boolean control = opcode >= 8;
         if (control && (!fin || size > 125)) throw new Violation(1002, "control frames are short and whole");
-        if (size < 0 || !control && size > cfg.maxMessageBytes - length) throw new Violation(1009, "message too large");
+        if (size < 0 || !control && size > maxMessageBytes - length) throw new Violation(1009, "message too large");
         byte[] mask = exactly(in, 4);
         lastHeard = System.nanoTime();
         pinged = false;
@@ -233,7 +236,7 @@ final class WsSession implements WebSocket, Swept {
         if (size == 0 && !fin && ++emptyFragments > MAX_EMPTY_FRAGMENTS) throw new Violation(1008, "too many empty fragments");
         // grows with what arrives, not with what was announced
         for (int left = (int) size, at = 0; left > 0; ) {
-            if (length == message.length) message = Arrays.copyOf(message, Math.max(1024, Math.min(cfg.maxMessageBytes, message.length * 2 + Math.min(left, 65536))));
+            if (length == message.length) message = Arrays.copyOf(message, Math.max(1024, Math.min(maxMessageBytes, message.length * 2 + Math.min(left, 65536))));
             int n = in.read(message, length, Math.min(left, message.length - length));
             if (n < 0) throw new EOFException("closed inside a frame");
             for (int i = 0; i < n; i++) message[length + i] ^= mask[(at + i) & 3];
@@ -308,19 +311,19 @@ final class WsSession implements WebSocket, Swept {
     private byte[] inflate() throws Violation {
         byte[] in = Arrays.copyOf(message, length + TAIL.length);
         System.arraycopy(TAIL, 0, in, length, TAIL.length);
-        byte[] out = new byte[Math.min(cfg.maxMessageBytes, Math.max(512, length * 3))];
+        byte[] out = new byte[Math.min(maxMessageBytes, Math.max(512, length * 3))];
         int n = 0;
         inflater.reset();
         inflater.setInput(in);
         try {
             while (true) {
                 if (n == out.length) {
-                    if (n == cfg.maxMessageBytes) {
+                    if (n == maxMessageBytes) {
                         byte[] more = new byte[1];
                         if (inflater.inflate(more) > 0) throw new Violation(1009, "message too large");
                         break;
                     }
-                    out = Arrays.copyOf(out, (int) Math.min(cfg.maxMessageBytes, out.length * 2L));
+                    out = Arrays.copyOf(out, (int) Math.min(maxMessageBytes, out.length * 2L));
                 }
                 int got = inflater.inflate(out, n, out.length - n);
                 n += got;

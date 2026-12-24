@@ -4,6 +4,7 @@ import io.github.b077as.json.Json77;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.WebSocket;
+import io.github.b077as.summer.web.BadRequest;
 import io.github.b077as.summer.web.HttpError;
 import io.github.b077as.summer.web.JsonCodec;
 import io.github.b077as.summer.web.Socket;
@@ -188,6 +189,9 @@ public class Stomp implements SocketHandler {
                 }
                 try {
                     destination.receive(message, socket.request());
+                } catch (BadRequest bad) {   // it broke a constraint
+                    error(socket, "the message is not what this destination takes");
+                    return;
                 } catch (HttpError refused) {
                     error(socket, "not allowed");
                     return;

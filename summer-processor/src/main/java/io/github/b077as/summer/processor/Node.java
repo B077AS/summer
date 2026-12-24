@@ -72,6 +72,8 @@ final class Node {
     final List<ScheduledJobs.Found> jobs = new ArrayList<>();
     /** For the router: the controllers whose routes it serves. For the job runner: the components with jobs. */
     final List<Node> controllers = new ArrayList<>();
+    /** For the router: what its registrations call besides the controllers, so built before it. */
+    final List<Node> before = new ArrayList<>();
     /** For the router: resolvers by the erased name of the type they supply. */
     final java.util.Map<String, Node> resolvers = new java.util.TreeMap<>();
     String field;

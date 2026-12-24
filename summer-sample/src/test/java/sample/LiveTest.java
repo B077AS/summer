@@ -6,12 +6,15 @@ import io.github.b077as.summer.test.TestClient;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The event stream and the chat, read byte by byte from a plain socket. */
 @SummerTest(value = NotesApp.class, server = true)
@@ -46,8 +49,25 @@ class LiveTest {
                 int b = in.read();
                 ends = b == "\r\n\r\n".charAt(ends) ? ends + 1 : 0;
             }
-            socket.getOutputStream().write(new byte[] {(byte) 0x81, (byte) 0x82, 0, 0, 0, 0, 'h', 'i'});   // masked with zeros
-            assertEquals("\u0081\u0002hi", new String(in.readNBytes(4), StandardCharsets.ISO_8859_1));
+            say(socket, "{\"type\":\"SAY\",\"payload\":{\"text\":\"hi\"}}");
+            assertEquals("{\"type\":\"SAID\",\"payload\":{\"text\":\"hi\"}}", heard(socket));
+            say(socket, "{\"type\":\"SAY\",\"payload\":{\"text\":\"\"}}");
+            assertTrue(heard(socket).contains("at least 1 characters"));
         }
+    }
+
+    /** A short text frame, masked with zeros. */
+    private static void say(Socket socket, String text) throws IOException {
+        var frame = new ByteArrayOutputStream();
+        frame.writeBytes(new byte[] {(byte) 0x81, (byte) (0x80 | text.length()), 0, 0, 0, 0});
+        frame.writeBytes(text.getBytes(StandardCharsets.US_ASCII));
+        socket.getOutputStream().write(frame.toByteArray());
+    }
+
+    private static String heard(Socket socket) throws IOException {
+        var in = new DataInputStream(socket.getInputStream());
+        assertEquals(0x81, in.readUnsignedByte());
+        int length = in.readUnsignedByte();
+        return new String(in.readNBytes(length == 126 ? in.readUnsignedShort() : length), StandardCharsets.UTF_8);
     }
 }

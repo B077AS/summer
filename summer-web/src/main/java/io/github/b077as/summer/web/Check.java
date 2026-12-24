@@ -6,6 +6,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 
 /** What the generated validators report to. */
 public final class Check {
@@ -77,7 +78,15 @@ public final class Check {
         }
     }
 
-    void done() {
+    /** Runs the constraints of a value and throws {@link Invalid} with everything that failed. */
+    public static <T> T valid(T value, BiConsumer<T, Check> constraints) {
+        Check check = new Check();
+        constraints.accept(value, check);
+        check.done();
+        return value;
+    }
+
+    private void done() {
         if (!found.isEmpty()) throw new Invalid(found);
     }
 }

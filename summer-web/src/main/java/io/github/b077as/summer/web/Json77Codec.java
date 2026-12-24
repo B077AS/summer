@@ -2,6 +2,9 @@ package io.github.b077as.summer.web;
 
 import io.github.b077as.json.Json77;
 import io.github.b077as.json.JsonException;
+import io.github.b077as.json.JsonNull;
+import io.github.b077as.json.JsonObject;
+import io.github.b077as.json.JsonValue;
 
 import java.lang.reflect.Type;
 import java.nio.ByteBuffer;
@@ -32,9 +35,31 @@ final class Json77Codec implements JsonCodec {
             if (value == null) throw new BadRequest("a JSON body is required");
             return value;
         } catch (JsonException e) {
-            // the position helps the client; the message itself can name classes, so it stays here
-            String where = e.path() != null ? " at " + e.path() : e.line() > 0 ? " at line " + e.line() + ", column " + e.column() : "";
-            throw new BadRequest("invalid JSON body" + where);
+            throw new BadRequest("invalid JSON body" + where(e));
         }
+    }
+
+    /** The position helps the client; the message itself can name classes, so it stays here. */
+    private static String where(JsonException e) {
+        return e.path() != null ? " at " + e.path() : e.line() > 0 ? " at line " + e.line() + ", column " + e.column() : "";
+    }
+
+    @Override public Parts open(String text) {
+        JsonValue tree;
+        try {
+            tree = json.parse(text);
+        } catch (JsonException e) {
+            throw new BadRequest("invalid JSON" + where(e));
+        }
+        if (!(tree instanceof JsonObject object)) throw new BadRequest("a JSON object is required");
+        return (key, type) -> {
+            JsonValue part = object.opt(key).orElse(null);
+            if (part == null || part instanceof JsonNull) return null;
+            try {
+                return json.bind(part, type);
+            } catch (JsonException e) {
+                throw new BadRequest("invalid " + key + where(e));
+            }
+        };
     }
 }

@@ -216,6 +216,11 @@ public class SecurityGuard implements Guard {
         if (user != null) Audit.publish(events, new SecurityEvent.Denied(user.id(), "route", Audit.clean("/" + String.join("/", path))));
     }
 
+    @Override public void refused(String what) {
+        User user = Auth.userOrNull();
+        if (user != null) Audit.publish(events, new SecurityEvent.Denied(user.id(), "message", Audit.clean(what)));
+    }
+
     /** Nothing is let through a rule about how to log in unless it is known how that was. */
     private static boolean cameBy(List<Class<?>> wanted) {
         if (wanted.isEmpty()) return true;
@@ -330,6 +335,8 @@ public class SecurityGuard implements Guard {
         @Override public List<String> protocols() { return handler.protocols(); }
 
         @Override public boolean compression() { return handler.compression(); }
+
+        @Override public int maxMessageBytes() { return handler.maxMessageBytes(); }
 
         @Override public boolean allowOrigin(String origin, Request opening) { return handler.allowOrigin(origin, opening); }
     }

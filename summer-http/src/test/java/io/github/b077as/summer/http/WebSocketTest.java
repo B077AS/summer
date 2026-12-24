@@ -191,6 +191,47 @@ class WebSocketTest {
         }
     }
 
+    /** A socket's own limit replaces the server's in both directions, also for what a compressed message grows to. */
+    @Test void aSocketCanHaveItsOwnMessageLimit() throws Exception {
+        class Sized implements SocketHandler {
+            private final int limit;
+
+            Sized(int limit) { this.limit = limit; }
+
+            @Override public int maxMessageBytes() { return limit; }
+
+            @Override public boolean compression() { return true; }
+
+            @Override public void message(WebSocket socket, byte[] binary) throws IOException { socket.close(3000, ""); }
+        }
+        HttpServer s = HttpServer.start(ServerConfig.builder().port(0).host("127.0.0.1").maxMessageBytes(1000).build(),
+                x -> x.response().webSocket(new Sized(Integer.parseInt(x.request().headers().first("X-Limit")))));
+        servers.add(s);
+        java.util.zip.Deflater deflater = new java.util.zip.Deflater(9, true);
+        deflater.setInput(new byte[30_000]);
+        byte[] small = new byte[2000];
+        int n = deflater.deflate(small, 0, small.length, java.util.zip.Deflater.SYNC_FLUSH);
+        byte[] bomb = masked(0xc2, java.util.Arrays.copyOf(small, n - 4));
+        record Case(int limit, byte[] frames, int code) { }
+        for (Case one : new Case[] {
+                new Case(0, masked(0x82, new byte[1000]), 3000), new Case(0, masked(0x82, new byte[1001]), 1009),
+                new Case(200, masked(0x82, new byte[200]), 3000), new Case(200, masked(0x82, new byte[201]), 1009),
+                new Case(20_000, masked(0x82, new byte[20_000]), 3000), new Case(20_000, masked(0x82, new byte[20_001]), 1009),
+                new Case(20_000, bomb, 1009), new Case(30_000, bomb, 3000)}) {
+            try (Raw c = new Raw(s.port())) {
+                open(c, "X-Limit: " + one.limit() + "\r\n", "Sec-WebSocket-Extensions: permessage-deflate\r\n");
+                c.send(one.frames());
+                assertEquals(one.code(), closeCode(c.stream()), one.limit() + " bytes, " + one.frames().length + " sent");
+            }
+        }
+        for (int wrong : new int[] {-1, 124, (1 << 28) + 1}) {
+            try (Raw c = new Raw(s.port())) {
+                c.send(upgrade("X-Limit: " + wrong + "\r\n"));
+                assertEquals(500, c.readHead().status(), "limit " + wrong);
+            }
+        }
+    }
+
     @Test void aClientThatDoesNotReadIsDisconnected() throws Exception {
         HttpServer s = start(ServerConfig.builder());
         try (Raw c = new Raw(s.port())) {

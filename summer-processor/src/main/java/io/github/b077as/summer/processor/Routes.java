@@ -39,6 +39,23 @@ final class Routes {
     static boolean hasTopic(TypeElement type) {
         return ElementFilter.methodsIn(type.getEnclosedElements()).stream().anyMatch(Routes::isTopic);
     }
+    static final String JSON_SOCKET = WEB + "JsonSocket";
+    static final String RECEIVE = WEB + "Receive";
+
+    static boolean isReceive(ExecutableElement method) { return annotation(method, RECEIVE) != null; }
+
+    static List<ExecutableElement> receiving(TypeElement type) {
+        return ElementFilter.methodsIn(type.getEnclosedElements()).stream().filter(Routes::isReceive).toList();
+    }
+
+    /** The class a {@code @Receive} names as its socket, or null. */
+    static TypeMirror receiveOn(ExecutableElement method) {
+        for (var entry : annotation(method, RECEIVE).getElementValues().entrySet()) {
+            if (entry.getKey().getSimpleName().contentEquals("on") && entry.getValue().getValue() instanceof TypeMirror t) return t;
+        }
+        return null;
+    }
+
     static final String SOCKET_HANDLER = "io.github.b077as.summer.http.SocketHandler";
     static final String HTTP = "io.github.b077as.summer.http.";
     private static final List<String> VERBS = List.of("Get", "Post", "Put", "Patch", "Delete");
@@ -152,8 +169,13 @@ final class Routes {
      * replace those of its class; {@code @Limit} does so on its own, and is counted under {@code route}.
      */
     private String access(TypeElement type, ExecutableElement method, String route) {
-        String who = who(type, method);
-        Element at = method != null && annotation(method, SECURITY + "Limit") != null ? method : type;
+        return access(method != null && restricts(method) ? method : type,
+                method != null && annotation(method, SECURITY + "Limit") != null ? method : type, route);
+    }
+
+    /** As above, with who may call read from {@code from} and the limit from {@code at}. */
+    private String access(Element from, Element at, String route) {
+        String who = who(from);
         AnnotationMirror limit = annotation(at, SECURITY + "Limit");
         if (limit == null) return who;
         if (!graph.guarded) graph.error(at, "nothing enforces this annotation: add @Use(Security.class) to the application");
@@ -179,8 +201,7 @@ final class Routes {
         return base + ".limited(" + WiringWriter.quote(route.strip()) + ", " + max + ", " + millis + "L), ";
     }
 
-    private String who(TypeElement type, ExecutableElement method) {
-        Element at = method != null && restricts(method) ? method : type;
+    private String who(Element at) {
         if (!restricts(at)) return "";
         AnnotationMirror open = annotation(at, SECURITY + "Public");
         AnnotationMirror allow = annotation(at, SECURITY + "Allow");
@@ -240,13 +261,83 @@ final class Routes {
         String previous = taken.putIfAbsent(site + " SEND " + destination, holder.typeElement.getSimpleName().toString());
         if (previous != null) graph.error(method, "two @Topic methods for " + destination + ": " + previous + " and " + holder.typeElement.getSimpleName());
         if (graph.stomp == null) return;            // reported once, for the application
+        hints.add(message);
         String access = access(holder.typeElement, method, site + " SEND " + destination);
-        String check = !graph.guarded ? "" : "router.check("
-                + (access.isEmpty() ? WEB + "Access.UNSAID" : access.substring(0, access.length() - 2)) + ", "
-                + WiringWriter.quote(destination) + "); ";
+        if (access.isEmpty()) access = WEB + "Access.UNSAID, ";
+        String constraints = validators.lambda(message, method, "");
+        String call = holder.field + "." + method.getSimpleName() + (constraints == null ? arguments.toString() : arguments.toString()
+                .replace("message", WEB + "Check.<" + writer.type(message) + ">valid(message, " + constraints + ")"));
         out.append("        ").append(graph.stomp.field).append(".on(").append(WiringWriter.quote(destination)).append(", ")
-                .append(graph.types.erasure(message)).append(".class, (message, request) -> { ").append(check).append(holder.field)
-                .append('.').append(method.getSimpleName()).append(arguments).append("; });\n");
+                .append(graph.types.erasure(message)).append(".class, (message, request) -> router.message(").append(access)
+                .append(WiringWriter.quote(destination)).append(", ").append(WiringWriter.quote(destination)).append(", () -> ")
+                .append(call).append("));\n");
+    }
+
+    /** A {@code @Receive} method as a registration on its {@code JsonSocket}, in the router that serves the socket. */
+    private void receive(Node endpoint, String path, Node holder, ExecutableElement method, StringBuilder out) {
+        if (!callable(method, "a @Receive")) return;
+        String type = value(annotation(method, RECEIVE));
+        String owner = holder.typeElement.getSimpleName().toString();
+        if (type.isBlank() || type.equals("ERROR")) {
+            graph.error(method, type.isBlank() ? "@Receive names the type of the message" : "the message type ERROR is what refusals are sent as");
+            return;
+        }
+        if (method.getReturnType().getKind() != TypeKind.VOID) {
+            graph.error(method, "a @Receive method returns void: answer with " + endpoint.typeElement.getSimpleName() + ".send");
+            return;
+        }
+        TypeMirror kept = graph.supplied(endpoint.type, graph.elements.getTypeElement(JSON_SOCKET));
+        StringJoiner arguments = new StringJoiner(", ", "(", ")");
+        String payload = null;
+        for (VariableElement p : method.getParameters()) {
+            TypeMirror t = p.asType();
+            String raw = graph.types.erasure(t).toString();
+            if (raw.equals(HTTP + "WebSocket")) {
+                arguments.add("socket");
+            } else if (kept != null && graph.types.isSameType(graph.types.erasure(t), graph.types.erasure(kept))) {
+                arguments.add("from");
+            } else if (payload == null && t instanceof DeclaredType d && d.getTypeArguments().isEmpty() && !raw.startsWith(HTTP)
+                    && ((TypeElement) d.asElement()).getTypeParameters().isEmpty()) {
+                hints.add(t);
+                payload = "payload.as(" + typeExpression(t, p) + ")";
+                String constraints = validators.lambda(t, p, "");
+                if (constraints != null) payload = WEB + "Check.<" + writer.type(t) + ">valid(" + payload + ", " + constraints + ")";
+                arguments.add(payload);
+            } else {
+                graph.error(p, "a @Receive method takes the payload (one class or record that is not generic), "
+                        + (kept == null ? "what connected() returns" : graph.simple(kept)) + " for the sender, and WebSocket");
+                return;
+            }
+        }
+        String previous = taken.putIfAbsent("RECEIVE " + endpoint.typeElement.getQualifiedName() + " " + type, owner);
+        if (previous != null) {
+            graph.error(method, "two @Receive methods for " + type + " on " + endpoint.typeElement.getSimpleName() + ": " + previous + " and " + owner);
+            return;
+        }
+        String access = access(endpoint, path, holder, method, type);
+        String what = WiringWriter.quote(path + " " + type);
+        out.append("        ").append(holder.conditions.isEmpty() ? "" : "if (" + holder.field + " != null) ")
+                .append(endpoint.field).append(".on(").append(WiringWriter.quote(type)).append(", (payload, from, socket) -> router.message(")
+                .append(access).append(WiringWriter.quote(path)).append(", ").append(what).append(", () -> ")
+                .append(holder.field).append('.').append(method.getSimpleName()).append(arguments).append("));\n");
+    }
+
+    /**
+     * The access argument of a message, with its comma: {@code null} when the check of the opening request says it all. The
+     * socket's own {@code @Limit} is about opening it.
+     */
+    private String access(Node endpoint, String path, Node holder, ExecutableElement method, String type) {
+        boolean own = holder == endpoint;
+        Element who = restricts(method) ? method : !own && restricts(holder.typeElement) ? holder.typeElement : null;
+        Element limit = annotation(method, SECURITY + "Limit") != null ? method
+                : !own && annotation(holder.typeElement, SECURITY + "Limit") != null ? holder.typeElement : null;
+        if (who != null && annotation(who, SECURITY + "Public") != null && annotation(endpoint.typeElement, SECURITY + "Public") == null) {
+            graph.error(who, "@Public opens nothing here: whoever sends a message has opened the socket, so it goes on "
+                    + endpoint.typeElement.getSimpleName());
+        }
+        if (who == null && limit == null) return "null, ";
+        String access = access(who == null ? endpoint.typeElement : who, limit == null ? method : limit, site + " RECEIVE " + path + " " + type);
+        return access.isEmpty() ? "null, " : access;
     }
 
     /** A {@code @Socket} component as a registration on {@code router}. */
@@ -262,9 +353,10 @@ final class Routes {
             out.append("        router.socket(").append(WiringWriter.quote(path)).append(", ").append(access(type, null, site + " GET " + path))
                     .append(holder.field).append(");\n");
             if (graph.guarded && isA(type.asType(), STOMP)) {
-                out.append("        ").append(holder.field).append(".authorize(destination -> router.check(")
-                        .append(WEB + "Access.UNSAID, destination));\n");
+                out.append("        ").append(holder.field).append(".authorize(destination -> router.message(")
+                        .append(WEB + "Access.UNSAID, destination, destination, () -> { }));\n");
             }
+            for (Graph.Received r : graph.received.getOrDefault(holder, List.of())) receive(holder, path, r.holder(), r.method(), out);
         }
     }
 

@@ -22,6 +22,9 @@ public interface Guard {
      */
     default SocketHandler protect(SocketHandler handler, Request request, Access access, String[] path) { return handler; }
 
+    /** Told that a caller was not allowed to send or follow {@code what} on an open socket. Routes report themselves. */
+    default void refused(String what) { }
+
     /** Told about each further {@link Site}, before its routes. */
     default void site(String name) { }
 

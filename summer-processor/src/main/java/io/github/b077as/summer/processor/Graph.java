@@ -135,6 +135,7 @@ final class Graph {
         }
         if (!component && Routes.hasCatch(t)) error(t, "@Catch methods belong in a @Controller or a @Component");
         if (!component && Routes.hasTopic(t)) error(t, "@Topic methods belong in a @Controller or a @Component");
+        if (!component && !Routes.receiving(t).isEmpty()) error(t, "@Receive methods belong in a @Component or a JsonSocket");
         if (!component && !module) return;
         if (component && module) {
             error(t, "use @Component or @Module, not both");
@@ -587,6 +588,7 @@ final class Graph {
             }
             controllers.add(n);
         }
+        receivers(controllers);
         if (controllers.isEmpty()) {
             TypeElement guard = elements.getTypeElement(Routes.WEB + "Guard");
             if (guard != null) for (Node n : candidates(guard.asType())) {
@@ -644,6 +646,7 @@ final class Graph {
         router.type = type.asType();
         router.name = "router";
         router.controllers.addAll(main);
+        for (Node n : main) received.getOrDefault(n, List.of()).forEach(r -> router.before.add(r.holder()));
         router.siteNames.addAll(sites.keySet());
         for (TypeElement wanted : List.of(codec, mapper)) {
             Node.Dep dep = new Node.Dep(Node.Need.OPTIONAL, wanted.asType(), null);
@@ -759,6 +762,7 @@ final class Graph {
         router.server = servers.getFirst();
         router.siteNames.addAll(main.siteNames);
         router.controllers.addAll(own);
+        for (Node n : own) received.getOrDefault(n, List.of()).forEach(r -> router.before.add(r.holder()));
         router.resolvers.putAll(main.resolvers);
         for (Node.Dep dep : main.deps) {
             Node.Dep copy = new Node.Dep(dep.need, dep.target, dep.at);
@@ -786,8 +790,43 @@ final class Graph {
         }
     }
 
-    /** The {@code T} of the {@code Resolver<T>} that {@code type} is, or null. */
-    private TypeMirror supplied(TypeMirror type, TypeElement resolver) {
+    /** A {@code @Receive} method and its component. */
+    record Received(Node holder, ExecutableElement method) { }
+
+    /** By the {@code JsonSocket} component they are for. */
+    final Map<Node, List<Received>> received = new HashMap<>();
+
+    /** Finds the socket of each {@code @Receive} method. */
+    private void receivers(List<Node> controllers) {
+        TypeElement json = elements.getTypeElement(Routes.JSON_SOCKET);
+        if (json == null) return;
+        List<Node> sockets = controllers.stream()
+                .filter(n -> Routes.isSocket(n.typeElement) && types.isAssignable(types.erasure(n.type), types.erasure(json.asType()))).toList();
+        for (Node n : components) {
+            if (n.kind != Node.Kind.COMPONENT) continue;
+            for (ExecutableElement method : Routes.receiving(n.typeElement)) {
+                if (n.scope != Node.Scope.SINGLETON) error(n.element, "a component with @Receive methods is a singleton: take Provider<T> for other state");
+                TypeMirror named = Routes.receiveOn(method);
+                Node socket = null;
+                if (named != null) {
+                    socket = sockets.stream().filter(s -> types.isSameType(types.erasure(s.type), types.erasure(named))).findFirst().orElse(null);
+                    if (socket == null) error(method, "@Receive on = " + simple(named) + ": that is not a @Socket of the application that extends JsonSocket");
+                } else if (sockets.contains(n)) {
+                    socket = n;
+                } else if (sockets.size() == 1) {
+                    socket = sockets.getFirst();
+                } else {
+                    error(method, sockets.isEmpty() ? "@Receive needs a socket: a @Socket class that extends JsonSocket"
+                            : "the application has several JsonSockets: say which one with @Receive(value = \"...\", on = "
+                                    + sockets.getFirst().typeElement.getSimpleName() + ".class)");
+                }
+                if (socket != null) received.computeIfAbsent(socket, k -> new ArrayList<>()).add(new Received(n, method));
+            }
+        }
+    }
+
+    /** The {@code T} of the {@code Resolver<T>}, or other generic parent, that {@code type} is, or null. */
+    TypeMirror supplied(TypeMirror type, TypeElement resolver) {
         if (type instanceof DeclaredType d && d.asElement().equals(resolver)) {
             return d.getTypeArguments().isEmpty() ? null : d.getTypeArguments().getFirst();
         }
@@ -953,6 +992,7 @@ final class Graph {
         path.addLast(b);
         if (b.module != null) visit(b.module, state, path);
         for (Node c : b.controllers) visit(c, state, path);
+        for (Node c : b.before) visit(c, state, path);
         if (b.server != null) visit(b.server, state, path);
         for (Node c : b.resolvers.values()) visit(c, state, path);
         for (Node.Dep d : b.deps) {

@@ -23,6 +23,12 @@ public interface SocketHandler {
     default boolean compression() { return false; }
 
     /**
+     * The longest message this socket takes, 125 bytes to 256 MiB, or 0 for the server's {@code maxMessageBytes}, which it
+     * may exceed. A longer one closes the socket with 1009.
+     */
+    default int maxMessageBytes() { return 0; }
+
+    /**
      * Whether a browser page from this origin may connect. A browser sends the user's cookies with a WebSocket from ANY
      * site, so the default allows the server's own origin only. Clients that send no {@code Origin} are not browsers.
      */
