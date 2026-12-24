@@ -13,6 +13,9 @@ public final class JobRunner {
 
     public void repeat(String name, String schedule, JobOptions options, Task action) { jobs.repeat(name, schedule, options, action); }
 
+    /** Before the jobs whose schedules name them. */
+    public void daysOff(String name, DaysOff days) { jobs.daysOff(name, days); }
+
     public <D> void oneShot(String name, Class<D> data, JobOptions options, OneShot<D> job) { jobs.oneShot(name, data, options, job); }
 
     public void start() { jobs.start(); }

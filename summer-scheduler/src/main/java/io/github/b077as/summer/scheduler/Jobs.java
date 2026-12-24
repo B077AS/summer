@@ -2,30 +2,36 @@ package io.github.b077as.summer.scheduler;
 
 import io.github.b077as.json.Json77;
 import io.github.b077as.summer.core.Component;
+import io.github.b077as.summer.core.Converters;
 import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.RequestScope;
 import io.github.b077as.summer.core.Settings;
 import io.github.b077as.summer.core.Task;
 
+import javax.sql.DataSource;
 import java.lang.System.Logger.Level;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * The application's jobs: take it to pause, resume, run or list them. One-off jobs are scheduled through their own
@@ -35,13 +41,22 @@ import java.util.function.Consumer;
  * coordination there is: one instance of many wins a claim, and a run that was taken over can no longer write.
  */
 @Component
-public class Jobs {
+public class Jobs implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(Jobs.class.getName());
     private static final String LOCK = "#lock";
     /** A time passed by less than this is not "missed": it is the ordinary delay of polling. */
     private static final Duration LATE = Duration.ofMinutes(1);
     /** How often a run may vanish with its instance, on top of the retries, before the job is left alone. */
     private static final int DEATHS = 5;
+    /** Rows read beyond what is asked for, since some may wait for a lock or go to another instance. */
+    private static final int SPARE = 50;
+    private static final String UNREADABLE = "its schedule cannot be read";
+    private static final int LONGEST_SCHEDULE = 500;
+    private static final int REMEMBERED = 10_000;
+    private static final Duration MISSED = Duration.ofMillis(50);
+    /** Later than anybody means, and far from where milliseconds overflow. */
+    private static final Instant LATEST = Instant.parse("9999-12-31T00:00:00Z");
+    private static final Duration LONGEST_LIMIT = Duration.ofDays(36_500);
 
     private record Definition(String name, Schedule schedule, Task action, OneShot<?> job, Class<?> type, JobOptions options) { }
 
@@ -53,25 +68,33 @@ public class Jobs {
         final long revision;
         final boolean scheduled;
         final String data;
+        /** The row as this claim wrote it; the end of a short run finds it unchanged and need not read it again. */
+        final JobRow row;
+        /** By the clock that nobody sets ({@link System#nanoTime}): until then the lease holds, whatever the store says or fails to say. */
+        volatile long heldUntil;
         volatile Thread thread;
         volatile boolean lost;
         volatile boolean done;
+        volatile boolean abandoned;
         boolean timedOut;
-        boolean abandoned;
 
-        Claim(Definition definition, String key, String owner, long revision, boolean scheduled, String data) {
+        Claim(Definition definition, String owner, boolean scheduled, JobRow row, long heldUntil) {
             this.definition = definition;
-            this.key = key;
+            this.key = row.key();
             this.owner = owner;
-            this.revision = revision;
+            this.revision = row.revision();
             this.scheduled = scheduled;
-            this.data = data;
+            this.data = row.data();
+            this.row = row;
+            this.heldUntil = heldUntil;
         }
+
+        String lock() { return definition.options().lockName(); }
     }
 
     private final JobStore store;
-    private final Settings settings;
-    private final Events events;
+    private final Function<String, Optional<String>> settings;
+    private final Consumer<Object> events;
     private final Json77 json;
     private final ZoneId zone;
     private final Duration poll;
@@ -83,39 +106,194 @@ public class Jobs {
     private final AtomicLong runs = new AtomicLong();
 
     private final Map<String, Definition> definitions = new LinkedHashMap<>();
+    private final Map<String, DaysOff> daysOff = new ConcurrentHashMap<>();
+    /** The schedules that rows bring with them, read once. */
+    private final Map<String, Schedule> parsed = new ConcurrentHashMap<>();
+    private volatile Instant since;
     private final Map<String, Claim> running = new ConcurrentHashMap<>();
     private final Semaphore wake = new Semaphore(0);
     private volatile Instant virtualNow;
     private volatile boolean started;
     private volatile boolean stopping;
+    private volatile boolean closed;
+    /** The dispatcher took as many jobs as there was room for: a run that ends makes room, and wakes it. */
+    private volatile boolean full;
     private Thread dispatcher;
-    private ScheduledExecutorService timer;
+    ScheduledThreadPoolExecutor timer;   // seen by a test
 
     public Jobs(JobStore store, Settings settings, Events events, Optional<Json77> json) {
+        this(store, settings::get, events::publish, json);
+    }
+
+    private Jobs(JobStore store, Function<String, Optional<String>> settings, Consumer<Object> events, Optional<Json77> json) {
         this.store = store;
         this.settings = settings;
         this.events = events;
         this.json = json.orElseGet(() -> Json77.builder().build());
-        this.zone = settings.get("scheduler.zone").map(ZoneId::of).orElseGet(ZoneId::systemDefault);
-        this.poll = duration("scheduler.poll", "5s");
-        this.lease = duration("scheduler.lease", "1m");
+        this.zone = setting("scheduler.zone", null, text -> text == null ? ZoneId.systemDefault() : ZoneId.of(text.strip()));
+        this.poll = positive("scheduler.poll", "5s");
+        this.lease = positive("scheduler.lease", "1m");
         this.shutdownWait = duration("scheduler.shutdown-wait", "30s");
-        this.maxRunning = Integer.parseInt(settings.get("scheduler.max-running", "100").strip());
-        this.manual = Boolean.parseBoolean(settings.get("scheduler.manual", "false").strip());
+        this.maxRunning = setting("scheduler.max-running", "100", text -> {
+            int max = Integer.parseInt(text.strip());
+            if (max < 1) throw new IllegalArgumentException("at least 1");
+            return max;
+        });
+        this.manual = setting("scheduler.manual", "false", Converters.BOOLEAN.parse());
         if (manual) virtualNow = store.now();
     }
 
-    private Duration duration(String key, String otherwise) {
-        return Schedule.Words.duration(settings.get(key, otherwise));
+    /** A setting that makes no sense stops the start, and says which: a scheduler that quietly runs nothing is worse. */
+    private <T> T setting(String key, String otherwise, Function<String, T> parse) {
+        String text = settings.apply(key).orElse(otherwise);
+        try {
+            return parse.apply(text);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(key + "=" + text + " cannot be used" + (e.getMessage() == null ? "" : ": " + e.getMessage()), e);
+        }
     }
+
+    private Duration duration(String key, String otherwise) {
+        return setting(key, otherwise, text -> {
+            Duration duration = Schedule.Words.duration(text);
+            if (duration.isNegative()) throw new IllegalArgumentException("it is negative");
+            return duration;
+        });
+    }
+
+    private Duration positive(String key, String otherwise) {
+        Duration duration = duration(key, otherwise);
+        if (duration.toMillis() < 1) throw new IllegalStateException(key + "=" + duration + " cannot be used: at least 1ms");
+        return duration;
+    }
+
+    // ------------------------------------------------------------------ without a Summer application
+
+    /**
+     * The scheduler on its own, for a program that is not a Summer application:
+     * <pre>{@code
+     * Jobs jobs = Jobs.builder()
+     *         .database(dataSource)                                   // or leave it out: in memory
+     *         .repeat("purge", "daily 03:00", this::purge)
+     *         .repeat("sync", "every 10m", JobOptions.NONE.retry(3, "30s"), this::sync)
+     *         .oneShot("close-journal", Closure.class, closeJournal)
+     *         .start();
+     * }</pre>
+     * It reads no configuration file. {@link #close} stops it; its threads do not keep the program alive.
+     */
+    public static Builder builder() { return new Builder(); }
+
+    /** @see Jobs#builder() */
+    public static final class Builder {
+        private final Map<String, String> settings = new HashMap<>();
+        private final List<Consumer<Jobs>> jobs = new ArrayList<>();
+        private JobStore store;
+        private Json77 json;
+        private final Map<String, DaysOff> daysOff = new HashMap<>();
+        private Consumer<JobFailed> failures = failed -> { };
+        private Consumer<JobSucceeded> successes = succeeded -> { };
+
+        private Builder() { }
+
+        /** Keeps the jobs in this database, in the table {@code summer_jobs}, created if missing. */
+        public Builder database(DataSource source) { return store(new JdbcJobStore(source, true)); }
+
+        public Builder store(JobStore store) {
+            this.store = store;
+            return this;
+        }
+
+        /** One of the properties that {@link Scheduler} lists: {@code set("scheduler.zone", "Europe/Rome")}. */
+        public Builder set(String property, String value) {
+            if (!property.startsWith("scheduler.")) throw new IllegalArgumentException(property + " is not a property of the scheduler");
+            settings.put(property, value);
+            return this;
+        }
+
+        /** How the data of one-off jobs is written and read. */
+        public Builder json(Json77 json) {
+            this.json = json;
+            return this;
+        }
+
+        /** Called after every run that threw or timed out, beside the log. */
+        public Builder onFailure(Consumer<JobFailed> listener) {
+            failures = listener;
+            return this;
+        }
+
+        /** Called after every run that ended well. */
+        public Builder onSuccess(Consumer<JobSucceeded> listener) {
+            successes = listener;
+            return this;
+        }
+
+        /** Days to leave out: {@code daysOff("holidays", ...)} is for {@code "daily 09:00 except holidays"}. */
+        public Builder daysOff(String name, DaysOff days) {
+            daysOff.put(name, days);
+            return this;
+        }
+
+        /** @param schedule as {@link Schedule} writes it: {@code every 10m}, {@code daily 03:00}, {@code weekly mon 09:00} */
+        public Builder repeat(String name, String schedule, Task action) { return repeat(name, schedule, JobOptions.NONE, action); }
+
+        public Builder repeat(String name, String schedule, JobOptions options, Task action) {
+            if (options.overlapping() && (options.lockName() != null || options.retries() > 0)) {
+                throw new IllegalArgumentException(name + ": overlap goes with neither lock nor retry");
+            }
+            Schedule.parse(schedule);
+            jobs.add(all -> all.repeat(named(name), schedule, options, action));
+            return this;
+        }
+
+        public <D> Builder oneShot(String name, Class<D> data, OneShot<D> job) { return oneShot(name, data, JobOptions.NONE, job); }
+
+        public <D> Builder oneShot(String name, Class<D> data, JobOptions options, OneShot<D> job) {
+            if (options.overlapping() || options.startup()) {
+                throw new IllegalArgumentException(name + ": overlap and atStartup are for repeating jobs");
+            }
+            jobs.add(all -> all.oneShot(named(name), data, options, job));
+            return this;
+        }
+
+        private static String named(String name) {
+            if (name.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,149}")) return name;
+            throw new IllegalArgumentException("'" + name + "' cannot name a job: letters, digits, dots, - and _, at most 150");
+        }
+
+        public Jobs start() {
+            Jobs all = new Jobs(store == null ? new MemoryJobStore() : store, key -> Optional.ofNullable(settings.get(key)), event -> {
+                if (event instanceof JobFailed failed) failures.accept(failed);
+                else if (event instanceof JobSucceeded succeeded) successes.accept(succeeded);
+            }, Optional.ofNullable(json));
+            daysOff.forEach(all::daysOff);
+            for (Consumer<Jobs> job : jobs) job.accept(all);
+            all.start();
+            return all;
+        }
+    }
+
+    /** Stops as an application does: no new runs, and those under way get {@code scheduler.shutdown-wait}. */
+    @Override public void close() { stop(); }
 
     // ------------------------------------------------------------------ control
 
     /** Stops a job from running until {@link #resume}, on every instance, and through restarts if the store keeps them. */
-    public void pause(String name) { setPaused(known(name), true); }
+    public void pause(String name) { control(known(name), draft -> draft.paused = true); }
 
     public void resume(String name) {
-        setPaused(known(name), false);
+        Definition definition = known(name);
+        control(definition, draft -> {
+            draft.paused = false;
+            skipMissed(definition, draft, now());
+        });
+        if (definition.job() != null && definition.options().skipping()) {
+            for (JobRow row : store.rows(name)) {
+                Draft draft = new Draft(row);
+                skipMissed(definition, draft, now());
+                if (draft.revision != row.revision()) store.replace(draft.row());   // if it fails, somebody has just rescheduled it
+            }
+        }
         wake.release();
     }
 
@@ -157,6 +335,15 @@ public class Jobs {
         return out;
     }
 
+    /** What is scheduled for each key of a {@link OneShot}: all of it, so not for a job with millions waiting. */
+    public List<JobEntry> list(String name) {
+        Definition definition = known(name);
+        if (definition.job() == null) throw new IllegalArgumentException(name + " has no keys: list() tells about it");
+        Instant now = now();
+        return store.rows(name).stream().filter(row -> !row.key().isEmpty()).map(row -> new JobEntry(row.key(), row.schedule(), state(row, now),
+                row.due(), row.lastStart(), row.lastEnd(), row.lastError())).toList();
+    }
+
     /**
      * For tests, with {@code scheduler.manual=true}: moves the scheduler's clock forward, running on the way everything that
      * becomes due, one job at a time. {@code advance(Duration.ZERO)} runs what is due already.
@@ -165,29 +352,34 @@ public class Jobs {
         if (!manual) throw new IllegalStateException("advance needs scheduler.manual=true");
         Instant target = virtualNow.plus(by);
         for (int step = 0; step < 1_000_000; step++) {
-            List<Claim> claims = claim(virtualNow, 1);
+            List<String> active = new ArrayList<>();
+            Pass pass = claim(virtualNow, 1, active);
+            List<Claim> claims = pass.claims();
             if (!claims.isEmpty()) {
                 Thread thread = launch(claims.getFirst());
                 join(thread, null);
                 continue;
             }
-            Optional<Instant> next = store.nextDue(active(), virtualNow);
-            if (next.isEmpty() || next.get().isAfter(target)) {
-                virtualNow = target;
-                return;
-            }
-            virtualNow = next.get();
+            if (pass.moved()) continue;
+            Optional<Instant> next = store.nextDue(active, virtualNow);
+            if (next.isPresent() && !next.get().isAfter(target)) virtualNow = next.get();
+            else if (virtualNow.isBefore(target)) virtualNow = target;   // look once more: a lease may have run out by then
+            else return;
         }
         throw new IllegalStateException("advance(" + by + ") did not finish after a million steps");
     }
 
     // ------------------------------------------------------------------ definitions
 
+    void daysOff(String name, DaysOff days) {
+        if (daysOff.put(name, days) != null) throw new IllegalStateException("two days off are named " + name);
+    }
+
     void repeat(String name, String schedule, JobOptions options, Task action) {
-        String written = settings.get("scheduler.jobs." + name + ".schedule", schedule);
+        String written = settings.apply("scheduler.jobs." + name + ".schedule").orElse(schedule);
         Schedule parsed;
         try {
-            parsed = Schedule.parse(written);
+            parsed = Adjusted.bound(Schedule.parse(written), daysOff::get);
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException("scheduler.jobs." + name + ".schedule: " + e.getMessage(), e);
         }
@@ -199,7 +391,7 @@ public class Jobs {
         if (enabled(name)) define(new Definition(name, null, null, job, type, options));
     }
 
-    private boolean enabled(String name) { return Boolean.parseBoolean(settings.get("scheduler.jobs." + name + ".enabled", "true").strip()); }
+    private boolean enabled(String name) { return setting("scheduler.jobs." + name + ".enabled", "true", Converters.BOOLEAN.parse()); }
 
     private void define(Definition definition) {
         if (definitions.put(definition.name(), definition) != null) throw new IllegalStateException("two jobs are named " + definition.name());
@@ -222,12 +414,76 @@ public class Jobs {
             if (!schedule.toString().equals(draft.schedule) || draft.due == null) {
                 draft.schedule = schedule.toString();
                 draft.due = schedule.first(now, zone);
+                draft.planned = null;
                 draft.attempts = 0;
-            } else if (options.skipping() && draft.due.isBefore(now.minus(LATE))) {
-                draft.due = schedule.next(draft.due, now, zone);
+                draft.revision++;   // another instance may be running it by the old schedule: the new time stands
+            } else {
+                skipMissed(definition, draft, now);
             }
             if (options.startup()) draft.requested = true;
         });
+    }
+
+    /** With {@link SkipMissed}, moves a time that has passed on to the next one, unless a run is busy with it. */
+    private void skipMissed(Definition definition, Draft draft, Instant now) {
+        JobRow row = draft.row();
+        if (!definition.options().skipping() || !repeats(definition, row) || row.due() == null || !row.due().isBefore(now.minus(LATE))
+                || !row.free(now)) return;
+        moveOn(definition, draft, now);
+    }
+
+    /** To the next time by the schedule, without a run. */
+    private void moveOn(Definition definition, Draft draft, Instant now) {
+        draft.due = upcoming(definition, draft.row(), true, now);
+        draft.planned = null;
+        draft.attempts = 0;
+        draft.revision++;
+    }
+
+    private static boolean repeats(Definition definition, JobRow row) { return definition.schedule() != null || row.schedule() != null; }
+
+    /** The schedule of a row that repeats: the job's own, or the one given for this key. */
+    private Schedule schedule(Definition definition, JobRow row) {
+        return definition.schedule() != null ? definition.schedule() : schedule(row.schedule());
+    }
+
+    private Schedule schedule(String text) {
+        Schedule known = parsed.get(text);
+        if (known != null) return known;
+        Schedule schedule = Adjusted.bound(Schedule.parse(text), daysOff::get);
+        if (parsed.size() >= REMEMBERED) parsed.clear();
+        parsed.put(text, schedule);
+        return schedule;
+    }
+
+    /**
+     * The next time by the schedule once this row's run has ended. While a retry waits, {@code due} is the retry's time, so the
+     * schedule's own is kept in {@code planned}: the grid of an interval would move with every failure otherwise.
+     */
+    private Instant upcoming(Definition definition, JobRow row, boolean served, Instant now) {
+        if (row.planned() != null) return row.planned().isAfter(now) ? row.planned() : next(definition, row, row.planned(), now);
+        // a run that was asked for beside the schedule leaves its next time alone, unless that passed meanwhile
+        return served || !row.due().isAfter(now) ? next(definition, row, row.due(), now) : row.due();
+    }
+
+    /**
+     * Never throws, since the end of a run must be written whatever happens: if the days off cannot be told, as when they are
+     * the application's and fail, or another version's and unknown here, the job goes on without them. Null if the schedule
+     * itself cannot be read; the job then stops.
+     */
+    private Instant next(Definition definition, JobRow row, Instant due, Instant now) {
+        try {
+            return schedule(definition, row).next(due, now, zone);
+        } catch (RuntimeException e) {
+            LOG.log(Level.ERROR, "the next time of " + definition.name() + " " + row.key() + " is found without its days off", e);
+        }
+        try {
+            Schedule schedule = definition.schedule() != null ? definition.schedule() : Schedule.parse(row.schedule());
+            return (schedule instanceof Adjusted adjusted ? adjusted.withoutDaysOff() : schedule).next(due, now, zone);
+        } catch (RuntimeException e) {
+            LOG.log(Level.ERROR, "the schedule of " + definition.name() + " " + row.key() + " cannot be read: " + row.schedule(), e);
+            return null;
+        }
     }
 
     /** Changes the row with the empty key, creating it first if need be. */
@@ -240,8 +496,6 @@ public class Jobs {
         }
     }
 
-    private void setPaused(Definition definition, boolean paused) { control(definition, draft -> draft.paused = paused); }
-
     // ------------------------------------------------------------------ one-off jobs
 
     JobStore store() { return store; }
@@ -250,15 +504,42 @@ public class Jobs {
     void schedule(JobStore into, String name, Object key, Instant when, Object data) {
         String id = key(key);
         String stored = write(data);
-        Objects.requireNonNull(when, "when");
+        Instant due = time(when);
         for (int tries = 0; ; tries++) {
             Optional<JobRow> row = into.read(name, id);
             Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(name, id));
-            draft.due = when;
+            draft.due = due;
+            draft.schedule = null;
+            draft.planned = null;
             draft.data = stored;
             draft.revision++;
             draft.attempts = 0;
             draft.lastError = null;
+            if (row.isPresent() ? into.replace(draft.row()) : into.insert(draft.row())) break;
+            contended(name, tries);
+        }
+        wake.release();
+    }
+
+    /** Asked for again with the same schedule, only the data changes: an application may say it at every start. */
+    void repeat(JobStore into, String name, Object key, String schedule, Object data) {
+        String id = key(key);
+        String stored = write(data);
+        if (schedule.length() > LONGEST_SCHEDULE) throw new IllegalArgumentException("a schedule is at most " + LONGEST_SCHEDULE + " characters");
+        Schedule wanted = Adjusted.bound(Schedule.parse(schedule), daysOff::get);
+        String written = wanted.toString();
+        for (int tries = 0; ; tries++) {
+            Optional<JobRow> row = into.read(name, id);
+            Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(name, id));
+            draft.data = stored;
+            if (!written.equals(draft.schedule) || draft.due == null) {
+                draft.schedule = written;
+                draft.due = wanted.first(now(), zone);
+                draft.planned = null;
+                draft.revision++;
+                draft.attempts = 0;
+                draft.lastError = null;
+            }
             if (row.isPresent() ? into.replace(draft.row()) : into.insert(draft.row())) break;
             contended(name, tries);
         }
@@ -281,6 +562,8 @@ public class Jobs {
             if (row.isPresent() && row.get().due() != null) return false;
             Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(name, id));
             draft.due = now;
+            draft.schedule = null;
+            draft.planned = null;
             draft.data = stored;
             draft.revision++;
             draft.attempts = 0;
@@ -303,6 +586,8 @@ public class Jobs {
                 // running: keep the row, so that the key stays taken until the run ends
                 Draft draft = new Draft(row.get());
                 draft.due = null;
+                draft.schedule = null;
+                draft.planned = null;
                 draft.revision++;
                 if (into.replace(draft.row())) return true;
             }
@@ -312,7 +597,18 @@ public class Jobs {
 
     Optional<JobState> state(String name, Object key) {
         Instant now = now();
-        return store.read(name, key(key)).map(row -> !row.free(now) ? JobState.RUNNING : row.due() != null ? JobState.WAITING : JobState.FAILED);
+        return store.read(name, key(key)).map(row -> state(row, now));
+    }
+
+    private static JobState state(JobRow row, Instant now) {
+        return !row.free(now) ? JobState.RUNNING : row.due() != null ? JobState.WAITING : JobState.FAILED;
+    }
+
+    /** In milliseconds, as a database keeps it, and never earlier than asked. */
+    private static Instant time(Instant when) {
+        if (when.isAfter(LATEST)) throw new IllegalArgumentException("a job cannot wait until " + when + "; to forget it, cancel it");
+        if (when.isBefore(Instant.EPOCH)) return Instant.EPOCH;
+        return Instant.ofEpochMilli(when.plusNanos(999_999).toEpochMilli());
     }
 
     private static String key(Object key) {
@@ -331,13 +627,17 @@ public class Jobs {
 
     synchronized void start() {
         if (started) return;
+        since = now();
         for (Definition definition : definitions.values()) register(definition);
         started = true;
-        timer = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("summer-jobs-timer").factory());
+        // two threads: a database that does not answer the renewal must not hold up a timeout
+        timer = new ScheduledThreadPoolExecutor(2, Thread.ofPlatform().daemon().name("summer-jobs-timer-", 0).factory());
+        timer.setRemoveOnCancelPolicy(true);   // or each run would leave its alarm behind until the time came
         if (manual) return;
         long beat = Math.max(1, lease.toMillis() / 3);
         timer.scheduleWithFixedDelay(this::renew, beat, beat, TimeUnit.MILLISECONDS);
-        dispatcher = Thread.ofVirtual().name("summer-jobs").start(this::dispatch);
+        // not a virtual thread: jobs that compute without pause would keep it from ever being scheduled
+        dispatcher = Thread.ofPlatform().daemon().name("summer-jobs").start(this::dispatch);
     }
 
     private void dispatch() {
@@ -345,10 +645,17 @@ public class Jobs {
             Duration wait = poll;
             try {
                 Instant now = now();
-                for (Claim claim : claim(now, maxRunning - running.size())) launch(claim);
-                Optional<Instant> next = store.nextDue(active(), now);
+                List<String> active = new ArrayList<>();
+                full = true;   // before counting: a run that ends from here on is one the count may have missed
+                int free = maxRunning - running.size();
+                Pass pass = claim(now, free, active);
+                for (Claim claim : pass.claims()) if (!closed) launch(claim);
+                full = pass.claims().size() >= free;
+                if (pass.more()) continue;
+                if (pass.missed() && wait.compareTo(MISSED) > 0) wait = MISSED;
+                Optional<Instant> next = store.nextDue(active, now);
                 if (next.isPresent() && Duration.between(now, next.get()).compareTo(wait) < 0) wait = Duration.between(now, next.get());
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {   // whatever it was, an application whose jobs silently stopped is worse
                 LOG.log(Level.WARNING, "cannot reach the job store; trying again in " + poll, e);
             }
             try {
@@ -360,74 +667,141 @@ public class Jobs {
         }
     }
 
-    /** The names this instance runs and that are not paused. */
-    private List<String> active() {
-        List<String> names = new ArrayList<>(definitions.keySet());
-        for (JobRow control : store.controls(definitions.keySet())) if (control.paused()) names.remove(control.name());
-        return names;
-    }
+    /**
+     * What one look at the store gave.
+     *
+     * @param more   there was more than could be read at once: look again
+     * @param missed something due went to another instance, or is part of a transaction that is still open: look again soon
+     * @param moved  some went on to their next time without a run
+     */
+    private record Pass(List<Claim> claims, boolean more, boolean missed, boolean moved) { }
 
-    private List<Claim> claim(Instant now, int free) {
-        List<Claim> claims = new ArrayList<>();
-        if (free <= 0) return claims;
+    /** @param active is filled with the names this instance runs and that are not paused */
+    private Pass claim(Instant now, int free, List<String> active) {
         Map<String, JobRow> candidates = new LinkedHashMap<>();
-        List<String> active = new ArrayList<>(definitions.keySet());
+        active.addAll(definitions.keySet());
         for (JobRow control : store.controls(definitions.keySet())) {
             if (control.paused()) active.remove(control.name());
             if (control.requested() && control.free(now)) candidates.put(control.name() + "\n", control);
         }
+        if (free <= 0) return new Pass(List.of(), false, false, false);
         // a backlog waiting for a lock that is held would otherwise fill the batch, and nothing else would get a turn
-        for (Definition definition : definitions.values()) {
-            String lock = definition.options().lockName();
-            if (lock != null && store.read(LOCK, lock).map(row -> !row.free(now)).orElse(false)) active.remove(definition.name());
+        Set<String> locked = locked(now);
+        List<String> ready = new ArrayList<>(active);
+        ready.removeIf(name -> locked.contains(definitions.get(name).options().lockName()));
+        int limit = free + SPARE;
+        List<JobRow> due = new ArrayList<>();
+        // each rank is asked for by itself, so that a long queue of unimportant work cannot hide what is important
+        for (int rank : ready.stream().map(this::rank).distinct().sorted(Comparator.reverseOrder()).toList()) {
+            if (due.size() == limit) break;
+            due.addAll(store.due(ready.stream().filter(name -> rank(name) == rank).toList(), now, limit - due.size()));
         }
-        // more than asked for, since some may be waiting for a lock or be taken by another instance first
-        for (JobRow row : store.due(active, now, free + 50)) candidates.putIfAbsent(row.name() + "\n" + row.key(), row);
-        for (Map.Entry<String, JobRow> candidate : candidates.entrySet()) {
-            if (claims.size() == free || stopping) break;
+        for (JobRow row : due) candidates.putIfAbsent(row.name() + "\n" + row.key(), row);
+        List<Map.Entry<String, JobRow>> ordered = new ArrayList<>(candidates.entrySet());
+        ordered.sort(Comparator.comparing(candidate -> -(long) rank(candidate.getValue().name())));
+
+        boolean moved = false;
+        List<Claim> claims = new ArrayList<>();
+        List<Draft> drafts = new ArrayList<>();
+        List<Claim> wanted = new ArrayList<>();
+        for (Map.Entry<String, JobRow> candidate : ordered) {
+            if (claims.size() + wanted.size() == free || stopping) break;
+            JobRow row = candidate.getValue();
+            Definition definition = definitions.get(row.name());
             Claim running = this.running.get(candidate.getKey());
-            if (running != null && !running.definition.options().overlapping()) continue;   // ours, even if its lease ran out
-            try {
-                claim(candidate.getValue(), now).ifPresent(claims::add);
-            } catch (RuntimeException e) {
-                if (claims.isEmpty()) throw e;
-                break;   // what is claimed already must still be started
+            if (running != null && !definition.options().overlapping()) continue;   // ours, even if its lease ran out
+            if (leftOut(definition, row, now)) {
+                Draft draft = new Draft(row);
+                moveOn(definition, draft, now);
+                drafts.add(draft);
+                wanted.add(null);   // written with the claims, but not one
+                moved = true;
+                continue;
+            }
+            String lock = definition.options().lockName();
+            if (lock == null) {
+                want(definition, row, now, drafts, wanted);
+            } else if (locked.add(lock)) {   // one try for each lock: whether it works or not, it is taken now
+                try {
+                    claimLocked(definition, row, lock, now).ifPresent(claims::add);
+                } catch (RuntimeException e) {
+                    if (claims.isEmpty()) throw e;   // or else what is claimed already must still be started
+                    LOG.log(Level.WARNING, "cannot claim " + row.name() + "; trying again", e);
+                    break;
+                }
             }
         }
-        return claims;
+        boolean missed = false;
+        try {
+            boolean[] won = store.replaceAll(drafts.stream().map(Draft::row).toList());
+            for (int i = 0; i < won.length; i++) {
+                if (!won[i]) missed = true;
+                else if (wanted.get(i) != null) claims.add(wanted.get(i));
+            }
+        } catch (RuntimeException e) {
+            if (claims.isEmpty()) throw e;   // or else what is claimed already must still be started
+            LOG.log(Level.WARNING, "cannot claim jobs; trying again", e);
+            missed = true;
+        }
+        return new Pass(claims, due.size() == limit && (moved || !claims.isEmpty()) && claims.size() < free, missed, moved);
     }
 
-    private Optional<Claim> claim(JobRow row, Instant now) {
-        Definition definition = definitions.get(row.name());
-        boolean overlapping = definition.options().overlapping();
-        String lock = definition.options().lockName();
+    private int rank(String name) { return definitions.get(name).options().rank(); }
+
+    /** A time by the schedule that is not to run: on a day off, or missed while the application was off, with {@link SkipMissed}. */
+    private boolean leftOut(Definition definition, JobRow row, Instant now) {
+        if (row.requested() || row.owner() != null || row.planned() != null || row.due() == null || !repeats(definition, row)) return false;
+        if (definition.job() != null && definition.options().skipping() && row.due().isBefore(since.minus(LATE))) return true;
+        try {
+            return schedule(definition, row) instanceof Adjusted adjusted && adjusted.off(row.due(), zone);
+        } catch (RuntimeException e) {
+            return false;   // it runs, and what is wrong is said when its next time is looked for
+        }
+    }
+
+    /** The locks that are held: on any instance by its row, and by our own runs even if a pause let their lease run out. */
+    private Set<String> locked(Instant now) {
+        Set<String> locked = new HashSet<>();
+        if (definitions.values().stream().allMatch(d -> d.options().lockName() == null)) return locked;
+        for (JobRow row : store.rows(LOCK)) if (!row.free(now)) locked.add(row.key());
+        for (Claim claim : running.values()) if (claim.lock() != null) locked.add(claim.lock());
+        return locked;
+    }
+
+    private Optional<Claim> claimLocked(Definition definition, JobRow row, String lock, Instant now) {
+        List<Draft> drafts = new ArrayList<>();
+        List<Claim> wanted = new ArrayList<>();
+        want(definition, row, now, drafts, wanted);
+        if (wanted.isEmpty() || !lock(lock, wanted.getFirst().owner, now)) return Optional.empty();
+        if (store.replaceAll(List.of(drafts.getFirst().row()))[0]) return Optional.of(wanted.getFirst());
+        unlock(lock, wanted.getFirst().owner);
+        return Optional.empty();
+    }
+
+    /** Adds the claim of this row and what must be written for it to hold, unless its runs keep dying. */
+    private void want(Definition definition, JobRow row, Instant now, List<Draft> drafts, List<Claim> wanted) {
         String owner = instance + "/" + runs.incrementAndGet();
         boolean scheduled = row.due() != null && !row.due().isAfter(now);
-        if (lock != null && !lock(lock, owner, now)) return Optional.empty();
         Draft draft = new Draft(row);
         draft.requested = false;
         draft.lastStart = now;
-        if (overlapping) {
+        if (definition.options().overlapping()) {
             // nothing holds the row: the next time is set now, and the run is on its own
-            if (scheduled) draft.due = definition.schedule().next(row.due(), now, zone);
+            if (scheduled) draft.due = next(definition, row, row.due(), now);
         } else {
             if (row.owner() != null) {
                 // the run that held it never ended: its instance died, perhaps because of this very job
                 draft.attempts = row.attempts() + 1;
                 if (draft.attempts > DEATHS + definition.options().retries()) {
                     giveUp(definition, row, draft, now);
-                    if (lock != null) unlock(lock, owner);
-                    return Optional.empty();
+                    return;
                 }
             }
             draft.owner = owner;
             draft.leaseUntil = now.plus(lease);
         }
-        if (!store.replace(draft.row())) {
-            if (lock != null) unlock(lock, owner);
-            return Optional.empty();
-        }
-        return Optional.of(new Claim(definition, row.key(), owner, row.revision(), scheduled, row.data()));
+        drafts.add(draft);
+        wanted.add(new Claim(definition, owner, scheduled, draft.row().next(), System.nanoTime() + lease.toNanos()));
     }
 
     private void giveUp(Definition definition, JobRow row, Draft draft, Instant now) {
@@ -435,10 +809,11 @@ public class Jobs {
         draft.leaseUntil = null;
         draft.lastEnd = now;
         draft.lastError = "given up: " + (draft.attempts - 1) + " runs in a row never ended";
-        if (definition.job() != null) {
+        if (!repeats(definition, row)) {
             draft.due = null;
         } else {
-            draft.due = definition.schedule().next(row.due() == null ? now : row.due(), now, zone);
+            draft.due = upcoming(definition, row, true, now);
+            draft.planned = null;
             draft.attempts = 0;
         }
         if (store.replace(draft.row())) {
@@ -481,7 +856,7 @@ public class Jobs {
 
     private void execute(Claim claim) {
         Duration limit = claim.definition.options().limit();
-        ScheduledFuture<?> alarm = limit == null ? null : timer.schedule(() -> {
+        ScheduledFuture<?> alarm = limit == null || limit.compareTo(LONGEST_LIMIT) > 0 ? null : timer.schedule(() -> {
             synchronized (claim) {
                 if (claim.done) return;
                 claim.timedOut = true;
@@ -489,6 +864,7 @@ public class Jobs {
             }
         }, limit.toNanos(), TimeUnit.NANOSECONDS);
         Throwable failure = null;
+        long began = System.nanoTime();
         try {
             ScopedValue.where(Run.CURRENT, () -> !claim.lost && holds(claim)).call(() -> {
                 RequestScope.run(() -> invoke(claim));
@@ -503,13 +879,15 @@ public class Jobs {
         }
         if (alarm != null) alarm.cancel(false);
         if (claim.timedOut) failure = new IllegalStateException("timed out after " + limit, failure);
+        boolean look = true;
         try {
-            finish(claim, failure);
-        } catch (RuntimeException e) {
+            look = finish(claim, failure, Duration.ofNanos(System.nanoTime() - began));
+        } catch (Throwable e) {
             LOG.log(Level.ERROR, "cannot record the end of " + claim.definition.name() + "; it runs again when its lease ends", e);
         } finally {
             running.remove(runningId(claim));
-            wake.release();
+            // a job that is done and gone changes nothing for the others, unless they waited for its place or its lock
+            if (look || full || claim.lock() != null) wake.release();
         }
     }
 
@@ -526,100 +904,195 @@ public class Jobs {
 
     private boolean holds(Claim claim) {
         if (claim.definition.options().overlapping()) return true;
-        return store.read(claim.definition.name(), claim.key).map(row -> claim.owner.equals(row.owner())).orElse(false);
-    }
-
-    private void finish(Claim claim, Throwable failure) {
-        Definition definition = claim.definition;
-        JobOptions options = definition.options();
-        String lock = options.lockName();
         try {
-            while (true) {
-                Optional<JobRow> stored = store.read(definition.name(), claim.key);
-                if (stored.isEmpty()) return;
-                JobRow row = stored.get();
-                Draft draft = new Draft(row);
-                Instant now = now();
-                if (!options.overlapping()) {
-                    if (!claim.owner.equals(row.owner())) {
-                        LOG.log(Level.WARNING, "{0} was taken over while it ran here: nothing is recorded", definition.name());
-                        return;
-                    }
-                    draft.owner = null;
-                    draft.leaseUntil = null;
-                }
-                draft.lastEnd = now;
-                boolean retry = false;
-                if (claim.abandoned && failure != null) {
-                    // shutting down cut it short: leave it as it was, to run again
-                    if (!claim.scheduled) draft.requested = true;
-                } else if (row.revision() != claim.revision) {
-                    // rescheduled or cancelled while it ran: the new time stands
-                    if (definition.job() != null && row.due() == null) {
-                        if (store.delete(row)) return;
-                        continue;
-                    }
-                } else if (failure == null) {
-                    draft.attempts = 0;
-                    draft.lastError = null;
-                    if (definition.job() != null) {
-                        if (store.delete(row)) return;
-                        continue;
-                    }
-                    if (!options.overlapping() && claim.scheduled) draft.due = definition.schedule().next(row.due(), now, zone);
-                } else {
-                    draft.attempts = row.attempts() + 1;
-                    draft.lastError = message(failure);
-                    Instant again = draft.attempts > options.retries() ? null
-                            : now.plus(options.retryAfter().multipliedBy(1L << Math.min(draft.attempts - 1, 20)));
-                    retry = again != null;
-                    if (definition.job() != null) {
-                        draft.due = again;
-                    } else if (!options.overlapping()) {
-                        Instant next = claim.scheduled ? definition.schedule().next(row.due(), now, zone) : row.due();
-                        retry = again != null && again.isBefore(next);
-                        draft.due = retry ? again : next;
-                        if (!retry) draft.attempts = 0;
-                    }
-                }
-                if (store.replace(draft.row())) {
-                    if (failure != null && !claim.abandoned) failed(claim, row.attempts() + 1, failure, retry);
-                    return;
-                }
-                if (options.overlapping()) return;   // only the record of the last run: another run wrote first
-            }
-        } finally {
-            if (lock != null) unlock(lock, claim.owner);
+            return owns(claim, claim.definition.name(), claim.key) && (claim.lock() == null || owns(claim, LOCK, claim.lock()));
+        } catch (RuntimeException e) {
+            // the store does not answer: nobody can have taken it before the lease ends
+            return claim.heldUntil - System.nanoTime() > 0;
         }
     }
 
-    private void failed(Claim claim, int attempt, Throwable failure, boolean retry) {
-        String what = claim.definition.name() + (claim.key.isEmpty() ? "" : " [" + claim.key + "]");
-        LOG.log(retry ? Level.WARNING : Level.ERROR, "job " + what + " failed, attempt " + attempt + (retry ? ", will retry" : ""), failure);
-        events.publish(new JobFailed(claim.definition.name(), claim.key, attempt, failure, retry));
+    private boolean owns(Claim claim, String name, String key) {
+        return store.read(name, key).map(row -> claim.owner.equals(row.owner())).orElse(false);
     }
 
-    private static String message(Throwable failure) {
-        String text = failure.getClass().getSimpleName() + (failure.getMessage() == null ? "" : ": " + failure.getMessage());
-        return text.length() > 1000 ? text.substring(0, 1000) : text;
+    /**
+     * Records the end of a run, for as long as it takes: if the database is away, a job that did its work would be done again
+     * otherwise. True if the row is still there, and so may be due.
+     */
+    private boolean finish(Claim claim, Throwable failure, Duration took) {
+        long pause = 100;
+        End end = null;
+        for (int tries = 1; ; tries++) {
+            try {
+                if (end == null) end = record(claim, tries == 1 ? claim.row : null, failure);
+                if (claim.lock() != null) unlock(claim.lock(), claim.owner);
+                tell(claim, end, failure, took);   // last: a slow listener keeps neither the row nor the lock
+                return end.stays();
+            } catch (RuntimeException e) {
+                if (manual || claim.abandoned) throw e;
+                if (tries % 10 == 1) LOG.log(Level.WARNING, "cannot record the end of " + claim.definition.name() + " yet; trying on", e);
+                try {
+                    Thread.sleep(pause);
+                } catch (InterruptedException interrupted) {
+                    throw e;
+                }
+                pause = Math.min(pause * 2, 2000);
+            }
+        }
+    }
+
+    /** How a run's end was written. {@code attempt} is 0 if it is not to be told: it was cut short, or is no longer ours. */
+    private record End(boolean stays, int attempt, boolean retry) { }
+
+    /** @param known the row as we last saw it, or null to read it; if it has changed since, the write fails and it is read */
+    private End record(Claim claim, JobRow known, Throwable failure) {
+        Definition definition = claim.definition;
+        JobOptions options = definition.options();
+        while (true) {
+            JobRow row = known != null ? known : store.read(definition.name(), claim.key).orElse(null);
+            known = null;
+            if (row == null) return new End(false, 0, false);
+            Draft draft = new Draft(row);
+            Instant now = now();
+            if (!options.overlapping()) {
+                if (!claim.owner.equals(row.owner())) {
+                    LOG.log(Level.WARNING, "{0} was taken over while it ran here: nothing is recorded", definition.name());
+                    return new End(true, 0, false);
+                }
+                draft.owner = null;
+                draft.leaseUntil = null;
+            }
+            draft.lastEnd = now;
+            boolean abandoned = claim.abandoned && failure != null;
+            boolean retry = false;
+            boolean repeats = repeats(definition, row);
+            int attempt = abandoned ? 0 : row.attempts() + 1;
+            if (row.revision() != claim.revision) {
+                // rescheduled or cancelled while it ran: the new time stands
+                if (definition.job() != null && row.due() == null) {
+                    if (store.delete(row)) return new End(false, attempt, false);
+                    continue;
+                }
+                if (definition.job() == null) draft.lastError = failure == null ? null : message(failure);
+            } else if (abandoned) {
+                // shutting down cut it short: leave it as it was, to run again
+                if (!claim.scheduled) draft.requested = true;
+            } else if (failure == null) {
+                draft.attempts = 0;
+                draft.lastError = null;
+                if (!repeats) {
+                    if (store.delete(row)) return new End(false, attempt, false);
+                    continue;
+                }
+                if (!options.overlapping()) {
+                    draft.due = upcoming(definition, row, claim.scheduled, now);
+                    draft.planned = null;
+                    if (draft.due == null) draft.lastError = UNREADABLE;
+                }
+            } else {
+                draft.attempts = row.attempts() + 1;
+                draft.lastError = message(failure);
+                Instant again = draft.attempts > options.retries() ? null
+                        : now.plus(options.retryAfter().multipliedBy(1L << Math.min(draft.attempts - 1, 20)));
+                retry = again != null;
+                if (!repeats) {
+                    draft.due = again;
+                } else if (!options.overlapping()) {
+                    Instant next = upcoming(definition, row, claim.scheduled, now);
+                    retry = again != null && next != null && again.isBefore(next);
+                    draft.due = retry ? again : next;
+                    draft.planned = retry ? next : null;
+                    if (!retry) draft.attempts = 0;
+                }
+            }
+            // of an overlapping job this is only the record of the last run: if another wrote first, that one stands
+            if (store.replace(draft.row()) || options.overlapping()) return new End(true, attempt, retry);
+        }
+    }
+
+    private void tell(Claim claim, End end, Throwable failure, Duration took) {
+        if (end.attempt() == 0) return;
+        String name = claim.definition.name();
+        if (failure != null) {
+            String what = "job " + name + (claim.key.isEmpty() ? "" : " [" + claim.key + "]") + " failed, attempt " + end.attempt();
+            try {
+                LOG.log(end.retry() ? Level.WARNING : Level.ERROR, what + (end.retry() ? ", will retry" : ""), failure);
+            } catch (RuntimeException e) {   // an exception that cannot be printed
+                LOG.log(Level.ERROR, what + ": " + message(failure));
+            }
+        }
+        try {
+            events.accept(failure == null ? new JobSucceeded(name, claim.key, end.attempt(), took)
+                    : new JobFailed(name, claim.key, end.attempt(), failure, end.retry()));
+        } catch (Throwable e) {   // the listener's trouble, not the job's: its state is written
+            LOG.log(Level.ERROR, "a listener for the end of " + name + " threw", e);
+        }
+    }
+
+    /** What the row keeps. It must fit and be text a database takes, or the end of the run could never be written. */
+    static String message(Throwable failure) {
+        String text = failure.getClass().getSimpleName();
+        try {
+            if (failure.getMessage() != null) text += ": " + failure.getMessage();
+        } catch (RuntimeException | StackOverflowError e) {
+            text += " (its message cannot be read)";
+        }
+        StringBuilder out = new StringBuilder(Math.min(text.length(), 1000));
+        for (int i = 0; i < text.length(); ) {
+            int c = text.codePointAt(i);   // half a surrogate pair comes back alone
+            i += Character.charCount(c);
+            if (c == 0 || c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE) c = '?';
+            if (out.length() + Character.charCount(c) > 1000) break;
+            out.appendCodePoint(c);
+        }
+        return out.toString();
     }
 
     /** Extends the leases of the runs under way. */
     private void renew() {
-        for (Claim claim : running.values()) {
-            if (claim.definition.options().overlapping()) continue;
-            try {
-                // a run that has just ended gave the row up itself
-                if (!extend(claim.definition.name(), claim.key, claim.owner) && !claim.done) {
-                    claim.lost = true;
-                    LOG.log(Level.WARNING, "the lease of {0} was lost: another instance may run it", claim.definition.name());
-                }
-                String lock = claim.definition.options().lockName();
-                if (lock != null) extend(LOCK, lock, claim.owner);
-            } catch (RuntimeException e) {
-                LOG.log(Level.WARNING, "cannot renew the lease of " + claim.definition.name(), e);
+        long until = System.nanoTime() + lease.toNanos();
+        Map<Claim, JobRow> rows = new LinkedHashMap<>();
+        try {
+            for (Claim claim : running.values()) {
+                if (claim.definition.options().overlapping() || claim.done) continue;
+                store.read(claim.definition.name(), claim.key).filter(row -> claim.owner.equals(row.owner())).ifPresent(row -> rows.put(claim, row));
+                if (!rows.containsKey(claim)) lost(claim);
             }
+            Instant leaseUntil = now().plus(lease);
+            List<Claim> claims = new ArrayList<>(rows.keySet());
+            boolean[] written = store.replaceAll(rows.values().stream().map(row -> {
+                Draft draft = new Draft(row);
+                draft.leaseUntil = leaseUntil;
+                return draft.row();
+            }).toList());
+            for (int i = 0; i < written.length; i++) if (written[i]) renewed(claims.get(i), until);
+            for (int i = 0; i < written.length; i++) if (!written[i]) renew(claims.get(i));
+        } catch (Throwable e) {   // thrown on, it would end the renewals for good
+            LOG.log(Level.WARNING, "cannot renew the leases of the running jobs", e);
         }
+    }
+
+    /** One whose row changed just then, or is part of somebody's open transaction. */
+    private void renew(Claim claim) {
+        long until = System.nanoTime() + lease.toNanos();
+        try {
+            if (extend(claim.definition.name(), claim.key, claim.owner)) renewed(claim, until);
+            else lost(claim);
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, "cannot renew the lease of " + claim.definition.name(), e);
+        }
+    }
+
+    private void renewed(Claim claim, long until) {
+        if (claim.lock() == null || extend(LOCK, claim.lock(), claim.owner)) claim.heldUntil = until;
+        else lost(claim);
+    }
+
+    private void lost(Claim claim) {
+        if (claim.done || claim.lost) return;   // a run that has just ended gave the row up itself
+        claim.lost = true;
+        LOG.log(Level.WARNING, "the lease of {0} was lost: another instance may run it", claim.definition.name());
     }
 
     private boolean extend(String name, String key, String owner) {
@@ -638,6 +1111,7 @@ public class Jobs {
         stopping = true;
         wake.release();
         if (dispatcher != null) join(dispatcher, Duration.ofSeconds(5));
+        closed = true;
         Instant deadline = Instant.now().plus(shutdownWait);
         for (Claim claim : running.values()) join(claim.thread, Duration.between(Instant.now(), deadline));
         for (Claim claim : running.values()) {

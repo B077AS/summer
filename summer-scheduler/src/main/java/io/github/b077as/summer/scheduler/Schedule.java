@@ -2,6 +2,7 @@ package io.github.b077as.summer.scheduler;
 
 import io.github.b077as.summer.core.Converters;
 
+import java.time.DateTimeException;
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
@@ -12,6 +13,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.time.zone.ZoneOffsetTransition;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
@@ -28,12 +30,17 @@ import java.util.TreeSet;
  * monthly 1 00:00                  monthly last 23:00
  * cron 0 30 2 ? * MON#1
  * </pre>
+ * Each may end with a time zone of its own, and with {@link DaysOff} to leave out:
+ * <pre>
+ * daily 09:00 in America/New_York
+ * weekly mon,fri 09:00 in Europe/Rome except italian-holidays,company-closed
+ * </pre>
  * {@link #parse} reads it and {@code toString} writes it back in one canonical spelling.
  * <p>
  * Calendar times are wall-clock times in a zone. A time that a clock change skips runs at the moment of the change; a time it
- * repeats runs the first time only.
+ * repeats runs the first time only. Intervals, and cron for every hour, go by elapsed time instead.
  */
-public sealed interface Schedule permits Interval, Calendar, CronSchedule {
+public sealed interface Schedule permits Interval, Calendar, CronSchedule, Adjusted {
 
     /** When a job that has never run is first due. */
     Instant first(Instant now, ZoneId zone);
@@ -47,8 +54,20 @@ public sealed interface Schedule permits Interval, Calendar, CronSchedule {
     /** @throws IllegalArgumentException with a message saying what is wrong */
     static Schedule parse(String text) {
         String[] words = text.strip().split("\\s+");
-        String kind = words[0].toLowerCase(Locale.ROOT);
-        return switch (kind) {
+        ZoneId zone = null;
+        List<String> except = List.of();
+        for (int left = words.length - 2; left > 0; left -= 2) {
+            if (words[left].equalsIgnoreCase("except") && except.isEmpty() && zone == null) except = Words.names(words[left + 1]);
+            else if (words[left].equalsIgnoreCase("in") && zone == null) zone = Words.zone(words[left + 1]);
+            else break;
+            words = Arrays.copyOf(words, left);
+        }
+        Schedule base = parse(words, text);
+        return zone == null && except.isEmpty() ? base : new Adjusted(base, zone, except, null);
+    }
+
+    private static Schedule parse(String[] words, String text) {
+        return switch (words[0].toLowerCase(Locale.ROOT)) {
             case "every" -> Interval.parse(words);
             case "daily" -> {
                 Words.expect(words, 2, "daily 03:00");
@@ -81,6 +100,22 @@ public sealed interface Schedule permits Interval, Calendar, CronSchedule {
 
         static void expect(String[] words, int count, String example) {
             if (words.length != count) throw new IllegalArgumentException("'" + String.join(" ", words) + "' should look like '" + example + "'");
+        }
+
+        static ZoneId zone(String text) {
+            try {
+                return ZoneId.of(text);
+            } catch (DateTimeException e) {
+                throw new IllegalArgumentException("'" + text + "' is not a time zone: write one like Europe/Rome");
+            }
+        }
+
+        static List<String> names(String text) {
+            List<String> names = List.of(text.toLowerCase(Locale.ROOT).split(",", -1));
+            for (String name : names) {
+                if (!name.matches("[a-z0-9][a-z0-9-]*")) throw new IllegalArgumentException("'" + name + "' cannot name days off: letters, digits and -");
+            }
+            return names;
         }
 
         static LocalTime time(String text) {

@@ -4,7 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 
 /**
- * The ways to say when a one-off job runs. A {@link OneShot} has them; {@link OneShot#with} gives the same ones inside a
+ * The ways to say when a job with data runs. A {@link OneShot} has them; {@link OneShot#with} gives the same ones inside a
  * transaction of yours.
  */
 public interface Later<D> {
@@ -18,6 +18,15 @@ public interface Later<D> {
     /** Runs as soon as possible. False, and nothing changes, if this key is already waiting or running. */
     boolean now(Object key, D data);
 
-    /** Forgets the waiting or failed run of this key. A run under way is not stopped, but will not be retried. */
+    /**
+     * Runs again and again for this key, by a schedule written as {@link Schedule} says, in place of what this key had:
+     * {@code report.repeat(customer.id(), "daily 08:00 in Europe/Rome", data)}. Asked for again with the same schedule, it keeps
+     * its next time and only takes the new data. It goes on until {@link #cancel}.
+     *
+     * @throws IllegalArgumentException if the schedule makes no sense, with a message that says why
+     */
+    void repeat(Object key, String schedule, D data);
+
+    /** Forgets what is waiting, repeating or failed for this key. A run under way is not stopped, but will not be retried. */
     boolean cancel(Object key);
 }

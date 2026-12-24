@@ -19,6 +19,7 @@ final class Draft {
     String lastError;
     Instant lastStart;
     Instant lastEnd;
+    Instant planned;
 
     Draft(String name, String key) {
         this.name = name;
@@ -42,10 +43,11 @@ final class Draft {
         lastError = r.lastError();
         lastStart = r.lastStart();
         lastEnd = r.lastEnd();
+        planned = r.planned();
     }
 
     JobRow row() {
         return new JobRow(name, key, due, schedule, data, paused, requested, owner, leaseUntil, version, revision, attempts,
-                lastError, lastStart, lastEnd);
+                lastError, lastStart, lastEnd, planned);
     }
 }

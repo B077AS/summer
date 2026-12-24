@@ -17,7 +17,8 @@ import java.util.Optional;
  * closeJournal.at(pemId, deadline, new Closure(pemId));
  * }</pre>
  *
- * The key says what the run is about: there is at most one waiting and one running per key. The data is stored as JSON.
+ * The key says what the run is about: there is at most one waiting and one running per key. {@link #repeat} makes a key
+ * run again and again, each by a schedule of its own. The data is stored as JSON.
  */
 public abstract class OneShot<D> implements Later<D> {
     private Jobs jobs;
@@ -32,6 +33,8 @@ public abstract class OneShot<D> implements Later<D> {
     @Override public final void in(Object key, Duration delay, D data) { at(key, jobs().now().plus(delay), data); }
 
     @Override public final boolean now(Object key, D data) { return jobs().scheduleNow(jobs().store(), name, key, data); }
+
+    @Override public final void repeat(Object key, String schedule, D data) { jobs().repeat(jobs().store(), name, key, schedule, data); }
 
     @Override public final boolean cancel(Object key) { return jobs().cancel(jobs().store(), name, key); }
 
@@ -50,6 +53,8 @@ public abstract class OneShot<D> implements Later<D> {
             @Override public void in(Object key, Duration delay, D data) { at(key, jobs.now().plus(delay), data); }
 
             @Override public boolean now(Object key, D data) { return jobs.scheduleNow(joined, name, key, data); }
+
+            @Override public void repeat(Object key, String schedule, D data) { jobs.repeat(joined, name, key, schedule, data); }
 
             @Override public boolean cancel(Object key) { return jobs.cancel(joined, name, key); }
         };

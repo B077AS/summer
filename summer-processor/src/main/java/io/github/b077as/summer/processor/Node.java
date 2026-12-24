@@ -70,6 +70,8 @@ final class Node {
     final List<ExecutableElement> listeners = new ArrayList<>();
     /** For the job runner: what it registers. */
     final List<ScheduledJobs.Found> jobs = new ArrayList<>();
+    /** For the job runner: the components that say which days are off. */
+    final List<Node> daysOff = new ArrayList<>();
     /** For the router: the controllers whose routes it serves. For the job runner: the components with jobs. */
     final List<Node> controllers = new ArrayList<>();
     /** For the router: what its registrations call besides the controllers, so built before it. */

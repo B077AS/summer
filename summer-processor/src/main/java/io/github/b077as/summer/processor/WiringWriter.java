@@ -258,6 +258,11 @@ final class WiringWriter {
 
     /** Lists the jobs with the runner, then has it start once everything else has. */
     private void jobs(Node runner) {
+        for (Node days : runner.daysOff) {   // first: the schedules name them
+            String condition = condition(days);
+            methods.append(condition.isEmpty() ? "        " : "        if (" + condition + ") ").append("component.daysOff(")
+                    .append(quote(ScheduledJobs.daysOffName(days.typeElement))).append(", ").append(days.field).append(");\n");
+        }
         for (ScheduledJobs.Found job : runner.jobs) {
             String condition = condition(job.component());
             methods.append(condition.isEmpty() ? "        " : "        if (" + condition + ") ");

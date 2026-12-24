@@ -32,6 +32,16 @@ public interface JobStore {
     /** Writes the row if the stored one still has {@code row.version()}, and raises the version. */
     boolean replace(JobRow row);
 
+    /**
+     * {@link #replace} for each of these rows, all different; says which were written. Unlike {@code replace} it does not wait for
+     * somebody else's transaction: a row that one holds counts as not written.
+     */
+    default boolean[] replaceAll(List<JobRow> rows) {
+        boolean[] written = new boolean[rows.size()];
+        for (int i = 0; i < written.length; i++) written[i] = replace(rows.get(i));
+        return written;
+    }
+
     /** Deletes the row if it still has {@code row.version()}. */
     boolean delete(JobRow row);
 

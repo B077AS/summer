@@ -143,6 +143,35 @@ class SchedulerTest {
         oneShot.in(data, Duration.ofMinutes(30), data);
     }
 
+    private static final String CLOSED = IMPORTS + "@Component public class CompanyClosed implements DaysOff {"
+            + " public boolean includes(java.time.LocalDate day) { return day.getDayOfWeek() == MONDAY; } }";
+
+    private static final String SHOP = IMPORTS + "@Component public class Shop { private final Log log;"
+            + " public Shop(Log log) { this.log = log; }"
+            + " @Daily(\"09:00\") @Except(CompanyClosed.class) @Priority(Priority.HIGH) void open() { log.add(\"open\"); }"
+            + " @On void done(JobSucceeded e) { log.add(\"done:\" + e.name() + e.key()); } }";
+
+    private static final String REPORT = IMPORTS + "@Job(\"report\") @SkipMissed @Priority(Priority.LOW) public class Report extends OneShot<String> {"
+            + " private final Log log;"
+            + " public Report(Log log) { this.log = log; }"
+            + " public void run(String customer) { log.add(\"report:\" + customer); } }";
+
+    @SuppressWarnings("unchecked")
+    @Test void daysOffPrioritiesSuccessAndASchedulePerCustomer() throws Exception {
+        Compile compiled = new Compile(dir.resolve("shop")).sources("t", IMPORTS + "@App @Use(Scheduler.class) public class Main { }",
+                LOG, CLOSED, SHOP, REPORT).expectSuccess();
+        try (Container app = compiled.app("t.MainWiring").property("scheduler.manual", "true").property("scheduler.zone", "UTC").start()) {
+            Jobs jobs = app.get(Jobs.class);
+            assertTrue(jobs.list().stream().anyMatch(j -> "daily 09:00 except company-closed".equals(j.schedule())), jobs.list().toString());
+            ((OneShot<String>) app.get(compiled.type("t.Report"))).repeat("ann", "weekly wed 10:00 in Europe/Rome except company-closed", "ann");
+            jobs.advance(Duration.ofDays(14));
+            String log = (String) compiled.value(app, "t.Log");
+            assertEquals(12, Pattern.compile("(^| )open").matcher(log).results().count(), "two Mondays are left out: " + log);
+            assertEquals(12, Pattern.compile("done:shop.open").matcher(log).results().count(), log);
+            assertEquals(2, Pattern.compile("report:ann done:reportann").matcher(log).results().count(), log);
+        }
+    }
+
     private void fails(String message, String... sources) throws IOException {
         List<String> all = new ArrayList<>(List.of(IMPORTS + "@App @Use(Scheduler.class) public class Main { }"));
         for (String source : sources) all.add(IMPORTS + source);
@@ -164,6 +193,10 @@ class SchedulerTest {
         fails("does nothing without a schedule", job("@Retry(times = 3)"));
         fails("@Overlap and @Lock do not go together", job("@Every(\"1h\") @Overlap @Lock(\"x\")"));
         fails("'soon' is not a duration", job("@Every(\"1h\") @Timeout(\"soon\")"));
+        fails("Closed is not a @Component", job("@Daily(\"09:00\") @Except(Closed.class)"),
+                "public class Closed implements DaysOff { public boolean includes(java.time.LocalDate day) { return false; } }");
+        fails("@Except names no days off", job("@Daily(\"09:00\") @Except({})"));
+        fails("does nothing without a schedule", job("@Priority(Priority.HIGH)"));
         fails("cannot name a job", job("@Every(\"1h\") @Job(\"a b\")"));
         fails("takes no parameters", "@Component public class J { @Every(\"1h\") void run(int n) { } }");
         fails("make it public", "@Component public class J { @Every(\"1h\") private void run() { } }");

@@ -1,3 +1,4 @@
 [
-  {"name": "io.github.b077as.summer.scheduler.JobInfo", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true}
+  {"name": "io.github.b077as.summer.scheduler.JobInfo", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true},
+  {"name": "io.github.b077as.summer.scheduler.JobEntry", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true}
 ]

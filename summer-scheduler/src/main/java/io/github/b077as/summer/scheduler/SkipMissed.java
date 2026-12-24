@@ -5,9 +5,10 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
-/** A time that passed while the application was off is left out. Without it the job runs once at start. */
+/** A time that passed while the application was off is left out. Without it the job runs once at start. On a {@link OneShot}
+ * it goes for what {@link Later#repeat repeats}. */
 @Retention(RetentionPolicy.CLASS)
-@Target({ElementType.METHOD})
+@Target({ElementType.TYPE, ElementType.METHOD})
 public @interface SkipMissed {
 
 }

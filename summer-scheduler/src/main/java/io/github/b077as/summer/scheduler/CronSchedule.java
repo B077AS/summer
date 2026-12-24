@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.zone.ZoneOffsetTransition;
 import java.util.List;
 import java.util.Locale;
 
@@ -20,8 +21,9 @@ record CronSchedule(String text, long seconds, long minutes, long hours, long mo
                     long weekdays, int nth, boolean lastWeekday) implements Schedule {
     private static final List<String> MONTHS = List.of("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC");
     private static final List<String> WEEKDAYS = List.of("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN");
-    /** Long enough for 29 February to come round, even across a century that has none. */
-    private static final int DAYS_SEARCHED = 366 * 9;
+    /** Long enough for 29 February to fall on a given weekday, even across a century that has none. */
+    private static final int DAYS_SEARCHED = 366 * 41;
+    private static final long EVERY_HOUR = (1L << 24) - 1;
 
     static CronSchedule parse(String[] words) {
         String text = String.join(" ", words).substring(words[0].length()).strip();
@@ -113,7 +115,24 @@ record CronSchedule(String text, long seconds, long minutes, long hours, long mo
 
     @Override public Instant next(Instant due, Instant now, ZoneId zone) { return after(due.isAfter(now) ? due : now, zone); }
 
+    /**
+     * A schedule for certain hours goes by what the clock shows. One for every hour means "every so many minutes", so it goes
+     * by elapsed time: it neither falls silent in the hour that comes twice nor runs for the one that is skipped.
+     */
     private Instant after(Instant after, ZoneId zone) {
+        if (hours != EVERY_HOUR) return search(after, zone);
+        Instant start = after;   // the zone's offset is the same from here to the next change
+        Instant from = after;
+        while (true) {
+            ZoneOffsetTransition change = zone.getRules().nextTransition(start);
+            Instant at = search(from, zone.getRules().getOffset(start));
+            if (change == null || at.isBefore(change.getInstant())) return at;
+            start = change.getInstant();
+            from = start.minusNanos(1);   // the moment of the change itself counts
+        }
+    }
+
+    private Instant search(Instant after, ZoneId zone) {
         LocalDate today = LocalDate.ofInstant(after, zone);
         // times of day this long before "now" cannot be in the future, whatever a clock change does
         int earliest = LocalTime.ofInstant(after, zone).toSecondOfDay() - 2 * 3600;

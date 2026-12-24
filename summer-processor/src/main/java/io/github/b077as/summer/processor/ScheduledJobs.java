@@ -5,16 +5,19 @@ import io.github.b077as.summer.scheduler.AtStartup;
 import io.github.b077as.summer.scheduler.Cron;
 import io.github.b077as.summer.scheduler.Daily;
 import io.github.b077as.summer.scheduler.Every;
+import io.github.b077as.summer.scheduler.Except;
 import io.github.b077as.summer.scheduler.Job;
 import io.github.b077as.summer.scheduler.Lock;
 import io.github.b077as.summer.scheduler.Monthly;
 import io.github.b077as.summer.scheduler.Overlap;
+import io.github.b077as.summer.scheduler.Priority;
 import io.github.b077as.summer.scheduler.Retry;
 import io.github.b077as.summer.scheduler.Schedule;
 import io.github.b077as.summer.scheduler.SkipMissed;
 import io.github.b077as.summer.scheduler.Timeout;
 import io.github.b077as.summer.scheduler.Weekly;
 
+import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
@@ -37,7 +40,7 @@ final class ScheduledJobs {
     static final String PACKAGE = "io.github.b077as.summer.scheduler.";
     static final List<Class<? extends Annotation>> SCHEDULES = List.of(Every.class, Daily.class, Weekly.class, Monthly.class, Cron.class);
     static final List<Class<? extends Annotation>> BESIDE = List.of(Overlap.class, Lock.class, Retry.class, Timeout.class,
-            SkipMissed.class, AtStartup.class, Job.class);
+            SkipMissed.class, AtStartup.class, Job.class, Except.class, Priority.class);
 
     /** One job as the wiring registers it. {@code method} is null for a one-off job, {@code data} for a repeating one. */
     record Found(Node component, ExecutableElement method, TypeMirror data, String name, String schedule, String options) { }
@@ -120,7 +123,7 @@ final class ScheduledJobs {
         }
         String schedule;
         try {
-            schedule = Schedule.parse(written.getFirst()).toString();
+            schedule = Schedule.parse(written.getFirst() + except(graph, m)).toString();
         } catch (IllegalArgumentException e) {
             graph.error(m, e.getMessage());
             return;
@@ -135,11 +138,35 @@ final class ScheduledJobs {
             if (annotation(Lock.class, m, component.typeElement) != null) graph.error(m, "@Overlap and @Lock do not go together");
             options.append(".overlap()");
         }
-        if (m.getAnnotation(SkipMissed.class) != null) options.append(".skipMissed()");
         if (m.getAnnotation(AtStartup.class) != null) options.append(".atStartup()");
         name(graph, m, name);
         out.add(new Found(component, m, null, name, schedule, options.toString()));
     }
+
+    /** {@code @Except} as the end of the written schedule. */
+    private static String except(Graph graph, ExecutableElement m) {
+        if (m.getAnnotation(Except.class) == null) return "";
+        List<String> names = new ArrayList<>();
+        if (Annotations.value(Annotations.find(m, PACKAGE + "Except"), "value") instanceof List<?> list) {
+            for (Object item : list) {
+                if (!(((AnnotationValue) item).getValue() instanceof DeclaredType type)) continue;
+                TypeElement days = (TypeElement) type.asElement();
+                if (graph.components.stream().noneMatch(n -> isDaysOff(graph, n) && days.equals(n.typeElement))) {
+                    graph.error(m, days.getSimpleName() + " is not a @Component of this application, so its days off are not known");
+                }
+                names.add(daysOffName(days));
+            }
+        }
+        if (names.isEmpty()) graph.error(m, "@Except names no days off");
+        return names.isEmpty() ? "" : " except " + String.join(",", names);
+    }
+
+    static boolean isDaysOff(Graph graph, Node n) {
+        TypeElement days = graph.elements.getTypeElement(PACKAGE + "DaysOff");
+        return n.kind == Node.Kind.COMPONENT && days != null && graph.types.isAssignable(n.type, days.asType());
+    }
+
+    static String daysOffName(TypeElement type) { return kebab(type.getSimpleName().toString()); }
 
     private static void oneShot(Graph graph, Node component, TypeMirror data, List<Found> out) {
         TypeElement type = component.typeElement;
@@ -175,6 +202,9 @@ final class ScheduledJobs {
             duration(graph, at, timeout.value());
             options.append(".timeout(").append(WiringWriter.quote(timeout.value())).append(')');
         }
+        Priority priority = annotation(Priority.class, at, type);
+        if (priority != null) options.append(".priority(").append(priority.value()).append(')');
+        if (annotation(SkipMissed.class, at, type) != null) options.append(".skipMissed()");
         if (job != null && !job.formerly().isEmpty()) options.append(".formerly(").append(WiringWriter.quote(job.formerly())).append(')');
         return options;
     }

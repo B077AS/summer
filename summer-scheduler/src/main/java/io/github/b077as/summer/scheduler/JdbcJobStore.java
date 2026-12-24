@@ -15,8 +15,12 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Jobs in one table. A write names the version it read, so of all instances that try exactly one succeeds. Times are
@@ -28,8 +32,16 @@ import java.util.Optional;
 public class JdbcJobStore implements JobStore {
     private static final int TIMEOUT_SECONDS = 10;
     private static final long CLOCK_CHECK_NANOS = 30_000_000_000L;
+    private static final long CLOCK_RETRY_NANOS = 5_000_000_000L;
+    private static final long CLOCK_DOUBT_MILLIS = 20;
     private static final String COLUMNS = "name, job_key, due, schedule, data, paused, requested, owner, lease_until, version, "
-            + "revision, attempts, last_error, last_start, last_end";
+            + "revision, attempts, last_error, last_start, last_end, planned";
+
+    /** In milliseconds since 1970, whatever the session's time zone. */
+    private static final String MYSQL_CLOCK = "SELECT TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', UTC_TIMESTAMP(3)) DIV 1000";
+    private static final String REPLACE = "UPDATE summer_jobs SET due = ?, schedule = ?, data = ?, paused = ?, requested = ?, owner = ?, "
+            + "lease_until = ?, version = version + 1, revision = ?, attempts = ?, last_error = ?, last_start = ?, last_end = ?, planned = ? "
+            + "WHERE name = ? AND job_key = ? AND version = ?";
 
     private interface Work<T> {
         T run(Connection connection) throws SQLException;
@@ -38,25 +50,40 @@ public class JdbcJobStore implements JobStore {
     private final DataSource source;
     /** The caller's connection, when joining its transaction; otherwise null. */
     private final Connection joined;
+    private final AtomicBoolean checking = new AtomicBoolean();
+    private final boolean mysql;
+    /** In a transaction of the caller's: something was written that it cannot see, so read what is there now. */
+    private boolean current;
     private volatile long offset;
     private volatile long checked;
 
     public JdbcJobStore(DataSource source, @Config("scheduler.jdbc.create-tables") @Default("true") boolean create) {
         this.source = source;
         this.joined = null;
+        String product = with(connection -> connection.getMetaData().getDatabaseProductName() + " " + connection.getMetaData().getDatabaseProductVersion());
+        boolean mariadb = product.toLowerCase(Locale.ROOT).contains("mariadb");   // MySQL's driver calls it MySQL, with this in the version
+        this.mysql = mariadb || product.startsWith("MySQL");
         if (create) {
             create("CREATE TABLE IF NOT EXISTS summer_jobs (name VARCHAR(150) NOT NULL, job_key VARCHAR(200) NOT NULL, due BIGINT, "
-                    + "schedule VARCHAR(500), data VARCHAR, paused BOOLEAN NOT NULL, requested BOOLEAN NOT NULL, owner VARCHAR(80), "
-                    + "lease_until BIGINT, version BIGINT NOT NULL, revision BIGINT NOT NULL, attempts INT NOT NULL, "
-                    + "last_error VARCHAR(1000), last_start BIGINT, last_end BIGINT, PRIMARY KEY (name, job_key))");
-            create("CREATE INDEX IF NOT EXISTS summer_jobs_due ON summer_jobs (due)");
+                    + "schedule VARCHAR(500), data " + (mysql ? "LONGTEXT" : "VARCHAR") + ", paused BOOLEAN NOT NULL, requested BOOLEAN NOT NULL, "
+                    + "owner VARCHAR(80), lease_until BIGINT, version BIGINT NOT NULL, revision BIGINT NOT NULL, attempts INT NOT NULL, "
+                    + "last_error VARCHAR(1000), last_start BIGINT, last_end BIGINT, planned BIGINT, PRIMARY KEY (name, job_key)"
+                    // names and keys that differ in case, accent or a last space are different, as everywhere else
+                    + (mysql ? ", KEY summer_jobs_due (due), KEY summer_jobs_lease (lease_until)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE="
+                            + (mariadb ? "utf8mb4_nopad_bin" : "utf8mb4_0900_bin") : ")"));
+            if (!mysql) {
+                create("CREATE INDEX IF NOT EXISTS summer_jobs_due ON summer_jobs (due)");
+                create("CREATE INDEX IF NOT EXISTS summer_jobs_lease ON summer_jobs (lease_until)");
+            }
         }
+        upgrade(create);
         readClock();
     }
 
     private JdbcJobStore(JdbcJobStore from, Connection joined) {
         this.source = from.source;
         this.joined = joined;
+        this.mysql = from.mysql;
         this.offset = from.offset;
         this.checked = from.checked;
     }
@@ -64,25 +91,51 @@ public class JdbcJobStore implements JobStore {
     @Override public JobStore on(Connection connection) { return new JdbcJobStore(this, connection); }
 
     @Override public Instant now() {
-        if (System.nanoTime() - checked > CLOCK_CHECK_NANOS && joined == null) readClock();
+        if (System.nanoTime() - checked > CLOCK_CHECK_NANOS && joined == null && checking.compareAndSet(false, true)) {
+            try {
+                readClock();
+            } catch (RuntimeException e) {
+                // the database is away: what we last knew is still right, and a job that ends now needs a time
+                checked = System.nanoTime() - CLOCK_CHECK_NANOS + CLOCK_RETRY_NANOS;
+            } finally {
+                checking.set(false);
+            }
+        }
         return Instant.ofEpochMilli(System.currentTimeMillis() + offset);
     }
 
     /** How far the database's clock is from ours. Asked now and then, not on every call. */
     private void readClock() {
         offset = with(connection -> {
-            long before = System.currentTimeMillis();
-            try (PreparedStatement statement = prepare(connection, "SELECT CURRENT_TIMESTAMP"); ResultSet rows = statement.executeQuery()) {
-                rows.next();
-                long database = rows.getObject(1, OffsetDateTime.class).toInstant().toEpochMilli();
-                return database - (before + System.currentTimeMillis()) / 2;
+            long best = Long.MAX_VALUE;
+            long difference = 0;
+            // an answer that took long, because of a pause on either side, says little: ask again
+            for (int i = 0; i < 3 && best > CLOCK_DOUBT_MILLIS; i++) {
+                long before = System.currentTimeMillis();
+                long started = System.nanoTime();
+                try (PreparedStatement statement = prepare(connection, mysql ? MYSQL_CLOCK : "SELECT CURRENT_TIMESTAMP"); ResultSet rows = statement.executeQuery()) {
+                    rows.next();
+                    long took = (System.nanoTime() - started) / 1_000_000;
+                    if (took >= best) continue;
+                    best = took;
+                    long database = mysql ? rows.getLong(1) : rows.getObject(1, OffsetDateTime.class).toInstant().toEpochMilli();
+                    difference = database - (before + took / 2);
+                }
             }
+            return difference;
         });
         checked = System.nanoTime();
     }
 
+    /**
+     * In a transaction of the caller's on MySQL, whose default isolation shows the rows as they were when it began, a row that
+     * is there is read again as it is now: a job that has ended since must not count as waiting.
+     */
     @Override public Optional<JobRow> read(String name, String key) {
-        return select("name = ? AND job_key = ?", 0, name, key).stream().findFirst();
+        String one = "name = ? AND job_key = ?";
+        if (joined == null || !mysql) return select(one, 0, name, key).stream().findFirst();
+        if (!current && select(one, 0, name, key).isEmpty()) return Optional.empty();
+        return select(one + " FOR UPDATE", 0, name, key).stream().findFirst();
     }
 
     @Override public boolean insert(JobRow row) {
@@ -90,27 +143,89 @@ public class JdbcJobStore implements JobStore {
             // in a transaction of the caller's, a duplicate must not spoil it: PostgreSQL would refuse all that follows
             Savepoint before = connection.getAutoCommit() ? null : connection.setSavepoint();
             try {
-                update(connection, "INSERT INTO summer_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                update(connection, "INSERT INTO summer_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         row.name(), row.key(), millis(row.due()), row.schedule(), row.data(), row.paused(), row.requested(), row.owner(),
                         millis(row.leaseUntil()), row.version(), row.revision(), row.attempts(), row.lastError(), millis(row.lastStart()),
-                        millis(row.lastEnd()));
+                        millis(row.lastEnd()), millis(row.planned()));
                 if (before != null) connection.releaseSavepoint(before);
                 return true;
             } catch (SQLException e) {
                 if (before != null) connection.rollback(before);
-                if (e.getSQLState() != null && e.getSQLState().startsWith("23")) return false;
+                if (e.getSQLState() != null && e.getSQLState().startsWith("23")) {
+                    current = true;
+                    return false;
+                }
                 throw e;
             }
         });
     }
 
-    @Override public boolean replace(JobRow row) {
-        return write("UPDATE summer_jobs SET due = ?, schedule = ?, data = ?, paused = ?, requested = ?, owner = ?, lease_until = ?, "
-                        + "version = version + 1, revision = ?, attempts = ?, last_error = ?, last_start = ?, last_end = ? "
-                        + "WHERE name = ? AND job_key = ? AND version = ?",
-                millis(row.due()), row.schedule(), row.data(), row.paused(), row.requested(), row.owner(), millis(row.leaseUntil()),
-                row.revision(), row.attempts(), row.lastError(), millis(row.lastStart()), millis(row.lastEnd()),
-                row.name(), row.key(), row.version());
+    @Override public boolean replace(JobRow row) { return write(REPLACE, values(row)); }
+
+    private static Object[] values(JobRow row) {
+        return new Object[] {millis(row.due()), row.schedule(), row.data(), row.paused(), row.requested(), row.owner(), millis(row.leaseUntil()),
+                row.revision(), row.attempts(), row.lastError(), millis(row.lastStart()), millis(row.lastEnd()), millis(row.planned()),
+                row.name(), row.key(), row.version()};
+    }
+
+    /**
+     * One transaction. It first locks the rows that nobody else has locked, so it never waits: not for another instance that
+     * claims the same rows, nor for an application's transaction that has rescheduled one of them and is still open.
+     */
+    @Override public boolean[] replaceAll(List<JobRow> rows) {
+        if (rows.isEmpty()) return new boolean[0];
+        if (joined != null) return JobStore.super.replaceAll(rows);
+        return with(connection -> {
+            boolean[] written = new boolean[rows.size()];
+            // MySQL's default would also lock the gaps between the rows, and with them other jobs' inserts
+            int isolation = connection.getTransactionIsolation();
+            if (mysql) connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            connection.setAutoCommit(false);
+            try {
+                List<Integer> ours = lockFree(connection, rows);
+                if (!ours.isEmpty()) {
+                    try (PreparedStatement statement = prepare(connection, REPLACE)) {
+                        for (int i : ours) {
+                            set(statement, values(rows.get(i)));
+                            statement.addBatch();
+                        }
+                        int[] counts = statement.executeBatch();
+                        for (int i = 0; i < counts.length; i++) written[ours.get(i)] = counts[i] == 1 || counts[i] == Statement.SUCCESS_NO_INFO;   // some drivers rewrite batches
+                    }
+                }
+                connection.commit();
+            } catch (SQLException e) {
+                try {
+                    connection.rollback();
+                } catch (SQLException broken) {
+                    e.addSuppressed(broken);
+                    throw e;
+                }
+                if (!lostRace(e)) throw e;
+                written = new boolean[rows.size()];
+            }
+            connection.setAutoCommit(true);
+            if (mysql) connection.setTransactionIsolation(isolation);
+            return written;
+        });
+    }
+
+    /** Locks those rows that still have the version given and that nobody has locked; returns their places in the list. */
+    private static List<Integer> lockFree(Connection connection, List<JobRow> rows) throws SQLException {
+        Map<List<String>, Integer> places = new HashMap<>();
+        List<Object> values = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            JobRow row = rows.get(i);
+            places.put(List.of(row.name(), row.key()), i);
+            values.addAll(List.of(row.name(), row.key(), row.version()));
+        }
+        String one = "(name = ? AND job_key = ? AND version = ?)";
+        String sql = "SELECT name, job_key FROM summer_jobs WHERE " + one + (" OR " + one).repeat(rows.size() - 1) + " FOR UPDATE SKIP LOCKED";
+        List<Integer> out = new ArrayList<>();
+        try (PreparedStatement statement = prepare(connection, sql, values.toArray()); ResultSet found = statement.executeQuery()) {
+            while (found.next()) out.add(places.get(List.of(found.getString(1), found.getString(2))));
+        }
+        return out;
     }
 
     @Override public boolean delete(JobRow row) {
@@ -123,11 +238,13 @@ public class JdbcJobStore implements JobStore {
             try {
                 return update(connection, sql, values) == 1;
             } catch (SQLException e) {
-                if (joined == null && e.getSQLState() != null && e.getSQLState().startsWith("40")) return false;
+                if (joined == null && lostRace(e)) return false;
                 throw e;
             }
         });
     }
+
+    private static boolean lostRace(SQLException e) { return e.getSQLState() != null && e.getSQLState().startsWith("40"); }
 
     @Override public List<JobRow> controls(Collection<String> names) {
         if (names.isEmpty()) return List.of();
@@ -146,13 +263,15 @@ public class JdbcJobStore implements JobStore {
     @Override public Optional<Instant> nextDue(Collection<String> names, Instant now) {
         if (names.isEmpty()) return Optional.empty();
         List<Object> values = new ArrayList<>();
-        values.add(millis(now));
         values.addAll(names);
         values.add(millis(now));
         values.add(millis(now));
-        String sql = "SELECT MIN(CASE WHEN owner IS NULL OR lease_until <= ? THEN due ELSE lease_until END) FROM summer_jobs "
-                + "WHERE name IN " + marks(names) + " AND due IS NOT NULL "
-                + "AND (CASE WHEN owner IS NULL OR lease_until <= ? THEN due ELSE lease_until END) > ?";
+        values.addAll(names);
+        values.add(millis(now));
+        // two questions that an index answers each, whatever the number of rows that wait
+        String sql = "SELECT MIN(moment) FROM (SELECT MIN(due) AS moment FROM summer_jobs WHERE name IN " + marks(names)
+                + " AND due > ? AND (owner IS NULL OR lease_until <= ?) UNION ALL "
+                + "SELECT MIN(lease_until) AS moment FROM summer_jobs WHERE name IN " + marks(names) + " AND lease_until > ? AND due IS NOT NULL) times";
         return with(connection -> {
             try (PreparedStatement statement = prepare(connection, sql, values.toArray()); ResultSet rows = statement.executeQuery()) {
                 rows.next();
@@ -165,19 +284,20 @@ public class JdbcJobStore implements JobStore {
 
     @Override public void rename(String from, String to) {
         with(connection -> update(connection, "UPDATE summer_jobs SET name = ? WHERE name = ? AND NOT EXISTS "
-                + "(SELECT 1 FROM summer_jobs WHERE name = ?)", to, from, to));
+                // one level more than needed, for MySQL
+                + "(SELECT 1 FROM (SELECT name FROM summer_jobs WHERE name = ? LIMIT 1) taken)", to, from, to));
     }
 
     private List<JobRow> select(String where, int limit, Object... values) {
         return with(connection -> {
-            try (PreparedStatement statement = prepare(connection, "SELECT " + COLUMNS + " FROM summer_jobs WHERE " + where, values)) {
-                if (limit > 0) statement.setMaxRows(limit);
+            try (PreparedStatement statement = prepare(connection, "SELECT " + COLUMNS + " FROM summer_jobs WHERE " + where
+                    + (limit > 0 ? " LIMIT " + limit : ""), values)) {
                 try (ResultSet rows = statement.executeQuery()) {
                     List<JobRow> out = new ArrayList<>();
                     while (rows.next()) {
                         out.add(new JobRow(rows.getString(1), rows.getString(2), instant(rows, 3), rows.getString(4), rows.getString(5),
                                 rows.getBoolean(6), rows.getBoolean(7), rows.getString(8), instant(rows, 9), rows.getLong(10),
-                                rows.getLong(11), rows.getInt(12), rows.getString(13), instant(rows, 14), instant(rows, 15)));
+                                rows.getLong(11), rows.getInt(12), rows.getString(13), instant(rows, 14), instant(rows, 15), instant(rows, 16)));
                     }
                     return out;
                 }
@@ -211,6 +331,30 @@ public class JdbcJobStore implements JobStore {
         });
     }
 
+    /** The first versions had no {@code planned}. */
+    private void upgrade(boolean allowed) {
+        with(connection -> {
+            if (hasPlanned(connection)) return null;
+            String add = "ALTER TABLE summer_jobs ADD COLUMN planned BIGINT";
+            if (!allowed) throw new IllegalStateException("scheduler: the table summer_jobs is missing, not readable, or older than this version, which needs: " + add);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(add);
+            } catch (SQLException e) {
+                if (!hasPlanned(connection)) throw e;   // or else another instance was quicker
+            }
+            return null;
+        });
+    }
+
+    private static boolean hasPlanned(Connection connection) {
+        try (PreparedStatement check = prepare(connection, "SELECT planned FROM summer_jobs WHERE 1 = 0")) {
+            check.executeQuery().close();
+            return true;
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
     private static int update(Connection connection, String sql, Object... values) throws SQLException {
         try (PreparedStatement statement = prepare(connection, sql, values)) {
             return statement.executeUpdate();
@@ -220,8 +364,12 @@ public class JdbcJobStore implements JobStore {
     private static PreparedStatement prepare(Connection connection, String sql, Object... values) throws SQLException {
         PreparedStatement statement = connection.prepareStatement(sql);
         statement.setQueryTimeout(TIMEOUT_SECONDS);
-        for (int i = 0; i < values.length; i++) statement.setObject(i + 1, values[i]);
+        set(statement, values);
         return statement;
+    }
+
+    private static void set(PreparedStatement statement, Object... values) throws SQLException {
+        for (int i = 0; i < values.length; i++) statement.setObject(i + 1, values[i]);
     }
 
     private static String marks(Collection<String> names) { return "(?" + ", ?".repeat(names.size() - 1) + ")"; }

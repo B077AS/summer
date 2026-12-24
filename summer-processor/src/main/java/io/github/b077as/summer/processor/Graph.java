@@ -556,6 +556,14 @@ final class Graph {
             node.jobs.addAll(found);
         }
         if (node.jobs.isEmpty()) return;
+        Map<String, Node> daysOff = new HashMap<>();
+        for (Node n : components) {
+            if (!ScheduledJobs.isDaysOff(this, n)) continue;
+            if (n.scope != Node.Scope.SINGLETON) error(n.element, "days off are a singleton");
+            if (daysOff.put(ScheduledJobs.daysOffName(n.typeElement), n) != null) error(n.element, "two days off are named " + ScheduledJobs.daysOffName(n.typeElement));
+            node.daysOff.add(n);
+            if (!node.controllers.contains(n)) node.controllers.add(n);
+        }
         List<Node> engines = engine == null ? List.of() : candidates(engine.asType());
         if (engines.size() != 1) {
             error(node.controllers.getFirst().element, "nothing would run these jobs: add @Use(Scheduler.class)");
