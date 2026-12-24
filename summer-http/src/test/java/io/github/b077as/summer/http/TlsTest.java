@@ -290,6 +290,27 @@ class TlsTest {
         assertTrue(s.tlsHandshakeFailures() >= 2);
     }
 
+    /** A resumed session shows no certificate, so nobody looked at its dates again: it opened the door for a day more. */
+    @Test void aSessionIsNotResumedPastTheEndOfItsCertificate() throws Exception {
+        certs.dated("brief", "CN=brief", "-30d+9S");
+        certs.trust("brief-trust", "brief");
+        long end = ((java.security.cert.X509Certificate) certs.load("brief").getCertificate("brief")).getNotAfter().getTime();
+        HttpServer s = start(WHO, certs.serverKeystore("server").clientAuth(TlsConfig.ClientAuth.NEED).trustStore(certs.file("brief-trust.p12"), TestCerts.PW).build());
+        var newer = certs.client("brief");
+        var older = certs.client("brief");
+        for (int i = 0; i < 2; i++) {                       // the second time resumes
+            try (Raw c = Raw.tls(s.port(), newer, "localhost", "TLSv1.3")) { assertEquals(200, c.send(Raw.get("/")).read().status()); }
+            try (Raw c = Raw.tls(s.port(), older, "localhost", "TLSv1.2")) { assertEquals(200, c.send(Raw.get("/")).read().status()); }
+        }
+        Thread.sleep(Math.max(0, end + 1_100 - System.currentTimeMillis()));
+        assertTrue(failsToTalk(s.port(), newer), "TLS 1.3");
+        assertThrows(IOException.class, () -> {
+            try (Raw c = Raw.tls(s.port(), older, "localhost", "TLSv1.2")) {
+                if (c.send(Raw.get("/")).read() == null) throw new IOException("closed");
+            }
+        }, "TLS 1.2");
+    }
+
     @Test void trustAnchorsCanBeGivenAsPem() throws Exception {
         TlsConfig cfg = certs.serverKeystore("server").clientAuth(TlsConfig.ClientAuth.NEED).trustPem(certs.file("alice-ca.pem")).build();
         HttpServer s = start(WHO, cfg);

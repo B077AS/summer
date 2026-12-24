@@ -37,7 +37,7 @@ import java.util.Objects;
  * {@code json(...)} override them. One built later, inside a request for example, gets the JDK's client and json77.
  * <p>
  * Calls block, which is what a virtual thread is for. Redirects are not followed, so credentials never travel to a host
- * that was not named here; a path cannot change the host either.
+ * that was not named here; a path cannot change the host either, nor leave the base path through "..".
  */
 public final class Http implements AutoCloseable {
     private final URI base;
@@ -198,7 +198,7 @@ public final class Http implements AutoCloseable {
                 throw new IllegalArgumentException("a path starts with one slash and has no query or fragment: " + path);
             }
             this.method = method;
-            this.target = new StringBuilder(base.toString()).append(path);
+            this.target = new StringBuilder(ascii(base.toString())).append(ascii(stays(path)));
             for (int i = 0; i < defaults.size(); i++) headers.add(defaults.nameAt(i), defaults.valueAt(i));
         }
 
@@ -247,6 +247,32 @@ public final class Http implements AutoCloseable {
                 throw new UncheckedIOException(new IOException("interrupted", e));
             }
         }
+    }
+
+    /**
+     * Some transports resolve ".." and the rest leave it to the server, so a path with an id from outside in it could reach
+     * something else. Refused however it is spelled, "%2e", "%2f" and "..;x" included.
+     */
+    private static String stays(String path) {
+        String plain = path.replace("%2e", ".").replace("%2E", ".").replace("%2f", "/").replace("%2F", "/")
+                .replace("%5c", "/").replace("%5C", "/");
+        for (String segment : plain.split("/", -1)) {
+            int end = segment.indexOf(';');
+            String name = end < 0 ? segment : segment.substring(0, end);
+            if (name.equals(".") || name.equals("..")) throw new IllegalArgumentException("dot segments are not allowed: " + path);
+        }
+        return path;
+    }
+
+    /** What is not ASCII as percent-encoded UTF-8, here and not by the transport: one of them sent it as "?". */
+    private static String ascii(String s) {
+        if (s.chars().allMatch(c -> c < 0x80)) return s;
+        StringBuilder out = new StringBuilder(s.length() + 32);
+        s.codePoints().forEach(c -> {
+            if (c < 0x80) out.append((char) c);
+            else out.append(URLEncoder.encode(Character.toString(c), StandardCharsets.UTF_8));
+        });
+        return out.toString();
     }
 
     private static String checked(String name, String value) {

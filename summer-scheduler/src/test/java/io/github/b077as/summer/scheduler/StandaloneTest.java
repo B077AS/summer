@@ -75,6 +75,11 @@ class StandaloneTest {
         }
     }
 
+    @Test void aKeyWritesNoLinesOfItsOwnIntoALog() {
+        assertEquals("ann", Jobs.printed("ann"));
+        assertEquals("a??ERROR forged?b", Jobs.printed("a\r\nERROR forged\u2028b"));
+    }
+
     @Test void mistakesAreRefusedBeforeAnythingRuns() {
         Jobs.Builder jobs = Jobs.builder();
         assertThrows(IllegalArgumentException.class, () -> jobs.repeat("a", "each 10m", () -> { }));

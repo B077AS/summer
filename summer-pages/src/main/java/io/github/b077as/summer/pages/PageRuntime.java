@@ -3,6 +3,7 @@ package io.github.b077as.summer.pages;
 import io.github.b077as.summer.core.Page;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.URI;
 import java.text.NumberFormat;
 import java.text.DecimalFormat;
 import java.time.Duration;
@@ -11,17 +12,21 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
 import java.time.temporal.TemporalAccessor;
+import java.time.temporal.TemporalAmount;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -94,9 +99,13 @@ public final class PageRuntime {
         return switch (op) { case '+' -> x + y; case '-' -> x - y; case '*' -> x * y; case '/' -> x / y; default -> x % y; };
     }
 
+    /** So large, or so small, that writing out its digits, or adding one to it, could take all memory: 1e999999999. */
+    static boolean vast(Number n) { return n instanceof BigDecimal d && Math.abs((long) d.scale()) > 1000; }
+
     public static BigDecimal decimals(char op, Number a, Number b) {
         if (a == null || b == null) return null;
         BigDecimal x = decimal(a), y = decimal(b);
+        if (vast(x) || vast(y)) return null;
         if (y.signum() == 0 && (op == '/' || op == '%')) return null;
         return switch (op) {
             case '+' -> x.add(y);
@@ -107,12 +116,27 @@ public final class PageRuntime {
         };
     }
 
+    /**
+     * A single value as text. A whole object is refused, which the compiler does already where it can tell: its
+     * {@code toString} may hold what no page should.
+     */
     public static String str(Object value) {
         return switch (opt(value)) {
             case null -> "";
             case Enum<?> e -> e.name();
-            case BigDecimal d -> d.toPlainString();
-            case Object o -> o.toString();
+            case BigDecimal d -> vast(d) ? d.toString() : d.toPlainString();
+            case CharSequence s -> s.toString();
+            case Number n -> n.toString();
+            case Boolean b -> b.toString();
+            case Character c -> c.toString();
+            case TemporalAccessor t -> t.toString();
+            case TemporalAmount t -> t.toString();
+            case ZoneId z -> z.toString();
+            case Date d -> d.toString();
+            case UUID u -> u.toString();
+            case URI u -> u.toString();
+            case Locale l -> l.toLanguageTag();
+            case Object o -> throw new IllegalArgumentException("cannot print a " + o.getClass().getSimpleName() + ": print one of its fields");
         };
     }
 
@@ -130,6 +154,7 @@ public final class PageRuntime {
 
     public static String number(PageHtml html, Object value, String pattern) {
         if (!(opt(value) instanceof Number n)) return null;
+        if (vast(n)) return n.toString();
         NumberFormat format = NumberFormat.getNumberInstance(html.locale);
         if (pattern != null && format instanceof DecimalFormat decimal) decimal.applyPattern(pattern);
         return format.format(n);

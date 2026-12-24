@@ -6,6 +6,7 @@ import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -47,7 +48,7 @@ public final class PageBundle {
         if (header != null && header.length() <= 500) {
             try {
                 for (Locale.LanguageRange range : Locale.LanguageRange.parse(header)) {
-                    Locale chosen = known(range.getRange());
+                    Locale chosen = range.getWeight() == 0 ? null : known(range.getRange());
                     if (chosen != null) return chosen;
                 }
             } catch (IllegalArgumentException notALanguageList) {
@@ -58,10 +59,39 @@ public final class PageBundle {
     }
 
     private Locale known(String tag) {
-        Locale locale = Locale.forLanguageTag(tag.strip().replace('_', '-'));
-        String language = locale.getLanguage();
-        if (language.equals("en") || languages.contains(language)
-                || languages.contains(language + "_" + locale.getCountry())) return locale;
+        Locale locale = locale(tag);
+        if (locale != null) {
+            String language = locale.getLanguage();
+            return language.equals("en") || languages.contains(language)
+                    || languages.contains(language + "_" + locale.getCountry()) ? locale : null;
+        }
+        // a language the JDK knows nothing of, but the application has
+        String language = tag.strip().split("[-_]", 2)[0].toLowerCase(Locale.ROOT);
+        return languages.contains(language) ? Locale.of(language) : null;
+    }
+
+    /** Made on first use, since it takes some milliseconds. */
+    private static final class Known {
+        static final Map<String, Locale> LOCALES = new HashMap<>();
+
+        static {
+            for (Locale l : Locale.getAvailableLocales()) {
+                if (l.getVariant().isEmpty() && !l.hasExtensions() && !l.getLanguage().isEmpty()) LOCALES.put(l.toLanguageTag().toLowerCase(Locale.ROOT), l);
+            }
+        }
+    }
+
+    /**
+     * The nearest locale the JDK has, or null. Never one made of what a request says: the JDK keeps what it finds out about
+     * each locale it is asked for, and there are endless ones to ask for.
+     */
+    static Locale locale(String tag) {
+        if (tag.length() > 100) return null;
+        String[] parts = tag.strip().toLowerCase(Locale.ROOT).split("[-_]");
+        for (int length = Math.min(3, parts.length); length > 0; length--) {
+            Locale found = Known.LOCALES.get(String.join("-", Arrays.asList(parts).subList(0, length)));
+            if (found != null) return found;
+        }
         return null;
     }
 

@@ -127,6 +127,7 @@ public class WebServer {
         settings.maxHeaderBytes().ifPresent(b::maxHeaderBytes);
         settings.maxHeaderCount().ifPresent(b::maxHeaderCount);
         settings.maxBodyBytes().ifPresent(b::maxBodyBytes);
+        settings.maxBufferedBytes().ifPresent(b::maxBufferedBytes);
         settings.maxPipeline().ifPresent(b::maxPipeline);
         b.http2(settings.http2());
         settings.maxConcurrentStreams().ifPresent(b::maxConcurrentStreams);

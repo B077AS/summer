@@ -107,9 +107,14 @@ public class Tokens implements Authenticator, Filter {
     public Issued login(String login, String password, String code, Request request) {
         https.check(request);
         String address = Web.address(request, proxies);
-        User user = logins.check(login, password, address, null, "token").user();
+        Logins.Verified verified = logins.check(login, password, address, null, "token");
+        User user = verified.user();
         if (totp.isPresent()) secondFactor(totp.get(), user, code, address);
         Issued issued = issue(user);
+        if (!logins.still(verified)) {
+            store.revoke(issued.refreshToken().substring(0, issued.refreshToken().indexOf('.')), System.currentTimeMillis());
+            throw new Unauthorized("wrong login or password");
+        }
         Audit.publish(events, new SecurityEvent.LoggedIn(user.id(), "token", address));
         return issued;
     }

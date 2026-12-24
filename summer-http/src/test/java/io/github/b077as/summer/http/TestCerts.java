@@ -54,7 +54,7 @@ final class TestCerts {
                 "-keystore", alias + ".p12", "-storepass", PW, "-storetype", "PKCS12");
     }
 
-    private void trust(String store, String... aliases) throws Exception {
+    void trust(String store, String... aliases) throws Exception {
         for (String alias : aliases) {
             keytool("-exportcert", "-alias", alias, "-keystore", alias + ".p12", "-storepass", PW, "-file", alias + ".cer");
             keytool("-importcert", "-noprompt", "-alias", alias, "-file", alias + ".cer", "-keystore", store + ".p12", "-storepass", PW, "-storetype", "PKCS12");

@@ -213,28 +213,77 @@ final class Mime {
 
     // ------------------------------------------------------------------ plain text from HTML
 
-    private static final Pattern HIDDEN = Pattern.compile("(?is)<!--.*?-->|<(head|style|script|title)\\b[^>]*>.*?</\\1\\s*>");
-    private static final Pattern LINK = Pattern.compile("(?is)<a\\b[^>]*?\\bhref\\s*=\\s*([\"'])(.*?)\\1[^>]*>(.*?)</a\\s*>");
-    private static final Pattern BREAK = Pattern.compile("(?i)<(br|/p|/div|/tr|/h[1-6]|/table|/ul|/ol)\\b[^>]*>");
-    private static final Pattern ITEM = Pattern.compile("(?i)<li\\b[^>]*>");
-    private static final Pattern TAG = Pattern.compile("<[^>]*>");
+    private static final Pattern HREF = Pattern.compile("(?is)\\bhref\\s*=\\s*([\"'])(.*?)\\1");
     private static final Pattern ENTITY = Pattern.compile("&(#x?[0-9a-fA-F]{1,6}|amp|lt|gt|quot|apos|nbsp);");
 
-    /** What a reader without HTML is shown: the text, links with their addresses. */
+    /**
+     * What a reader without HTML is shown: the text, links with their addresses. One pass, never back: patterns for whole
+     * tags looked from every {@code <} to the end of the text.
+     */
     static String plain(String html) {
-        String s = HIDDEN.matcher(html).replaceAll("");
-        s = LINK.matcher(s).replaceAll(m -> {
-            String url = m.group(2);
-            String label = TAG.matcher(m.group(3)).replaceAll("").strip();
-            String shown = url.startsWith("http:") || url.startsWith("https:") ? label.equals(url) || label.isEmpty() ? url : label + " (" + url + ")" : label;
-            return java.util.regex.Matcher.quoteReplacement(shown);
-        });
-        s = s.replaceAll("\\s+", " ");
-        s = BREAK.matcher(s).replaceAll("\n");
-        s = ITEM.matcher(s).replaceAll("\n- ");
-        s = TAG.matcher(s).replaceAll("");
-        s = ENTITY.matcher(s).replaceAll(m -> java.util.regex.Matcher.quoteReplacement(entity(m.group(1))));
-        return s.replaceAll("[ \t\u00a0]*\n[ \t]*", "\n").replaceAll("\n{3,}", "\n\n").strip();
+        StringBuilder out = new StringBuilder(html.length());
+        String link = null;
+        int label = 0;
+        for (int i = 0; i < html.length(); ) {
+            char c = html.charAt(i);
+            char next = i + 1 < html.length() ? html.charAt(i + 1) : ' ';
+            if (c != '<' || !(next == '!' || next == '/' || next == '?' || next >= 'a' && next <= 'z' || next >= 'A' && next <= 'Z')) {
+                boolean space = c == ' ' || c >= '\t' && c <= '\r';
+                if (!space) out.append(c);
+                else if (out.isEmpty() || out.charAt(out.length() - 1) != ' ') out.append(' ');
+                i++;
+                continue;
+            }
+            boolean comment = html.startsWith("<!--", i);
+            int end = html.indexOf(comment ? "-->" : ">", i);
+            if (end < 0) break;              // a browser shows nothing of it either
+            String tag = html.substring(i + 1, end);
+            i = end + (comment ? 3 : 1);
+            if (comment) continue;
+            int length = 1;
+            while (length < tag.length() && Character.isLetterOrDigit(tag.charAt(length))) length++;
+            String name = tag.substring(0, length).toLowerCase(java.util.Locale.ROOT);
+            switch (name) {
+                case "head", "style", "script", "title" -> {
+                    String close = "</" + name;
+                    while (i < html.length() && !html.regionMatches(true, i, close, 0, close.length())) i++;
+                }
+                case "br", "/p", "/div", "/tr", "/h1", "/h2", "/h3", "/h4", "/h5", "/h6", "/table", "/ul", "/ol" -> out.append('\n');
+                case "li" -> out.append("\n- ");
+                case "a" -> {
+                    var href = HREF.matcher(tag);
+                    link = href.find() && (href.group(2).startsWith("http:") || href.group(2).startsWith("https:")) ? href.group(2) : null;
+                    label = out.length();
+                }
+                case "/a" -> {
+                    if (link != null) {
+                        String text = out.substring(label).strip();
+                        if (text.isEmpty()) out.append(link);
+                        else if (!text.equals(link)) out.append(" (").append(link).append(')');
+                    }
+                    link = null;
+                }
+                default -> { }
+            }
+        }
+        String s = ENTITY.matcher(out).replaceAll(m -> java.util.regex.Matcher.quoteReplacement(entity(m.group(1))));
+        return trimmed(s).replaceAll("\n{3,}", "\n\n").strip();
+    }
+
+    /** Without the space around line ends. A pattern would look at a long run of spaces once from each of them. */
+    private static String trimmed(String s) {
+        String[] lines = s.split("\n", -1);
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            int from = 0;
+            int to = line.length();
+            if (i > 0) while (from < to && (line.charAt(from) == ' ' || line.charAt(from) == '\t')) from++;
+            if (i < lines.length - 1) while (to > from && " \t\u00a0".indexOf(line.charAt(to - 1)) >= 0) to--;
+            if (i > 0) out.append('\n');
+            out.append(line, from, to);
+        }
+        return out.toString();
     }
 
     private static String entity(String name) {

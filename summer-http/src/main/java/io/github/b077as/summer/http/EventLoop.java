@@ -40,28 +40,11 @@ final class EventLoop implements Runnable {
     @Override public void run() {
         try {
             while (!stopped) {
-                selector.select(server.isDraining() ? 100 : 1000);
-                Incoming in;
-                while ((in = inbox.poll()) != null) register(in);
-                Iterator<SelectionKey> it = selector.selectedKeys().iterator();
-                while (it.hasNext()) {
-                    SelectionKey k = it.next();
-                    it.remove();
-                    Connection c = (Connection) k.attachment();
-                    try {
-                        if (!k.isValid()) continue;
-                        if (k.isReadable()) onReadable(c);
-                        if (k.isValid() && k.isWritable()) c.onWritable();
-                    } catch (CancelledKeyException ignored) {
-                    } catch (IOException e) {
-                        c.close();
-                    } catch (RuntimeException e) {                      // a bug must cost one connection, never the loop
-                        LOG.log(System.Logger.Level.ERROR, "unexpected error on " + c.remote(), e);
-                        c.close();
-                    }
+                try {
+                    turn();
+                } catch (RuntimeException | Error e) {                  // nobody would start this thread again
+                    HttpServer.survived("event loop", e);
                 }
-                long now = System.nanoTime();
-                if (now - lastSweep > (server.isDraining() ? 50_000_000L : 1_000_000_000L)) { lastSweep = now; sweep(now); }
             }
         } catch (IOException e) {
             LOG.log(System.Logger.Level.ERROR, "event loop died", e);
@@ -71,14 +54,41 @@ final class EventLoop implements Runnable {
         }
     }
 
+    private void turn() throws IOException {
+        selector.select(server.isDraining() ? 100 : 1000);
+        Incoming in;
+        while ((in = inbox.poll()) != null) register(in);
+        Iterator<SelectionKey> it = selector.selectedKeys().iterator();
+        while (it.hasNext()) {
+            SelectionKey k = it.next();
+            it.remove();
+            Connection c = (Connection) k.attachment();
+            try {
+                if (!k.isValid()) continue;
+                if (k.isReadable()) onReadable(c);
+                if (k.isValid() && k.isWritable()) c.onWritable();
+            } catch (CancelledKeyException ignored) {
+            } catch (IOException e) {
+                c.close();
+            } catch (RuntimeException | Error e) {                      // a bug, or no memory left, must cost one connection, never the loop
+                c.close();
+                HttpServer.survived("connection", e);
+            }
+        }
+        long now = System.nanoTime();
+        if (now - lastSweep > (server.isDraining() ? 50_000_000L : 1_000_000_000L)) { lastSweep = now; sweep(now); }
+    }
+
     private void register(Incoming in) {
         SocketChannel ch = in.channel();
+        Connection c = null;
         try {
-            Connection c = new Connection(this, ch, cfg, server, in.remote());
+            c = new Connection(this, ch, cfg, server, in.remote());
             c.key = ch.register(selector, SelectionKey.OP_READ, c);
             if (cfg.listener != null) server.notifyOpened(c.remote());
             if (in.firstBytes() != null && in.firstBytes().length > 0) c.onData(in.firstBytes(), 0, in.firstBytes().length);
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
+            if (c != null) { c.close(); return; }                       // which counts it as closed, once
             try { ch.close(); } catch (IOException ignored) { }
             server.connectionClosed();
         }
@@ -94,8 +104,12 @@ final class EventLoop implements Runnable {
     private void sweep(long now) {
         for (SelectionKey k : selector.keys()) {
             if (!(k.attachment() instanceof Connection c)) continue;
-            if (server.isDraining() && c.isIdle()) c.close();
-            else c.checkTimeouts(now);
+            try {
+                if (server.isDraining() && c.isIdle()) c.close();
+                else c.checkTimeouts(now);
+            } catch (RuntimeException | Error e) {
+                c.close();
+            }
         }
     }
 }

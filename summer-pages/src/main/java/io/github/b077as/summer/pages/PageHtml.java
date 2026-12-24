@@ -59,8 +59,8 @@ public final class PageHtml {
         if (request == null) return Locale.ENGLISH;
         String header = request.headers().first("Accept-Language");
         if (messages.translated()) return messages.choose(cookie(request), header);
-        Locale asked = header == null ? Locale.ENGLISH : Locale.forLanguageTag(header.split("[,;]", 2)[0].strip());
-        return asked.getLanguage().isEmpty() ? Locale.ENGLISH : asked;
+        Locale asked = header == null ? null : PageBundle.locale(header.split("[,;]", 2)[0]);
+        return asked == null ? Locale.ENGLISH : asked;
     }
 
     private static String cookie(Request request) {
@@ -96,7 +96,7 @@ public final class PageHtml {
                 int at = text.charAt(i + 1) - '0';
                 if (at >= 0 && at < values.length) {
                     Object value = PageRuntime.opt(values[at]);
-                    out.append(value instanceof Number n ? NumberFormat.getNumberInstance(locale).format(n) : PageRuntime.str(value));
+                    out.append(value instanceof Number n && !PageRuntime.vast(n) ? NumberFormat.getNumberInstance(locale).format(n) : PageRuntime.str(value));
                     i += 2;
                     continue;
                 }
@@ -227,7 +227,7 @@ public final class PageHtml {
     public void jsKey(Object key) {
         if (!on()) return;
         out.append('[');            // computed, so that a key "__proto__" is only a key
-        quote(PageRuntime.str(key));
+        quote(key instanceof Enum<?> e ? e.name() : String.valueOf(key));
         out.append(']');
     }
 

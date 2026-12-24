@@ -17,6 +17,13 @@ public interface Guard {
     void check(Access access, String[] path) throws Exception;
 
     /**
+     * Called instead of {@link #check} for the file behind a directory, once the directory itself, {@code asked}, was let
+     * through. Throws if {@code file} is closed by something said about it that comes before what opened the directory. A
+     * guard with rules about paths implements it; without, only the name that was asked for counts.
+     */
+    default void checkIndex(String[] asked, String[] file) throws Exception { }
+
+    /**
      * The handler to use for a socket opened by {@code request}, after {@link #check} let it through: the place to keep the
      * caller known while the socket is open.
      */

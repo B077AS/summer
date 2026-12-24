@@ -256,7 +256,11 @@ public final class SummerProcessor extends AbstractProcessor {
         TypeElement tx = typeNamed(TxSubclass.TX);
         if (tx == null) return;
         for (Element e : round.getElementsAnnotatedWith(tx)) {
-            if (e.getEnclosingElement() instanceof TypeElement owner && !owner.getModifiers().contains(Modifier.ABSTRACT) && !isSummerType(owner)) {
+            if (!(e.getEnclosingElement() instanceof TypeElement owner)) continue;
+            if (e.getModifiers().contains(Modifier.ABSTRACT)) {
+                processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "nothing would start a transaction here: write @Tx on the "
+                        + "component's method that implements this one, or use Transaction.run around the call", e);
+            } else if (owner.getKind() != ElementKind.INTERFACE && !owner.getModifiers().contains(Modifier.ABSTRACT) && !intercepted(owner)) {
                 processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "nothing would start a transaction here: " + owner.getSimpleName()
                         + " is not a @Component. Use Transaction.run", e);
             }
@@ -276,6 +280,12 @@ public final class SummerProcessor extends AbstractProcessor {
                 }
             }
         }
+    }
+
+    /** What the container makes itself, and so can make a subclass of. An {@code @App}, {@code @Table} or {@code @Row} is not. */
+    private static boolean intercepted(TypeElement t) {
+        return t.getAnnotation(Component.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null
+                || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null;
     }
 
     private static boolean isSummerType(TypeElement t) {

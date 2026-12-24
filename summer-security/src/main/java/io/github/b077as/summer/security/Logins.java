@@ -9,8 +9,10 @@ import io.github.b077as.summer.core.Use;
 import io.github.b077as.summer.web.Unauthorized;
 
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * The one place a password is checked, whichever way it arrived: the limits on guessing, the same answer in the same time
@@ -21,7 +23,8 @@ import java.util.Locale;
 public class Logins {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
     private static final int MAX_LOGIN = 256;
-    private static final long MAX_PADDING = 2_000_000_000L;
+    /** Accents, and what cannot be seen. */
+    private static final Pattern MARKS = Pattern.compile("[\\p{M}\\p{C}]+");
 
     /** Verified against when there is no such user, so that the answer takes as long. Nothing matches it. */
     private static final String DECOY = "$argon2id$v=19$m=19456,t=2,p=1$" + "A".repeat(22) + "$" + "A".repeat(43);
@@ -31,8 +34,7 @@ public class Logins {
     private final Events events;
     private final boolean bcrypt;
     private volatile boolean bcryptSeen;
-    /** How long a check of a password has taken lately: every failure lasts this long. */
-    private volatile long slowest;
+    private final HashTimes times = new HashTimes();
 
     public Logins(UserStore users, LoginAttempts attempts, Events events, @Config("security.login.bcrypt") @Default("true") boolean bcrypt) {
         this.users = users;
@@ -46,22 +48,51 @@ public class Logins {
         // bcrypt once, aside: from the first login on, a failure takes as long as the slower of the two kinds of hash
         if (!bcrypt) return;
         Thread.ofVirtual().name("summer-security-timing").start(() -> {
+            String hash = Passwords.bcrypt("y");
             long started = System.nanoTime();
-            Passwords.verify("x", Passwords.bcrypt("y"));
-            took((System.nanoTime() - started) / 2);
+            Passwords.verify("x", hash);
+            times.took(hash, System.nanoTime() - started);
         });
     }
 
+    /**
+     * What a login counts under. A database may well find "ann" for "\u00c0nn" or full-width letters (MySQL does unless told
+     * otherwise), and each such spelling would come with tries of its own.
+     */
+    static String key(String login) {
+        String plain = MARKS.matcher(Normalizer.normalize(login.strip(), Normalizer.Form.NFKD)).replaceAll("");
+        plain = plain.toUpperCase(Locale.ROOT).toLowerCase(Locale.ROOT);   // both ways: "\u00df" and "ss" are the same in capitals
+        plain = plain.replace("\u00e6", "ae").replace("\u0153", "oe").replace("\u00f8", "o").replace("\u0111", "d").replace("\u0142", "l").strip();
+        return plain.length() <= MAX_LOGIN ? plain : Secrets.sha256(plain);
+    }
+
+    /** Starts with what {@link #key} takes out, so nobody can use up these tries by typing a login. */
+    static String confirmKey(String userId) { return "\u0001confirm:" + userId; }
+
     /** @param hash what the password was verified against: not to be read again, since it may have changed by then */
-    record Verified(User user, String hash) { }
+    record Verified(User user, String hash, String password) {
+        @Override public String toString() { return "Verified[" + user.id() + "]"; }
+    }
+
+    /**
+     * Whether the password is still the one that was verified. Ask after storing the session or token, and take that back if
+     * not: whoever changes a password ends all logins after saving it, and would miss one stored just after that.
+     */
+    boolean still(Verified verified) {
+        String now = users.byId(verified.user.id()).map(User::passwordHash).orElse(null);
+        if (now == null) return false;
+        // another login may have moved the same password to a new hash meanwhile
+        return now.equals(verified.hash) || verified.password != null && Passwords.verify(verified.password, now);
+    }
 
     /** The user these belong to. {@code device} is the hash of a device cookie, or null. */
     Verified check(String login, String password, String address, String device, String method) {
         // nothing this long is a login or a password, and neither should be kept or hashed
         if (login.length() > MAX_LOGIN || password.length() > Passwords.MAX_PASSWORD) throw new Unauthorized("wrong login or password");
         String name = login.strip().toLowerCase(Locale.ROOT);
+        String counted = key(login);
         String network = Web.network(address);
-        long wait = attempts.attempt(name, network, device);
+        long wait = attempts.attempt(counted, network, device);
         if (wait > 0) {
             Audit.publish(events, new SecurityEvent.LockedOut(Audit.clean(name), method, address, wait));
             throw new TooManyAttempts(wait);
@@ -75,21 +106,30 @@ public class Logins {
                     + "the time a login takes can tell which accounts exist");
         }
         boolean right = Passwords.verify(password, stored != null ? stored : DECOY);
-        took(System.nanoTime() - started);
+        times.took(stored != null ? stored : DECOY, System.nanoTime() - started);
         if (stored == null || !right) {
             pad(started);
             Audit.publish(events, new SecurityEvent.LoginFailed(Audit.clean(name), method, address));
             throw new Unauthorized("wrong login or password");
         }
-        attempts.succeeded(name, network, device);
+        attempts.succeeded(counted, network, device);
         boolean cut = stored.startsWith("$2") && password.getBytes(StandardCharsets.UTF_8).length > 72;
-        if (!cut && Passwords.needsRehash(stored)) users.rehashed(user, Passwords.hash(password));
-        return new Verified(user, stored);
+        return !cut && Passwords.needsRehash(stored) ? rehash(user, stored, password) : new Verified(user, stored, password);
+    }
+
+    private Verified rehash(User user, String stored, String password) {
+        String better = Passwords.hash(password);
+        // hashing takes a while: a password changed since then must not be replaced by the old one
+        String now = users.byId(user.id()).map(User::passwordHash).orElse(null);
+        if (!stored.equals(now)) return new Verified(user, stored, password);
+        users.rehashed(user, better);
+        User moved = users.byId(user.id()).orElse(null);   // as it is now, if the application saved it
+        return moved != null && better.equals(moved.passwordHash()) ? new Verified(moved, better, password) : new Verified(user, stored, password);
     }
 
     /** The password of somebody already logged in, asked again before something that matters. Guesses are limited. */
     boolean confirm(User user, String password, String address) {
-        String name = "confirm:" + user.id();
+        String name = confirmKey(user.id());
         String network = Web.network(address);
         long wait = attempts.attempt(name, network, null);
         if (wait > 0) throw new TooManyAttempts(wait);
@@ -102,17 +142,13 @@ public class Logins {
         return true;
     }
 
-    private void took(long nanos) {
-        // forgets slowly, so that one stall does not slow every failure from then on
-        slowest = Math.min(MAX_PADDING, Math.max(nanos, slowest - slowest / 100));
-    }
 
     /**
      * An unknown login is checked against an argon2id decoy, a known one against whatever it has, bcrypt included. Failures
      * all wait until the slower of the two would be done, so the time does not tell which logins exist.
      */
     private void pad(long started) {
-        long left = started + slowest - System.nanoTime();
+        long left = started + times.longest() - System.nanoTime();
         if (left <= 0) return;
         try {
             Thread.sleep(Duration.ofNanos(left));

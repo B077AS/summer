@@ -80,11 +80,56 @@ class WebFeaturesTest {
         }
     }
 
+    @Test void noConstraintIsSilentlyLeftOut() throws Exception {
+        Compile c = compile("public record Item(@Length(max = 3) String code) { }",
+                "public record Paged<T>(List<T> items, Optional<T> one) { }",
+                "public record Holder<T>(T held) { }",
+                "public class Base<T> { private T inner; public T getInner() { return inner; } public void setInner(T i) { inner = i; } }",
+                "public class Sub extends Base<Item> { }",
+                "public record Arrays(@Length(max = 3) String[] words, String @Length(max = 2) [] few, Item[] items, @Range(max = 5) int[] numbers) { }",
+                "public record Maps(Map<@Length(max = 3) String, Item> named) { }",
+                "@Controller public class Api {"
+                        + " @Post(\"/paged\") String paged(Paged<Item> it) { return \"ok\"; }"
+                        + " @Post(\"/short\") String shorter(Holder<@Length(max = 3) String> it) { return \"ok\"; }"
+                        + " @Post(\"/any\") String any(Holder<String> it) { return \"ok\"; }"
+                        + " @Post(\"/sub\") String sub(Sub it) { return \"ok\"; }"
+                        + " @Post(\"/arrays\") String arrays(Arrays it) { return \"ok\"; }"
+                        + " @Post(\"/maps\") String maps(Maps it) { return \"ok\"; } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            String[][] cases = {
+                    {"/paged", "{\"items\":[{\"code\":\"abc\"}],\"one\":{\"code\":\"abc\"}}", null},
+                    {"/paged", "{\"items\":[{\"code\":\"abcd\"}]}", "items[0].code"},
+                    {"/paged", "{\"items\":[],\"one\":{\"code\":\"abcd\"}}", "one.code"},
+                    {"/short", "{\"held\":\"abc\"}", null},
+                    {"/short", "{\"held\":\"abcd\"}", "held"},
+                    {"/any", "{\"held\":\"abcd\"}", null},
+                    {"/sub", "{\"inner\":{\"code\":\"abc\"}}", null},
+                    {"/sub", "{\"inner\":{\"code\":\"abcd\"}}", "inner.code"},
+                    {"/arrays", "{\"words\":[\"abc\"],\"few\":[\"abcd\",\"b\"],\"items\":[{\"code\":\"a\"}],\"numbers\":[5]}", null},
+                    {"/arrays", "{\"words\":[\"abcd\"],\"few\":[],\"items\":[],\"numbers\":[]}", "words[0]"},
+                    {"/arrays", "{\"words\":[],\"few\":[\"a\",\"b\",\"c\"],\"items\":[],\"numbers\":[]}", "few"},
+                    {"/arrays", "{\"words\":[],\"few\":[],\"items\":[{\"code\":\"abcd\"}],\"numbers\":[]}", "items[0].code"},
+                    {"/arrays", "{\"words\":[],\"few\":[],\"items\":[],\"numbers\":[1,6]}", "numbers[1]"},
+                    {"/maps", "{\"named\":{\"abc\":{\"code\":\"abc\"}}}", null},
+                    {"/maps", "{\"named\":{\"abcd\":{\"code\":\"abc\"}}}", "named"},
+                    {"/maps", "{\"named\":{\"abc\":{\"code\":\"abcd\"}}}", "named.code"},
+            };
+            for (String[] one : cases) {
+                var result = json(one[0], one[1]).send(h);
+                assertEquals(one[2] == null ? 200 : 400, result.status(), one[0] + one[1] + " " + result.text());
+                if (one[2] != null) assertTrue(result.text().contains("\"field\":\"" + one[2] + "\""), one[1] + " " + result.text());
+            }
+        }
+    }
+
     @Test void constraintsOnTheWrongTypeFailTheBuild() throws Exception {
         for (String[] wrong : new String[][] {
                 {"@Range(min = 1) String a", "@Range applies to numbers"},
                 {"@Email Integer a", "apply to strings"},
                 {"@Length(max = 1) int a", "do not apply"},
+                {"@Length(max = 1) Optional<String> a", "write it inside"},
+                {"@Length(max = 1) Map<String, String> a", "@Length applies to"},
                 {"@Pattern(\"(\") String a", "@Pattern:"}}) {
             Compile c = compile("public record B(" + wrong[0] + ") { }", "@Controller public class A { @Post void one(B b) { } }");
             assertFalse(c.ok);

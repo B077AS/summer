@@ -122,6 +122,22 @@ class MailerTest {
         }
     }
 
+    /** A name of 100 000 hard spaces, which a page and a mail both allow, once kept a thread busy for a minute. */
+    @Test void textFromHtmlTakesNoLongerForOddInput() {
+        assertEquals("a\nb\nc", Mime.plain("<p>a\u00a0 \u00a0<br> b</p><p>c</p>"));
+        assertEquals("Hi & <you>\n\n- one\n- two\nsee it (https://x.se/?a=1&b=2) or https://y.se or this\n3 < 5", Mime.plain("""
+                <html><head><title>no</title><style>p { }</style></head><body><!-- <p>no</p> -->
+                <P>Hi &amp; &lt;you&gt;</P><ul><li>one<li class="x">two</ul>
+                <a class='b' href="https://x.se/?a=1&amp;b=2">see <b>it</b></a> or <a href='https://y.se'>https://y.se</a> or <a href="/z">this</a><br>
+                3 < 5<script>no("</p>")</script></body></html>"""));
+        for (String odd : new String[] {"\u00a0", "&nbsp;", " ", "\n", "\t", "&", "<", "<a ", "<a href='", "<a href='x'>", "<a href=", "</a>",
+                "<!--", "<br", "<li ", "<script>", "<p>", "</"}) {
+            long started = System.nanoTime();
+            Mime.plain("<p>Hello " + odd.repeat(200_000 / odd.length()) + "x</p>");
+            assertTrue(System.nanoTime() - started < 3_000_000_000L, () -> "'" + odd + "' took " + (System.nanoTime() - started) / 1_000_000 + " ms");
+        }
+    }
+
     @Test void nothingTypedByAUserAddsAHeaderOrARecipient() {
         for (String bad : new String[] {"a@example.com\r\nBcc: x@evil.test", "a@example.com>\r\nRCPT TO:<x@evil.test", "a@b.test, c@d.test",
                 "Name\n<a@example.com>", "<a@example.com> <b@example.com>", "a b@example.com", "no-at-sign", "a@", "@b.test", "a@[127.0.0.1]"}) {

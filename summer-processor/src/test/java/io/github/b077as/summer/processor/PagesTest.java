@@ -177,6 +177,64 @@ class PagesTest {
         rejected("String name", "<script src=\"{name}\"></script>", "starts with a fixed path");
         rejected("String name", "<block sm-show=\"name\">x</block>", "needs a real element");
         rejected("String name", "<div/>", "is not closed in HTML");
+        rejected("String name", "<div hx-get=\"/x\" hx-trigger=\"every {name}\"></div>", "could run as code");
+        rejected("String name", "<div hx-get=\"/x\" DATA-HX-TRIGGER=\"{name}\"></div>", "could run as code");
+        rejected("String name", "<meta HTTP-EQUIV=\"refresh\" content=\"0;url={name}\">", "could run as code");
+        rejected("String name", "<meta http-equiv=\"{name}\" content=\"0;url=/x\">", "could run as code");
+        rejected("String name", "<svg><script href=\"{name}\"></script></svg>", "starts with a fixed path");
+        rejected("String name", "<svg><script xlink:href=\"{name}\"></script></svg>", "starts with a fixed path");
+        rejected("String name", "<base href=\"{name}\">", "starts with a fixed path");
+        rejected("Box box", "{box + ''}", "cannot print a Box");
+        rejected("Box box", "{'x' + box}", "cannot print a Box");
+        rejected("Box box", "{box | upper}", "cannot print a Box");
+        rejected("Class<?> type", "{type}", "cannot print a Class");
+    }
+
+    /** What the compiler cannot tell is looked at when the page is written. */
+    @Test void noWholeObjectIsPrinted() throws Exception {
+        Compile c = compile(Map.of("demo", "{thing or 'none'}"), "public record Account(String name, String passwordHash) { }",
+                "@View(\"demo\") public record Demo(Account thing) { }").expectSuccess();
+        assertEquals("none", html(c, "Demo", (Object) null));
+        Object account = c.type("t.Account").getDeclaredConstructors()[0].newInstance("ann", "SECRET");
+        var refused = org.junit.jupiter.api.Assertions.assertThrows(java.lang.reflect.InvocationTargetException.class, () -> html(c, "Demo", account));
+        assertTrue(refused.getCause().getMessage().contains("cannot print a Account"), String.valueOf(refused.getCause()));
+        assertEquals("7 a RED", demo("Object n, Map<String, Object> more, Color c", "{n or 'none'} {more.x} {c or 'none'}", 7, Map.of("x", "a"), null)
+                .replace("none", "RED"));
+    }
+
+    @Test void aLessThanSignInTextStartsNoTag() throws Exception {
+        assertEquals("&lt;script src=//evil 5 &lt; 6 &lt;3 <b>&lt;img</b>", demo("String x, String y", "<{x} 5 < 6 <3 <b><<block>{y}</block></b>",
+                "script src=//evil", "img"));
+    }
+
+    /** {@code 1e30000000} is ten characters, and thirty megabytes written out. */
+    @Test void aNumberIsNotWrittenOutWhateverItsSize() throws Exception {
+        var vast = new java.math.BigDecimal("1e30000000");
+        assertEquals("1E+30000000|1E+30000000|", demo("java.math.BigDecimal n", "{n}|{n | number}|{n + 1}", vast));
+        assertEquals("1000.50|1,000.5|1001.50", demo("java.math.BigDecimal n", "{n}|{n | number}|{n + 1}", new java.math.BigDecimal("1000.50")));
+        Compile c = compile(Map.of("demo", "{n}"), "@View(\"demo\") public record Demo(java.math.BigDecimal n) { }",
+                "@Controller public class Pages { @Get(\"/n\") Demo n(java.math.BigDecimal n) { return new Demo(n); }"
+                        + " @Get(\"/i\") String i(java.math.BigInteger i) { return \"ok\"; } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals("12.50", InProcess.get("/n?n=12.50").send(h).text());
+            for (String bad : List.of("/n?n=1e30000000", "/n?n=1e-30000000", "/n?n=1e2147483647", "/n?n=" + "9".repeat(1001), "/i?i=" + "9".repeat(1001))) {
+                assertEquals(400, InProcess.get(bad).send(h).status(), bad.substring(0, 12));
+            }
+        }
+    }
+
+    /** The JDK keeps what it computes for each locale: endless ones, made of what requests say, once filled the memory. */
+    @Test void aRequestPicksALocaleAndMakesNone() throws Exception {
+        Compile c = compile(Map.of("demo", "{lang()}"), "@View(\"demo\") public record Demo() { }",
+                "@Controller public class Pages { @Get(\"/\") Demo n() { return new Demo(); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            for (String[] one : new String[][] {{"de-CH,de;q=0.9", "de-CH"}, {"it", "it"}, {"zh-Hant-TW", "zh-Hant-TW"}, {"de-x-a1b2c3", "de"}, {"de-QX", "de"},
+                    {"de-CH-variant1-u-nu-thai", "de-CH"}, {"qxz-ZZ", "en"}, {"*", "en"}, {"", "en"}, {"-", "en"}, {"de" + "-a1".repeat(5000), "en"}}) {
+                assertEquals(one[1], InProcess.get("/").header("Accept-Language", one[0]).send(h).text(), one[0].substring(0, Math.min(30, one[0].length())));
+            }
+        }
     }
 
     private static final String[] APP = {

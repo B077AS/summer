@@ -170,7 +170,8 @@ public class Sessions implements Authenticator, Filter {
         String address = client != null ? client.address() : Web.address(exchange.request(), proxies);
         String device = cookie(exchange.request(), deviceName());
         if (device == null) device = Secrets.random(32);
-        User user = logins.check(login, password, address, Secrets.sha256(device), "password").user();
+        Logins.Verified verified = logins.check(login, password, address, Secrets.sha256(device), "password");
+        User user = verified.user();
         SetCookie known = SetCookie.of(deviceName(), device).maxAge(DEVICE_KEPT);
         if (!secureCookie) known.insecure();
         if (totp.isPresent() && totp.get().enrolled(user.id())) {
@@ -180,7 +181,7 @@ public class Sessions implements Authenticator, Filter {
             half.addTo(exchange.response());
             throw new SecondFactorRequired();
         }
-        start(user, stay);
+        start(user, stay, "password", verified);
         known.addTo(exchange.response());
         return user;
     }
@@ -206,7 +207,7 @@ public class Sessions implements Authenticator, Filter {
         SetCookie used = SetCookie.expired(pendingName());
         if (!secureCookie) used.insecure();
         used.addTo(exchange.response());
-        start(pending.user(), pending.stay(), "password");
+        start(pending.user(), pending.stay(), "password", new Logins.Verified(pending.user(), pending.user().passwordHash(), null));
         return pending.user();
     }
 
@@ -242,7 +243,10 @@ public class Sessions implements Authenticator, Filter {
         start(user, stay, "password");
     }
 
-    void start(User user, boolean stay, String method) {
+    void start(User user, boolean stay, String method) { start(user, stay, method, null); }
+
+    /** @param verified the password this login rests on, or null when it does not */
+    private void start(User user, boolean stay, String method, Logins.Verified verified) {
         boolean enrolOnly = method.equals("password") && mustEnrol(user.id());
         boolean remembered = stay && remember > 0 && !enrolOnly;
         Exchange exchange = current();
@@ -250,6 +254,10 @@ public class Sessions implements Authenticator, Filter {
         String token = Secrets.random(32);
         long now = System.currentTimeMillis();
         store.put(key(token), new SessionStore.Session((enrolOnly ? ENROL : "") + user.id(), now, now, 0, remembered));
+        if (verified != null && !logins.still(verified)) {
+            store.remove(key(token));
+            throw new Unauthorized("wrong login or password");
+        }
         SetCookie issued = cookie(token);
         if (remembered) issued.maxAge(Duration.ofMillis(remember));
         issued.addTo(exchange.response());

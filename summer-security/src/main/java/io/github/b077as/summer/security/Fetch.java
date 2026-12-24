@@ -4,7 +4,7 @@ import io.github.b077as.json.Json77;
 import io.github.b077as.json.TypeRef;
 
 import java.io.IOException;
-import java.io.InputStream;
+
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -12,6 +12,10 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * How an issuer is talked to: over https (localhost excepted), without following redirects, with a time limit and a limit
@@ -44,16 +48,27 @@ final class Fetch {
     }
 
     Map<String, Object> send(HttpRequest.Builder builder) throws IOException, InterruptedException {
-        HttpRequest request = builder.timeout(TIMEOUT).header("Accept", "application/json").build();
-        HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        try (InputStream body = response.body()) {
-            if (response.statusCode() != 200) throw new IOException(request.uri() + " answered " + response.statusCode());
-            byte[] bytes = body.readNBytes(MAX_BYTES + 1);
-            if (bytes.length > MAX_BYTES) throw new IOException(request.uri() + " sent more than " + MAX_BYTES + " bytes");
-            Map<String, Object> object = JSON.read(new String(bytes, StandardCharsets.UTF_8), new TypeRef<Map<String, Object>>() { });
-            if (object == null) throw new IOException(request.uri() + " sent no object");
-            return object;
+        HttpRequest request = builder.header("Accept", "application/json").build();
+        // HttpRequest.timeout stops counting when the headers arrive, and an answer that never ends would hold the caller, and
+        // whoever waits for the same keys, for ever: the deadline is on the whole exchange
+        CompletableFuture<HttpResponse<byte[]>> call = client.sendAsync(request,
+                HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_BYTES));
+        HttpResponse<byte[]> response;
+        try {
+            response = call.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            call.cancel(true);
+            throw new IOException(request.uri() + " did not answer completely within " + TIMEOUT.toSeconds() + " seconds");
+        } catch (ExecutionException e) {
+            throw new IOException(request.uri() + ": " + e.getCause().getMessage(), e.getCause());
+        } catch (InterruptedException e) {
+            call.cancel(true);
+            throw e;
         }
+        if (response.statusCode() != 200) throw new IOException(request.uri() + " answered " + response.statusCode());
+        Map<String, Object> object = JSON.read(new String(response.body(), StandardCharsets.UTF_8), new TypeRef<Map<String, Object>>() { });
+        if (object == null) throw new IOException(request.uri() + " sent no object");
+        return object;
     }
 
     /** The issuer's discovery document, which has to say it is that issuer's. */

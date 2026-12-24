@@ -475,13 +475,13 @@ public class Jobs implements AutoCloseable {
         try {
             return schedule(definition, row).next(due, now, zone);
         } catch (RuntimeException e) {
-            LOG.log(Level.ERROR, "the next time of " + definition.name() + " " + row.key() + " is found without its days off", e);
+            LOG.log(Level.ERROR, "the next time of " + definition.name() + " " + printed(row.key()) + " is found without its days off", e);
         }
         try {
             Schedule schedule = definition.schedule() != null ? definition.schedule() : Schedule.parse(row.schedule());
             return (schedule instanceof Adjusted adjusted ? adjusted.withoutDaysOff() : schedule).next(due, now, zone);
         } catch (RuntimeException e) {
-            LOG.log(Level.ERROR, "the schedule of " + definition.name() + " " + row.key() + " cannot be read: " + row.schedule(), e);
+            LOG.log(Level.ERROR, "the schedule of " + definition.name() + " " + printed(row.key()) + " cannot be read: " + printed(row.schedule()), e);
             return null;
         }
     }
@@ -817,7 +817,7 @@ public class Jobs implements AutoCloseable {
             draft.attempts = 0;
         }
         if (store.replace(draft.row())) {
-            LOG.log(Level.ERROR, "{0} {1}: {2}", definition.name(), row.key(), draft.lastError);
+            LOG.log(Level.ERROR, "{0} {1}: {2}", definition.name(), printed(row.key()), draft.lastError);
         }
     }
 
@@ -1015,7 +1015,7 @@ public class Jobs implements AutoCloseable {
         if (end.attempt() == 0) return;
         String name = claim.definition.name();
         if (failure != null) {
-            String what = "job " + name + (claim.key.isEmpty() ? "" : " [" + claim.key + "]") + " failed, attempt " + end.attempt();
+            String what = "job " + name + (claim.key.isEmpty() ? "" : " [" + printed(claim.key) + "]") + " failed, attempt " + end.attempt();
             try {
                 LOG.log(end.retry() ? Level.WARNING : Level.ERROR, what + (end.retry() ? ", will retry" : ""), failure);
             } catch (RuntimeException e) {   // an exception that cannot be printed
@@ -1029,6 +1029,16 @@ public class Jobs implements AutoCloseable {
             LOG.log(Level.ERROR, "a listener for the end of " + name + " threw", e);
         }
     }
+
+    /** For a log: a key may be made of what a user typed, which must not write lines of its own. */
+    static String printed(String text) {
+        if (text == null || text.chars().noneMatch(Jobs::breaksLines)) return text;
+        StringBuilder out = new StringBuilder(text);
+        for (int i = 0; i < out.length(); i++) if (breaksLines(out.charAt(i))) out.setCharAt(i, '?');
+        return out.toString();
+    }
+
+    private static boolean breaksLines(int c) { return Character.isISOControl(c) || c == 0x2028 || c == 0x2029; }
 
     /** What the row keeps. It must fit and be text a database takes, or the end of the run could never be written. */
     static String message(Throwable failure) {

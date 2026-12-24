@@ -2,6 +2,7 @@ package io.github.b077as.summer.client;
 
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.http.Headers;
+import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Request;
@@ -17,7 +18,22 @@ import java.util.List;
  */
 @Component
 public final class OkHttpTransport implements Transport.Factory {
+    /** What "Retry-After" is called between OkHttp and us. */
+    private static final String HIDDEN = "x-summer-retry-after";
+
     public OkHttpTransport() { }
+
+    /**
+     * OkHttp sends a request again by itself after a 503 with "Retry-After: 0", whatever retryOnConnectionFailure says, and has
+     * no switch for it. It does not see the header under another name; the caller gets it back under its own.
+     */
+    private static Response hideRetryAfter(Interceptor.Chain chain) throws IOException {
+        Response response = chain.proceed(chain.request());
+        if (response.code() != 503) return response;
+        Response.Builder hidden = response.newBuilder().removeHeader("Retry-After");
+        for (String value : response.headers("Retry-After")) hidden.addHeader(HIDDEN, value);
+        return hidden.build();
+    }
 
     @Override
     public Transport create(Transport.Settings settings) {
@@ -25,7 +41,8 @@ public final class OkHttpTransport implements Transport.Factory {
                 .connectTimeout(settings.connectTimeout())
                 .followRedirects(false)
                 .followSslRedirects(false)
-                .retryOnConnectionFailure(false);
+                .retryOnConnectionFailure(false)
+                .addNetworkInterceptor(OkHttpTransport::hideRetryAfter);
         if (settings.tls() != null) builder.sslSocketFactory(settings.tls().getSocketFactory(), settings.trust());
         if (settings.version() == Version.HTTP_1_1) builder.protocols(List.of(Protocol.HTTP_1_1));
         OkHttpClient shared = builder.build();
@@ -52,7 +69,10 @@ public final class OkHttpTransport implements Transport.Factory {
                         throw new IOException("the response is larger than " + sent.maxBytes() + " bytes");
                     }
                     Headers headers = new Headers();
-                    for (int i = 0; i < response.headers().size(); i++) headers.add(response.headers().name(i), response.headers().value(i));
+                    for (int i = 0; i < response.headers().size(); i++) {
+                        String name = response.headers().name(i);
+                        headers.add(name.equals(HIDDEN) ? "retry-after" : name, response.headers().value(i));
+                    }
                     Version version = response.protocol() == Protocol.HTTP_2 || response.protocol() == Protocol.H2_PRIOR_KNOWLEDGE
                             ? Version.HTTP_2 : Version.HTTP_1_1;
                     return new Received(response.code(), version, headers, bytes);

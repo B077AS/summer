@@ -22,6 +22,7 @@ import javax.lang.model.util.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
 
 /**
@@ -34,6 +35,10 @@ final class PageExpression {
 
     /** A Java expression and its type, always boxed. */
     record Value(String code, TypeMirror type) { }
+
+    private static final Set<String> SINGLE = Set.of("java.lang.String", "java.lang.CharSequence", "java.lang.StringBuilder", "java.lang.Boolean",
+            "java.lang.Character", "java.lang.Number", "java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long", "java.lang.Float",
+            "java.lang.Double", "java.lang.Enum", "java.lang.Comparable", "java.lang.Object", "java.util.UUID", "java.net.URI");
 
     private final Elements elements;
     private final Types types;
@@ -137,11 +142,29 @@ final class PageExpression {
             case "date", "time", "datetime", "number" -> RT + "." + name + "(" + html + ", " + v.code + ", " + pattern + ")";
             case "ago", "upper", "lower" -> {
                 if (pattern != null) throw fail(name + " takes no pattern");
+                printable(v);
                 yield RT + "." + name + "(" + html + ", " + v.code + ")";
             }
             default -> throw fail("no filter called " + name + ": date, time, datetime, ago, number, upper, lower");
         };
         return new Value(call, type("java.lang.String"));
+    }
+
+    /**
+     * One value, never a whole object with everything in it. A plain {@code Object}, which is also what {@code or} makes of
+     * two unlike things, is looked at when the page is written.
+     */
+    static boolean single(TypeMirror t) {
+        if (!(t instanceof DeclaredType d)) return false;
+        String name = ((TypeElement) d.asElement()).getQualifiedName().toString();
+        return SINGLE.contains(name) || name.startsWith("java.math.") || name.startsWith("java.time.") || d.asElement().getKind() == ElementKind.ENUM;
+    }
+
+    static String named(TypeMirror t) { return t instanceof DeclaredType d ? d.asElement().getSimpleName().toString() : t.toString(); }
+
+    private Value printable(Value v) {
+        if (!single(v.type)) throw fail("cannot print a " + named(v.type) + ": print one of its fields");
+        return v;
     }
 
     private Value or() {
@@ -212,7 +235,7 @@ final class PageExpression {
 
     private Value arithmetic(char op, Value a, Value b) {
         if (op == '+' && (is(a.type, "java.lang.String") || is(b.type, "java.lang.String"))) {
-            return new Value("(" + RT + ".str(" + a.code + ") + " + RT + ".str(" + b.code + "))", type("java.lang.String"));
+            return new Value("(" + RT + ".str(" + printable(a).code + ") + " + RT + ".str(" + printable(b).code + "))", type("java.lang.String"));
         }
         if (!isNumber(a.type) || !isNumber(b.type)) throw fail(op + " needs numbers");
         String kind = isBig(a.type) || isBig(b.type) ? "decimals" : isWhole(a.type) && isWhole(b.type) ? "longs" : "doubles";
@@ -304,7 +327,7 @@ final class PageExpression {
             messages.used(key.substring(1, key.length() - 1), this::fail);
         }
         StringJoiner values = new StringJoiner(", ", ", new Object[] {", "}");
-        for (Value v : a.subList(1, a.size())) values.add(v.code);
+        for (Value v : a.subList(1, a.size())) values.add(printable(v).code);
         return new Value(html + ".message(" + key + values + ")", type("java.lang.String"));
     }
 

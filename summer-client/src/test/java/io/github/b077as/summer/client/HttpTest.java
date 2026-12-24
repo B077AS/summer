@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.security.KeyStore;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,13 +35,19 @@ class HttpTest {
     private HttpServer mutual;
     private KeyStore keys;
 
+    private static final AtomicInteger BUSY = new AtomicInteger();
+
     private static final Handler APP = x -> {
         var response = x.response();
         switch (x.request().rawPath()) {
-            case "/echo" -> response.header("x-seen", x.request().method() + " " + x.request().target() + " "
+            case "/echo", "/echo/%E2%80%BFadmin=true" -> response.header("x-seen", x.request().method() + " " + x.request().target() + " "
                             + x.request().headers().first("x-token"))
                     .contentType("application/json").body(x.request().body());
             case "/moved" -> response.status(Status.FOUND).header("location", "/echo");
+            case "/busy" -> {
+                BUSY.incrementAndGet();
+                response.status(Status.SERVICE_UNAVAILABLE).header("retry-after", "0").text("later");
+            }
             case "/big" -> response.body(new byte[100_000]);
             case "/slow" -> response.stream(out -> {
                 out.write('a');
@@ -177,6 +184,47 @@ class HttpTest {
             assertEquals(200, reply.status());
             boolean jdk = transport.getClass() != OkHttpTransport.class && transport.getClass() != ApacheTransport.class;
             assertEquals(jdk ? Version.HTTP_1_1 : Version.HTTP_2, reply.version());
+        }
+    }
+
+    /** A client, a proxy or the server resolves "..", so an id with one in it would leave the path it was put into. */
+    @ParameterizedTest
+    @MethodSource("transports")
+    void aPathStaysWhereItWasPut(Transport.Factory transport) {
+        try (Http http = Http.to("http://localhost:" + plain.port() + "/api").transport(transport).build()) {
+            for (String path : new String[] {"/a/../../admin", "/..", "/a/.", "/./a", "/a/%2e%2e/admin", "/a/.%2E/admin", "/a/%2e",
+                    "/a%2f..%2fadmin", "/a%5C..%5cadmin", "/a/..;x=1/admin"}) {
+                assertThrows(IllegalArgumentException.class, () -> http.get(path), path);
+            }
+            for (String path : new String[] {"/a..b", "/...", "/.well-known/x", "/group%2Fproject", "/a.json"}) {
+                assertEquals(404, http.get(path).send().status(), path);
+            }
+        }
+    }
+
+    /** Apache sent what is outside Latin-1 as "?", which started a query. */
+    @ParameterizedTest
+    @MethodSource("transports")
+    void aPathIsSentAsUtf8(Transport.Factory transport) {
+        try (Http http = to(plain, transport).build()) {
+            Reply reply = http.get("/echo/\u203fadmin=true").send();
+            assertEquals("GET /echo/%E2%80%BFadmin=true null", reply.headers().first("x-seen"));
+        }
+    }
+
+    /** OkHttp repeats a request by itself after 503 with "Retry-After: 0": a payment would be made twice. */
+    @ParameterizedTest
+    @MethodSource("transports")
+    void nothingIsSentTwice(Transport.Factory transport) {
+        try (Http http = to(plain, transport).build()) {
+            for (Http.Call call : List.of(http.post("/busy").json(new Note("10 euro")), http.post("/busy"), http.delete("/busy"),
+                    http.get("/busy"))) {
+                int before = BUSY.get();
+                Reply reply = call.send();
+                assertEquals(503, reply.status());
+                assertEquals(List.of("0"), reply.headers().all("retry-after"), "the caller still sees it");
+                assertEquals(1, BUSY.get() - before);
+            }
         }
     }
 }

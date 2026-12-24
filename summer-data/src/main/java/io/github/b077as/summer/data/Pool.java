@@ -27,7 +27,8 @@ import java.util.logging.Logger;
 
 /**
  * Connections kept and reused. Every limit is finite: how many there are, how long a caller waits for one, and how old one
- * gets. A connection goes back clean: statements closed, an unfinished transaction rolled back.
+ * gets. A connection goes back clean: statements closed, an unfinished transaction rolled back. One whose schema, catalog,
+ * network timeout or the like was set is not used again. What SQL itself sets ({@code set search_path}) is not noticed.
  */
 @Component
 public final class Pool implements DataSource, AutoCloseable {
@@ -86,6 +87,10 @@ public final class Pool implements DataSource, AutoCloseable {
         if (url.startsWith("jdbc:postgresql:") && !url.contains("logServerErrorDetail")) properties.setProperty("logServerErrorDetail", "false");
         // values go to the server apart from the SQL: a driver that writes them into the text itself escapes backslashes
         // for a mode Summer turns off, and stored them doubled
+        if (mysql() && url.toLowerCase(java.util.Locale.ROOT).contains("useserverprepstmts=false")) {
+            throw new IllegalArgumentException("db.url: useServerPrepStmts=false makes the driver write values into the SQL, escaped for "
+                    + "another sql_mode than the one set here: leave it out");
+        }
         if (mysql() && !url.contains("useServerPrepStmts")) {
             properties.setProperty("useServerPrepStmts", "true");
             if (!url.contains("cachePrepStmts")) properties.setProperty("cachePrepStmts", "true");
@@ -208,6 +213,10 @@ public final class Pool implements DataSource, AutoCloseable {
             if (lent.readOnlyChanged) c.setReadOnly(false);
             if (lent.isolation != null) c.setTransactionIsolation(lent.isolation);
             c.clearWarnings();
+            if (lent.altered) {
+                discard(c);
+                return;
+            }
             Physical back = new Physical(c, p.opened, System.nanoTime());
             if (c.isClosed()) return;
             idle.addFirst(back);

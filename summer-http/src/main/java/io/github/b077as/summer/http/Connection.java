@@ -3,6 +3,7 @@ package io.github.b077as.summer.http;
 import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.CancelledKeyException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SelectionKey;
@@ -23,6 +24,8 @@ import java.util.concurrent.locks.LockSupport;
 final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
+    private static final int PROGRESS = 16 * 1024;
+
     private record Item(Request request, byte[] errorBytes, boolean closeAfter) {}
 
     private static final AtomicIntegerFieldUpdater<Connection> QUEUED = AtomicIntegerFieldUpdater.newUpdater(Connection.class, "queued");
@@ -33,6 +36,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     private final ServerConfig cfg;
     private final HttpServer server;
     private final RequestAssembler assembler;
+    private final RequestMemory.Share share;
     SelectionKey key;
     private volatile SocketAddress remote;
 
@@ -42,13 +46,15 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     private volatile ConcurrentLinkedQueue<Item> queue;   // created by the (single) producer, the loop thread, on the first request
     private volatile int queued;
     private volatile int closed;
+    private volatile boolean paused;   // not reading: as much is waiting for the handler as may
     private volatile Thread writer;
     volatile long lastActive = System.nanoTime();
 
     /** {@code remoteOverride}: the client address announced by a PROXY header, or null to use the TCP peer. */
     Connection(EventLoop loop, SocketChannel channel, ServerConfig cfg, HttpServer server, SocketAddress remoteOverride) {
         this.loop = loop; this.channel = channel; this.cfg = cfg; this.server = server; this.remote = remoteOverride;
-        this.assembler = new RequestAssembler(cfg, this, this::remote, null);
+        this.share = new RequestMemory.Share(server.memory);
+        this.assembler = new RequestAssembler(cfg, this, this::remote, null, share);
         this.preface = cfg.http2 ? 0 : -1;
     }
 
@@ -83,6 +89,20 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
             if (i < end) preface = -1;
         }
         assembler.onData(data, off, end);
+        if (queued > 0 && share.held() > cfg.maxBodyBytes && !assembler.isClosing()) {
+            paused = true;
+            key.interestOpsAnd(~SelectionKey.OP_READ);
+            if (queued == 0) resume();                             // the handler was done before it could see that
+        }
+    }
+
+    /** Reads again if that was stopped and there is room. Any thread. */
+    private void resume() {
+        if (!paused || queued > 0 && share.held() > cfg.maxBodyBytes) return;
+        assembler.restartClock();
+        paused = false;
+        try { key.interestOpsOr(SelectionKey.OP_READ); } catch (CancelledKeyException gone) { return; }
+        loop.wakeup();
     }
 
     /** Loop thread: gives the socket to the HTTP/2 code. {@code before} preface bytes came in earlier calls. */
@@ -91,6 +111,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         System.arraycopy(data, off, read, before, end - off);
         SocketAddress peer = remote();
         CLOSED.set(this, 1);                 // as far as the loop goes; the socket lives on
+        share.close();
         key.cancel();
         loop.wakeup();
         server.serveHttp2(channel, read, peer);
@@ -117,15 +138,20 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         enqueue(new Item(null, ResponseWriter.error(e.status), true));
     }
 
-    @Override public void sendContinue() { writeRaw(ResponseWriter.CONTINUE); }
+    /**
+     * Only when no handler is at work, or it would land in the middle of an earlier response. A client that gets none sends
+     * the body anyway after a while (RFC 9110, 10.1.1).
+     */
+    @Override public void sendContinue() { if (queued == 0) writeRaw(ResponseWriter.CONTINUE); }
 
     @Override public void overflow() { close(); }
 
     /** Loop thread: sweep for timeouts. */
     void checkTimeouts(long now) {
-        if (queued > 0 || isClosed()) return;                        // a handler is working: its time is the application's business
+        if (isClosed() || paused) return;
+        // while a handler works its time is the application's business, but not that of a next request that is only half here
         switch (assembler.waiting()) {
-            case IDLE -> { if (now - lastActive > cfg.idleTimeoutNanos) close(); }
+            case IDLE -> { if (queued == 0 && now - lastActive > cfg.idleTimeoutNanos) close(); }
             case HEAD -> { long s = assembler.phaseStartNanos(); if (s != 0 && now - s > cfg.headerTimeoutNanos) timeout("header"); }
             case BODY -> { if (now - assembler.phaseStartNanos() > cfg.bodyTimeoutNanos) timeout("body"); }
             case CLOSED -> { }
@@ -135,12 +161,19 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     private void timeout(String phase) {
         server.timeouts.increment();
         server.notifyTimedOut(remote(), phase);
+        if (queued > 0) {                                            // in its turn, after the responses that are still due
+            assembler.stop();
+            key.interestOpsAnd(~SelectionKey.OP_READ);
+            enqueue(new Item(null, ResponseWriter.error(408), true));
+            return;
+        }
         writeRawQuietly(ResponseWriter.error(408));
         close();
     }
 
     private void writeRaw(byte[] bytes) {
-        try { channel.write(ByteBuffer.wrap(bytes)); } catch (IOException e) { close(); }
+        // the socket takes these few bytes, unless the client has stopped reading: then half of them would be worse than none
+        try { if (channel.write(ByteBuffer.wrap(bytes)) < bytes.length) close(); } catch (IOException e) { close(); }
     }
 
     private void writeRawQuietly(byte[] bytes) {
@@ -156,7 +189,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         if (QUEUED.getAndIncrement(this) == 0) {
             try {
                 server.executor.execute(this::drain);
-            } catch (RuntimeException rejected) {                    // executor shut down
+            } catch (RuntimeException | Error rejected) {            // executor shut down, or no thread to be had
                 close();
             }
         }
@@ -167,9 +200,19 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         try {
             while (true) {
                 Item it = queue.poll();
-                if (it != null && !isClosed()) run(it);
+                if (it != null && !isClosed()) {
+                    long body = it.request == null ? 0 : it.request.body().length;
+                    boolean ours = share.handOver(body);
+                    if (paused) resume();
+                    try {
+                        run(it);
+                    } finally {
+                        if (ours) server.memory.free(body);
+                    }
+                }
                 if (QUEUED.decrementAndGet(this) == 0) break;
             }
+            if (paused) resume();
             lastActive = System.nanoTime();
             if (peerClosed || server.isDraining()) { if (queued == 0) close(); }
         } catch (Throwable t) {
@@ -206,16 +249,22 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     @Override public void upgrade(byte[] head, SocketHandler handler, Request request, WsUpgrade.Accepted accepted) {
         SocketAddress peer = remote();
         CLOSED.set(this, 1);                 // as far as the loop goes; the socket lives on
+        share.close();
         key.cancel();                        // before the 101 leaves: the client sends nothing until it has that
         loop.wakeup();
         server.serveWebSocket(channel, head, handler, request, accepted, peer);
     }
 
     @Override public void transferFile(FileChannel fc, long size) throws IOException {
-        long pos = 0, deadline = System.nanoTime() + cfg.writeTimeoutNanos;
+        long pos = 0, mark = 0, deadline = System.nanoTime() + cfg.writeTimeoutNanos;
         while (pos < size) {
             long n = fc.transferTo(pos, size - pos, channel);
-            if (n > 0) { pos += n; deadline = System.nanoTime() + cfg.writeTimeoutNanos; continue; }
+            if (n > 0) {
+                pos += n;
+                // more time for real progress only, not for a client that takes a few bytes now and then
+                if (pos - mark >= PROGRESS) { mark = pos; deadline = System.nanoTime() + cfg.writeTimeoutNanos; }
+                continue;
+            }
             if (fc.size() < size) throw new IOException("file shrank while being sent");
             awaitWritable(deadline);
         }
@@ -242,6 +291,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     /** Any thread. Idempotent. */
     void close() {
         if (!CLOSED.compareAndSet(this, 0, 1)) return;
+        share.close();
         try { if (key != null) key.cancel(); } catch (RuntimeException ignored) { }
         try { channel.close(); } catch (IOException ignored) { }
         Thread w = writer;

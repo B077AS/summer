@@ -317,6 +317,75 @@ class H2Test {
         }
     }
 
+    /** A byte of window just before each timeout kept a response, and its thread, for as long as the client liked. */
+    @Test void aClientThatGrantsAByteNowAndThenLosesTheStream() throws Exception {
+        HttpServer s = start(ServerConfig.builder().writeTimeout(Duration.ofMillis(500)));
+        try (Client c = new Client(s, 4, 0)) {
+            c.request(1, Client.get("/big"), true);
+            var granting = Thread.startVirtualThread(() -> {
+                try {
+                    for (int i = 0; i < 100; i++) {
+                        Thread.sleep(100);
+                        c.send(H2FrameWriter.windowUpdate(1, 1));
+                    }
+                } catch (IOException | InterruptedException over) {
+                    // the test has ended
+                }
+            });
+            long started = System.nanoTime();
+            H2Frame f = c.next();
+            while (!(f instanceof H2Frame.Reset)) f = c.next();
+            assertEquals(new H2Frame.Reset(1, H2Error.CANCEL), f);
+            assertTrue(System.nanoTime() - started < 3_000_000_000L);
+            granting.interrupt();
+        }
+    }
+
+    /** Asks and asks with all the window there is, and reads nothing: once every answer was kept in memory. */
+    @Test void aClientThatDoesNotReadCannotAskForEver() throws Exception {
+        var handled = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer s = HttpServer.start(ServerConfig.builder().port(0).host("127.0.0.1").writeTimeout(Duration.ofSeconds(4))
+                .shutdownGrace(Duration.ofMillis(200)).build(), x -> {
+            handled.incrementAndGet();
+            x.response().body(new byte[16_000]);
+        });
+        servers.add(s);
+        try (Client c = new Client(s, 4, Integer.MAX_VALUE)) {
+            c.send(H2FrameWriter.windowUpdate(0, Integer.MAX_VALUE - 65_535));
+            var asking = Thread.startVirtualThread(() -> {
+                try {
+                    for (int id = 1; id < 40_000; id += 2) c.request(id, Client.get("/"), true);
+                } catch (IOException stopped) {
+                    // it stops taking them, and then it closes
+                }
+            });
+            Thread.sleep(2_000);
+            // what the sockets' own buffers took, and then as many as may be open, twice
+            assertTrue(handled.get() < 2_000, handled + " answers");
+            for (int i = 0; i < 100 && s.activeConnections() > 0; i++) Thread.sleep(100);
+            assertEquals(0, s.activeConnections(), "and the write timeout ends it");
+            asking.join(2_000);
+        }
+    }
+
+    /** Many streams wait for the connection's window, which opens a little at a time: all of them get there. */
+    @Test void everyStreamGetsItsShareOfASmallWindow() throws Exception {
+        HttpServer s = start(ServerConfig.builder());
+        try (Client c = new Client(s, 4, 1_000_000)) {
+            for (int id = 1; id < 40; id += 2) c.request(id, Client.get("/big"), true);
+            long left = 20 * 1_000_000L;
+            int ended = 0;
+            while (left > 0) {
+                if (c.next() instanceof H2Frame.Data d) {
+                    left -= d.data().length;
+                    if (d.endStream()) ended++;
+                    c.send(H2FrameWriter.windowUpdate(0, Math.max(1, d.data().length)));
+                }
+            }
+            assertEquals(20, ended);
+        }
+    }
+
     @Test void aRequestThatStopsHalfWayIsCancelled() throws Exception {
         HttpServer s = start(ServerConfig.builder().bodyTimeout(Duration.ofMillis(500)));
         try (Client c = new Client(s)) {

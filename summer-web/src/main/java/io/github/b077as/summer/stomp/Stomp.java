@@ -30,6 +30,8 @@ public class Stomp implements SocketHandler {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.stomp");
     private static final String TOPICS = "/topic/";
     private static final int MAX_SUBSCRIPTIONS = 100;
+    /** Of an id or a destination: a subscription keeps both, and its id goes out with every message. */
+    private static final int MAX_NAME = 256;
 
     /** What a {@link Topic} method is registered as. */
     @FunctionalInterface
@@ -88,9 +90,13 @@ public class Stomp implements SocketHandler {
         this.allowed = check;
     }
 
-    /** Publishes to everyone following {@code destination}: a {@code String} as it is, anything else as JSON. */
+    /**
+     * Publishes to everyone following {@code destination}: a {@code String} as it is, anything else as JSON. A string cannot
+     * hold the character NUL, which ends a message in this protocol: what came after it would be read as another one.
+     */
     public void send(String destination, Object message) {
         if (!destination.startsWith(TOPICS)) throw new IllegalArgumentException("topics start with " + TOPICS + ": " + destination);
+        if (message instanceof String text && text.indexOf('\0') >= 0) throw new IllegalArgumentException("a message cannot hold the character NUL");
         Map<WebSocket, List<String>> followers = topics.get(destination);
         if (followers == null) return;
         boolean plain = message instanceof String;
@@ -150,6 +156,10 @@ public class Stomp implements SocketHandler {
                 String destination = frame.headers().get("destination");
                 if (id == null || destination == null || !destination.startsWith(TOPICS)) {
                     error(socket, "SUBSCRIBE needs an id and a destination under " + TOPICS);
+                    return;
+                }
+                if (id.length() > MAX_NAME || destination.length() > MAX_NAME) {
+                    error(socket, "an id or a destination has at most " + MAX_NAME + " characters");
                     return;
                 }
                 try {

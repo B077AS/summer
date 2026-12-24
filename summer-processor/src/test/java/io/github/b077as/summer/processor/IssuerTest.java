@@ -48,12 +48,25 @@ class IssuerTest {
     private volatile String keys = "{\"keys\":[]}";
     private volatile String discovery;
     private volatile int status = 200;
+    private volatile boolean stall;
     private final AtomicInteger fetched = new AtomicInteger();
 
     @BeforeEach void issuer() throws Exception {
-        server = HttpServer.start(ServerConfig.builder().host("127.0.0.1").port(0).build(), exchange -> {
+        server = HttpServer.start(ServerConfig.builder().host("127.0.0.1").port(0).shutdownGrace(java.time.Duration.ofMillis(200)).build(), exchange -> {
             String path = exchange.request().rawPath();
             if (path.equals("/keys")) fetched.incrementAndGet();
+            if (path.equals("/keys") && stall) {
+                exchange.response().stream(out -> {
+                    out.write("{\"keys\":[         ".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    try {
+                        Thread.sleep(30_000);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                return;
+            }
             if (path.equals("/moved")) {
                 exchange.response().status(302).setHeader("Location", url + "/keys").body("");
                 return;
@@ -167,6 +180,36 @@ class IssuerTest {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(pair.getPublic().getEncoded(), "HmacSHA256"));
             assertEquals(401, get(h, "/me", input + "." + b64(mac.doFinal(input.getBytes(StandardCharsets.US_ASCII)))));
+        }
+    }
+
+    /** The answer starts and never ends: once held a lock for ever, and every request that needed a key with it. */
+    @Test void anIssuerThatStopsMidAnswerIsGivenUpOn() throws Exception {
+        KeyPair pair = pair("ES256", 0);
+        publish(jwk("one", pair));
+        stall = true;
+        try (Container app = start(compile(), "security.issuer.pause", "50ms")) {
+            Handler h = app.get(Handler.class);
+            String token = token("ES256", "one", pair, claims(""));
+            var first = java.util.concurrent.CompletableFuture.supplyAsync(() -> get(h, "/me", token));
+            assertEquals(503, first.get(12, java.util.concurrent.TimeUnit.SECONDS));
+            stall = false;
+            Thread.sleep(100);
+            assertEquals(200, get(h, "/me", token));
+        }
+    }
+
+    /** With one registration for the web app and the API, an ID token has the audience of an access token. */
+    @Test void anotherKindOfTokenForThisAudienceIsNotAnAccessToken() throws Exception {
+        KeyPair pair = pair("ES256", 0);
+        publish(jwk("one", pair));
+        try (Container app = start(compile())) {
+            Handler h = app.get(Handler.class);
+            assertEquals(200, get(h, "/me", token("ES256", "one", pair, claims(",\"typ\":\"Bearer\""))));
+            for (String mark : List.of("\"at_hash\":\"x\"", "\"c_hash\":\"x\"", "\"typ\":\"ID\"", "\"typ\":\"Refresh\"", "\"typ\":\"Logout\"",
+                    "\"events\":{\"http://schemas.openid.net/event/backchannel-logout\":{}}")) {
+                assertEquals(401, get(h, "/me", token("ES256", "one", pair, claims("," + mark))), mark);
+            }
         }
     }
 

@@ -34,6 +34,23 @@ class BuildErrorsTest {
                 "@Component public class B { public B(A a) { } }");
     }
 
+    /** Without an error the changes of a failed method would stay, and nobody would know until then. */
+    @Test void aTransactionNobodyStarts() throws IOException {
+        String tx = "@io.github.b077as.summer.data.Tx ";
+        String nothing = "nothing would start a transaction here";
+        fails("A", nothing, "public interface A { " + tx + "void move(); }", "@Component public class B implements A { public void move() { } }");
+        fails("A", nothing, "public abstract class A { " + tx + "public abstract void move(); }",
+                "@Component public class B extends A { public void move() { } }");
+        fails("A", nothing, "@io.github.b077as.summer.data.Row public record A(long id) { " + tx + "public void move() { } }");
+        fails("A", nothing, "@io.github.b077as.summer.data.Table public class A { @io.github.b077as.summer.data.Id public Long id; " + tx + "public void move() { } }");
+        fails("A", nothing, "public class A { " + tx + "public void move() { } }");
+        Compile app = new Compile(dir.resolve("app")).sources("t", "@App public class Main { " + tx + "public void move() { } }");
+        assertFalse(app.ok);
+        assertTrue(app.errors().contains(nothing), app.errors());
+        new Compile(dir.resolve("fine")).sources("t", "@App public class Main { }", "public interface A { " + tx + "default void move() { } }",
+                "@Component public class B implements A { }").expectSuccess();
+    }
+
     @Test void missingBean() throws IOException {
         fails("A", "no component of type Runnable. Is it missing @Component", "@Component public class A { public A(Runnable r) { } }");
         fails("A", "@Config(\"the.key\")", "@Component public class A { public A(String url) { } }");

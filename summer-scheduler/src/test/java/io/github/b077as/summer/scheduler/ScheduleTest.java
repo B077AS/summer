@@ -139,7 +139,7 @@ class ScheduleTest {
     }
 
     @Test void mistakesAreRefusedWithAReason() {
-        for (String s : new String[] {"", "03:00", "every", "every 10", "every 0s", "every 500ms", "every 1d on mon",
+        for (String s : new String[] {"", "03:00", "every", "every 10", "every 0s", "every 500ms", "every 36501d", "every 106751991167d", "every 1d on mon",
                 "every 1h between 08:00", "every 1h between 08:00-08:00", "every 1h until 5", "daily", "daily 24:00", "daily 03:00,",
                 "weekly 09:00", "weekly funday 09:00", "monthly 0 00:00", "monthly 29 00:00", "monthly 1", "cron * * * * *",
                 "cron 60 * * * * *", "cron 0 0 0 31 FEB ?", "cron 0 0 0 ? * MON-FRI#1", "daily 09:00 in", "daily 09:00 in Atlantis", "daily 09:00 except", "daily 09:00 except a,",

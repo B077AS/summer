@@ -8,12 +8,14 @@ import javax.lang.model.element.Modifier;
 import javax.lang.model.element.RecordComponentElement;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.PrimitiveType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.ElementFilter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,7 +25,8 @@ import java.util.regex.PatternSyntaxException;
 
 /**
  * Writes the code that checks what clients send: a reference that is not {@code Optional} or {@code @Nullable} is
- * required, and the constraint annotations hold, all the way down through records, classes with getters and collections.
+ * required, and the constraint annotations hold, all the way down through records, classes with getters, collections, maps
+ * and arrays. A constraint that would not be checked does not compile.
  */
 final class Validators {
     private static final List<String> CONSTRAINTS = List.of("Length", "Range", "Pattern", "Email");
@@ -121,15 +124,22 @@ final class Validators {
      */
     String lambda(TypeMirror t, Element at, String name) {
         StringBuilder out = new StringBuilder();
-        emit(out, "value_", t, t.getAnnotationMirrors(), WiringWriter.quote(name), name.isEmpty(), at);
+        emit(out, "value_", t, t, WiringWriter.quote(name), name.isEmpty(), at);
         return out.isEmpty() ? null : "(value_, check_) -> {\n" + out + "}";
     }
 
     /** True if a constraint annotation appears on the type or inside its type arguments. */
     boolean constrained(TypeMirror t) {
-        if (t.getAnnotationMirrors().stream().anyMatch(m -> CONSTRAINTS.stream().anyMatch(c -> is(m, c)))) return true;
-        return t instanceof DeclaredType d && d.getTypeArguments().stream().anyMatch(this::constrained);
+        if (t.getAnnotationMirrors().stream().anyMatch(Validators::constraint)) return true;
+        return switch (t) {
+            case DeclaredType d -> d.getTypeArguments().stream().anyMatch(this::constrained);
+            case ArrayType a -> constrained(a.getComponentType());
+            case WildcardType w -> w.getExtendsBound() != null && constrained(w.getExtendsBound());
+            default -> false;
+        };
     }
+
+    private static boolean constraint(AnnotationMirror m) { return CONSTRAINTS.stream().anyMatch(c -> is(m, c)); }
 
     private static boolean is(AnnotationMirror m, String simpleName) {
         return ((TypeElement) m.getAnnotationType().asElement()).getQualifiedName().contentEquals(Routes.WEB + simpleName);
@@ -154,10 +164,49 @@ final class Validators {
         return wanted != null && graph.types.isAssignable(graph.types.erasure(t), graph.types.erasure(wanted.asType()));
     }
 
-    private void emit(StringBuilder out, String value, TypeMirror t, List<? extends AnnotationMirror> annotations, String path,
-                      boolean top, Element at) {
-        if (t instanceof WildcardType w) t = w.getExtendsBound();
+    /** What is said about a value where its type is written, as {@code T} perhaps, and where {@code T} was given. */
+    private List<AnnotationMirror> annotations(TypeMirror t, TypeMirror written, Element at) {
+        List<AnnotationMirror> all = new ArrayList<>(written.getAnnotationMirrors());
+        for (AnnotationMirror m : t.getAnnotationMirrors()) {
+            AnnotationMirror same = null;
+            for (AnnotationMirror known : all) if (known.getAnnotationType().toString().equals(m.getAnnotationType().toString())) same = known;
+            if (same == null) all.add(m);
+            else if (constraint(m) && !same.toString().equals(m.toString())) {
+                graph.error(at, "both " + same + " and " + m + " are said about one value: keep one");
+            }
+        }
+        return all;
+    }
+
+    private static TypeMirror bound(TypeMirror t) { return t instanceof WildcardType w ? w.getExtendsBound() : t; }
+
+    /** A type argument as it was written, if {@code written} is the same type as the one it is an argument of. */
+    private static TypeMirror argument(TypeMirror written, int i, List<? extends TypeMirror> actual) {
+        return written instanceof DeclaredType d && d.getTypeArguments().size() == actual.size() ? d.getTypeArguments().get(i) : actual.get(i);
+    }
+
+    /** {@code t} as the collection or map it is, so that a class of its own says what it holds. */
+    private DeclaredType as(TypeMirror t, String wanted) {
+        if (!(t instanceof DeclaredType d)) return null;
+        if (graph.types.erasure(d).toString().equals(wanted)) return d;
+        for (TypeMirror parent : graph.types.directSupertypes(d)) {
+            if (!assignable(parent, wanted)) continue;
+            DeclaredType found = as(parent, wanted);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /**
+     * @param t       the type with nothing left to fill in
+     * @param written the same as the source has it, where the annotations are
+     */
+    private void emit(StringBuilder out, String value, TypeMirror t, TypeMirror written, String path, boolean top, Element at) {
+        t = bound(t);
+        written = bound(written);
         if (t == null || t.getKind() == TypeKind.TYPEVAR) return;
+        if (written == null) written = t;
+        List<AnnotationMirror> annotations = annotations(t, written, at);
         AnnotationMirror length = find(annotations, "Length");
         AnnotationMirror range = find(annotations, "Range");
         AnnotationMirror pattern = find(annotations, "Pattern");
@@ -173,7 +222,10 @@ final class Validators {
         if (raw.equals("java.util.Optional") && arguments.size() == 1) {
             StringBuilder inner = new StringBuilder();
             String unwrapped = "v" + ++variables;
-            emit(inner, unwrapped, arguments.getFirst(), arguments.getFirst().getAnnotationMirrors(), path, false, at);
+            if (annotations.stream().anyMatch(Validators::constraint)) {
+                graph.error(at, "a constraint on an Optional is about nothing: write it inside, as in Optional<@Length(max = 5) String>");
+            }
+            emit(inner, unwrapped, arguments.getFirst(), argument(written, 0, arguments), path, false, at);
             if (!inner.isEmpty()) {
                 out.append("if (").append(value).append(" != null && ").append(value).append(".isPresent()) {\nvar ").append(unwrapped)
                         .append(" = ").append(value).append(".get();\n").append(inner).append("}\n");
@@ -185,7 +237,8 @@ final class Validators {
         boolean text = assignable(t, "java.lang.CharSequence");
         boolean collection = assignable(t, "java.util.Collection");
         boolean map = assignable(t, "java.util.Map");
-        if (length != null && !text && !collection) graph.error(at, "@Length applies to strings and collections, not " + graph.simple(t));
+        boolean array = t.getKind() == TypeKind.ARRAY;
+        if (length != null && !text && !collection && !array) graph.error(at, "@Length applies to strings, collections and arrays, not " + graph.simple(t));
         if ((pattern != null || email != null) && !text) graph.error(at, "@Pattern and @Email apply to strings, not " + graph.simple(t));
         if (range != null && !assignable(t, "java.lang.Number")) graph.error(at, "@Range applies to numbers, not " + graph.simple(t));
 
@@ -200,8 +253,8 @@ final class Validators {
             format.append("check_.pattern(").append(path).append(", ").append(value).append(", ").append(WiringWriter.quote(regex)).append(");\n");
         }
         if (email != null) format.append("check_.email(").append(path).append(", ").append(value).append(");\n");
-        if (length != null && (text || collection)) {
-            String call = "check_.length(" + path + ", " + value + ", " + attribute(length, "min", 0) + ", "
+        if (length != null && (text || collection || array)) {
+            String call = "check_.length(" + path + ", " + value + (array ? ".length" : "") + ", " + attribute(length, "min", 0) + ", "
                     + attribute(length, "max", Integer.MAX_VALUE) + ")";
             // a pattern is only run on a string of an acceptable length
             if (format.isEmpty()) inner.append(call).append(";\n");
@@ -211,21 +264,33 @@ final class Validators {
         }
         if (range != null) range(inner, value, path, range);
 
-        if (collection && arguments.size() == 1) {
+        DeclaredType container = collection ? as(t, "java.util.Collection") : map ? as(t, "java.util.Map") : null;
+        List<? extends TypeMirror> held = container == null ? List.of() : container.getTypeArguments();
+        // List<@Length(max = 3) T> says it of T where it is written, and the type it is an argument of has as many
+        TypeMirror source = arguments.size() == held.size() ? written : container;
+        if (collection && held.size() == 1 || array) {
             String element = "v" + ++variables;
             String index = "i" + variables;
             StringBuilder each = new StringBuilder();
-            emit(each, element, arguments.getFirst(), arguments.getFirst().getAnnotationMirrors(), path + " + \"[\" + " + index + " + \"]\"", false, at);
+            TypeMirror one = array ? ((ArrayType) t).getComponentType() : held.getFirst();
+            TypeMirror oneWritten = !array ? argument(source, 0, held) : written instanceof ArrayType a ? a.getComponentType() : one;
+            emit(each, element, one, oneWritten, path + " + \"[\" + " + index + " + \"]\"", false, at);
             if (!each.isEmpty()) {
                 inner.append("int ").append(index).append(" = 0;\nfor (var ").append(element).append(" : ").append(value).append(") {\n")
                         .append(each).append(index).append("++;\n}\n");
             }
-        } else if (map && arguments.size() == 2) {
+        } else if (map && held.size() == 2) {
+            if (constrained(held.get(0)) || constrained(argument(source, 0, held))) {
+                String key = "v" + ++variables;
+                StringBuilder keys = new StringBuilder();
+                emit(keys, key, held.get(0), argument(source, 0, held), path, false, at);
+                inner.append("for (var ").append(key).append(" : ").append(value).append(".keySet()) {\n").append(keys).append("}\n");
+            }
             String element = "v" + ++variables;
             StringBuilder each = new StringBuilder();
-            emit(each, element, arguments.get(1), arguments.get(1).getAnnotationMirrors(), path, false, at);
+            emit(each, element, held.get(1), argument(source, 1, held), path, false, at);
             if (!each.isEmpty()) inner.append("for (var ").append(element).append(" : ").append(value).append(".values()) {\n").append(each).append("}\n");
-        } else if (!text && !collection && !map && structured(t)) {
+        } else if (!text && !collection && !map && !array && structured(t)) {
             inner.append(method((DeclaredType) t, at)).append('(').append(value).append(", ").append(path).append(", check_);\n");
         }
 
@@ -255,10 +320,11 @@ final class Validators {
     /** The validator of one record or class; written once, so that a type may contain itself. */
     private String method(DeclaredType t, Element at) {
         String type = writer.type(t);
-        String known = methods.get(type);
+        String written = type + " " + t;   // with its annotations: Box<@Length(max = 3) String> is checked unlike Box<String>
+        String known = methods.get(written);
         if (known != null) return known;
         String name = "check_" + methods.size();
-        methods.put(type, name);
+        methods.put(written, name);
         TypeElement e = (TypeElement) t.asElement();
         if (!graph.canSee(e)) graph.error(at, e.getQualifiedName() + " is not visible to the generated wiring: make it public");
         StringBuilder body = new StringBuilder();
@@ -271,12 +337,12 @@ final class Validators {
                     if (constrained(declared)) graph.error(at, c.getSimpleName() + "." + field.getSimpleName() + " has a constraint but no getter");
                     continue;
                 }
-                TypeMirror actual = c.equals(e) ? graph.types.asMemberOf(t, field) : declared;
+                TypeMirror actual = graph.types.asMemberOf(t, field);
                 String value = "v" + ++variables;
                 String path = "(path_.isEmpty() ? \"" + field.getSimpleName() + "\" : path_ + \"." + field.getSimpleName() + "\")";
                 StringBuilder check = new StringBuilder();
-                // asMemberOf resolves type variables but may lose the annotations, which the declaration has
-                emit(check, value, declared.getKind() == TypeKind.TYPEVAR ? actual : declared, declared.getAnnotationMirrors(), path, false, at);
+                // the one has the type variables filled in, the other the annotations
+                emit(check, value, actual, declared, path, false, at);
                 if (!check.isEmpty()) {
                     body.append("{\nvar ").append(value).append(" = value_.").append(accessor.getSimpleName()).append("();\n")
                             .append(check).append("}\n");

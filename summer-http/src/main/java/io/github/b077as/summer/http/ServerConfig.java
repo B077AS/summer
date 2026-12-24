@@ -17,6 +17,7 @@ public final class ServerConfig {
     final int maxHeaderCount;
     final int maxBodyBytes;
     final int maxPipeline;
+    final long maxBufferedBytes;
     final boolean http2;
     final Protocol http2Protocol;   // null = our own
     final int maxConcurrentStreams;
@@ -42,6 +43,9 @@ public final class ServerConfig {
         host = b.host; port = b.port; backlog = b.backlog; maxConnections = b.maxConnections;
         maxRequestLine = b.maxRequestLine; maxHeaderBytes = b.maxHeaderBytes; maxHeaderCount = b.maxHeaderCount;
         maxBodyBytes = b.maxBodyBytes; maxPipeline = b.maxPipeline;
+        // whatever the setting, one request of the largest size has to fit
+        maxBufferedBytes = Math.max(b.maxBufferedBytes > 0 ? b.maxBufferedBytes : Runtime.getRuntime().maxMemory() / 4,
+                2L * maxBodyBytes + 2L * maxHeaderBytes);
         http2 = b.http2; http2Protocol = b.http2Protocol; maxConcurrentStreams = b.maxConcurrentStreams;
         maxMessageBytes = b.maxMessageBytes; maxUnsentBytes = b.maxUnsentBytes;
         headerTimeoutNanos = b.headerTimeout.toNanos(); bodyTimeoutNanos = b.bodyTimeout.toNanos();
@@ -58,6 +62,8 @@ public final class ServerConfig {
 
     public static final class Builder {
         private Builder() { }
+
+        private long maxBufferedBytes;                     // 0 = a quarter of the heap
 
         private String host = null;                       // all interfaces
         private int port = 8080;
@@ -97,6 +103,15 @@ public final class ServerConfig {
         public Builder maxHeaderCount(int v) { this.maxHeaderCount = positive(v, 1, 10_000, "maxHeaderCount"); return this; }
         public Builder maxBodyBytes(int v) { this.maxBodyBytes = positive(v, 0, Integer.MAX_VALUE - 16, "maxBodyBytes"); return this; }
         public Builder maxPipeline(int v) { this.maxPipeline = positive(v, 1, 1024, "maxPipeline"); return this; }
+        /**
+         * What the bodies (and unfinished headers) of all requests being received, waiting or handled may take from the heap
+         * together. A request that does not fit is answered 503. Default: a quarter of the largest heap.
+         */
+        public Builder maxBufferedBytes(long v) {
+            if (v < 1) throw new IllegalArgumentException("maxBufferedBytes must be positive: " + v);
+            this.maxBufferedBytes = v;
+            return this;
+        }
         /** HTTP/2 on the same port: offered through ALPN with TLS, and by prior knowledge (h2c) without. Default on. */
         public Builder http2(boolean v) { this.http2 = v; return this; }
         /** Serves HTTP/2 with another implementation instead of ours; see {@link Protocol}. */

@@ -9,16 +9,37 @@ final class BodyBuffer {
     private int len;
     private final int max;
 
-    BodyBuffer(int max) { this.max = max; }
+    private final RequestMemory.Share share;
+
+    BodyBuffer(int max) { this(max, new RequestMemory.Share(null)); }
+
+    BodyBuffer(int max, RequestMemory.Share share) { this.max = max; this.share = share; }
 
     int length() { return len; }
 
     void append(byte[] src, int off, int n) throws ParseException {
         if ((long) len + n > max) throw new ParseException(413, "body too large");
-        if (len + n > buf.length) buf = Arrays.copyOf(buf, Math.min(Math.max(Math.max(len + n, buf.length * 2), 512), max));
+        if (len + n > buf.length) {
+            int size = (int) Math.min(Math.max(Math.max(len + n, buf.length * 2L), 512), max);
+            if (!share.take(size - buf.length)) throw new ParseException(503, "too much request data in memory");
+            try {
+                buf = Arrays.copyOf(buf, size);
+            } catch (OutOfMemoryError e) {
+                share.free(size - buf.length);
+                throw e;
+            }
+        }
         System.arraycopy(src, off, buf, len, n);
         len += n;
     }
 
-    byte[] toArray() { return len == 0 ? EMPTY : (len == buf.length ? buf : Arrays.copyOf(buf, len)); }
+    /** The body. Its length stays taken from the share. */
+    byte[] toArray() {
+        byte[] body = len == 0 ? EMPTY : (len == buf.length ? buf : Arrays.copyOf(buf, len));
+        share.free(buf.length - len);
+        return body;
+    }
+
+    /** Instead of {@link #toArray}, when the request is given up. */
+    void discard() { share.free(buf.length); buf = EMPTY; len = 0; }
 }

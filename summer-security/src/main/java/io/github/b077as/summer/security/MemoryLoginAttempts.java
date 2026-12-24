@@ -6,6 +6,7 @@ import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.When;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -26,12 +27,36 @@ public class MemoryLoginAttempts implements LoginAttempts {
     private record Count(long since, int attempts) { }
 
     private final int perPair;
-    private final Map<String, Count> counts = bounded(LIMIT);
+    private final Map<String, Count> counts = new HashMap<>();
+    private final int limit;
     private final Map<String, Map<String, Long>> devices = bounded(LIMIT);
 
-    public MemoryLoginAttempts(@Config("security.login.attempts") @Default("5") int perPair) {
+    public MemoryLoginAttempts(@Config("security.login.attempts") @Default("5") int perPair) { this(perPair, LIMIT); }
+
+    /** With a size a test chooses. */
+    static MemoryLoginAttempts sized(int perPair, int limit) { return new MemoryLoginAttempts(perPair, limit); }
+
+    private MemoryLoginAttempts(int perPair, int limit) {
         if (perPair < 1) throw new IllegalArgumentException("security.login.attempts is at least 1");
         this.perPair = perPair;
+        this.limit = limit;
+    }
+
+    synchronized int size() { return counts.size(); }
+
+    /** Windows that are over hold nothing; if that is not enough, the lowest counts go until a tenth is free, never a full one first. */
+    private void sweep(long now) {
+        counts.values().removeIf(c -> now - c.since >= WINDOW);
+        int spare = counts.size() - (limit - limit / 10);
+        if (spare <= 0) return;
+        int[] attempts = counts.values().stream().mapToInt(Count::attempts).sorted().toArray();
+        int last = attempts[spare - 1];
+        for (var each = counts.values().iterator(); each.hasNext() && spare > 0; ) {
+            if (each.next().attempts <= last) {
+                each.remove();
+                spare--;
+            }
+        }
     }
 
     @Override public synchronized long attempt(String login, String address, String device) {
@@ -51,6 +76,7 @@ public class MemoryLoginAttempts implements LoginAttempts {
         for (String key : keys) {
             counts.merge(key, new Count(now, 1), (old, one) -> now - old.since >= WINDOW ? one : new Count(old.since, old.attempts + 1));
         }
+        if (counts.size() > limit) sweep(now);
         return 0;
     }
 

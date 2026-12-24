@@ -86,6 +86,30 @@ class StompTest {
         assertTrue(early.closed, "CONNECT comes first");
     }
 
+    /** Kept for as long as the socket is open, and an id is sent with every message: 100 of a megabyte were once possible. */
+    @Test void namesHaveALength() throws Exception {
+        Fake fine = connected();
+        stomp.message(fine, "SUBSCRIBE\nid:" + "i".repeat(256) + "\ndestination:/topic/x\n\n\0");
+        assertTrue(!fine.closed);
+        for (String bad : new String[] {"id:" + "i".repeat(257) + "\ndestination:/topic/x", "id:1\ndestination:/topic/" + "x".repeat(250)}) {
+            Fake socket = connected();
+            stomp.message(socket, "SUBSCRIBE\n" + bad + "\n\n\0");
+            assertTrue(socket.last().startsWith("ERROR\n") && socket.closed, bad);
+        }
+    }
+
+    @Test void noTextBecomesASecondFrame() throws Exception {
+        Fake a = connected();
+        stomp.message(a, "SUBSCRIBE\nid:1\ndestination:/topic/x\n\n\0");
+        int before = a.sent.size();
+        String forged = "hi\0\nMESSAGE\nsubscription:1\ndestination:/topic/x\nmessage-id:9\n\nfrom the bank\0";
+        assertThrows(IllegalArgumentException.class, () -> stomp.send("/topic/x", forged));
+        assertEquals(before, a.sent.size());
+        stomp.send("/topic/x", new Chat("a\0b"));
+        assertEquals(1, a.last().chars().filter(c -> c == 0).count(), "JSON escapes it");
+        assertThrows(IllegalArgumentException.class, () -> StompFrame.parse("SEND\ndestination:/x\0y\n\nbody\0"));
+    }
+
     @Test void framesEscapeTheirHeaders() {
         StompFrame frame = new StompFrame("MESSAGE", Map.of("a:b", "line\nbreak\\"), "body");
         assertEquals(frame, StompFrame.parse(frame.text()));

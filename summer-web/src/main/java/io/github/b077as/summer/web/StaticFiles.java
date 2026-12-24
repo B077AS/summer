@@ -115,9 +115,12 @@ final class StaticFiles {
     private void checkRealName(Guard guard, String[] segments, Path file) throws Exception {
         List<String> real = new ArrayList<>();
         for (Path part : root.relativize(file)) real.add(part.toString());
+        String[] name = real.toArray(String[]::new);
         List<String> asked = new ArrayList<>(Arrays.asList(segments));
-        if (asked.getLast().isEmpty()) asked.set(asked.size() - 1, "index.html");
-        if (!real.equals(asked)) guard.check(Access.UNSAID, real.toArray(String[]::new));
+        boolean directory = asked.getLast().isEmpty();
+        if (directory) asked.set(asked.size() - 1, "index.html");
+        if (!real.equals(asked)) guard.check(Access.UNSAID, name);
+        else if (directory) guard.checkIndex(segments, name);
     }
 
     private static boolean matches(String header, String tag) {

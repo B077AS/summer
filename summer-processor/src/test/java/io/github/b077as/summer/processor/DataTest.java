@@ -166,6 +166,36 @@ class DataTest {
         }
     }
 
+    /** The next request would have worked in another tenant's schema. */
+    @Test void whatOneCallerSetsTheNextDoesNotInherit() throws Exception {
+        try (Pool pool = new Pool(url("h2"), "", "", 1, java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(1));
+             Connection keeps = java.sql.DriverManager.getConnection(url("h2"))) {
+            String usual;
+            try (Connection first = pool.getConnection()) {
+                usual = first.getSchema();
+                first.createStatement().execute("create schema if not exists tenant_a");
+                first.setSchema("tenant_a");
+                assertEquals("tenant_a", first.getSchema().toLowerCase(java.util.Locale.ROOT));
+            }
+            try (Connection next = pool.getConnection()) {
+                assertEquals(usual, next.getSchema());
+            }
+            assertEquals(0, pool.inUse());
+            assertTrue(keeps.isValid(1));
+        }
+        assertThrows(IllegalArgumentException.class, () -> Pool.of("jdbc:mariadb://h/db?useServerPrepStmts=false", "", "", 1));
+    }
+
+    /** As the documentation says for H2. */
+    @Test void aUrlCanLimitHowLongAQueryTakes() {
+        try (Pool pool = Pool.of("jdbc:h2:mem:slow;QUERY_TIMEOUT=300", "", "", 1)) {
+            long started = System.nanoTime();
+            assertThrows(io.github.b077as.summer.data.DataException.class, () -> io.github.b077as.summer.data.Db.of(pool)
+                    .sql("select count(*) from system_range(1, 100000) a, system_range(1, 100000) b where a.x + b.x = 7").one(Long.class));
+            assertTrue(System.nanoTime() - started < 10_000_000_000L);
+        }
+    }
+
     @Test void manyCallersShareFewConnections() throws Exception {
         try (Pool pool = Pool.of(url("h2"), "", "", 3); var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             Db db = Db.of(pool);

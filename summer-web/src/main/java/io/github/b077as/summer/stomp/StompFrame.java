@@ -33,6 +33,7 @@ record StompFrame(String command, Map<String, String> headers, String body) {
         }
         int nul = text.indexOf('\0', end + 1);
         if (nul < 0) throw new IllegalArgumentException("the body does not end");
+        if (text.indexOf('\0') < nul) throw new IllegalArgumentException("NUL before the body");
         for (int i = nul + 1; i < text.length(); i++) {
             if (text.charAt(i) != '\n' && text.charAt(i) != '\r') throw new IllegalArgumentException("one frame to a message");
         }

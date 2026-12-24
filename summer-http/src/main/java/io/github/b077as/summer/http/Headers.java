@@ -10,8 +10,12 @@ import java.util.Locale;
  * Not thread safe: a request's headers belong to the one handler thread that serves it.
  */
 public final class Headers {
-    public Headers() { }
+    public Headers() { this(false); }
 
+    /** @param outgoing the headers of a response: every name and value is checked, whichever way it gets in */
+    Headers(boolean outgoing) { this.outgoing = outgoing; }
+
+    private final boolean outgoing;
     private String[] names = new String[12];
     private String[] values = new String[12];
     private int size;
@@ -35,8 +39,12 @@ public final class Headers {
 
     public boolean contains(String name) { return first(name) != null; }
 
-    /** Appends a field. The caller must have validated name and value. */
+    /**
+     * Appends a field. Those of a {@link Response} refuse what does not belong in a header, such as a line break; for others
+     * the caller must have validated name and value.
+     */
     public Headers add(String name, String value) {
+        if (outgoing) Response.validate(name, value);
         if (size == names.length) {
             names = java.util.Arrays.copyOf(names, size * 2);
             values = java.util.Arrays.copyOf(values, size * 2);
@@ -48,6 +56,7 @@ public final class Headers {
 
     /** Removes every field of that name, then appends one. */
     public Headers set(String name, String value) {
+        if (outgoing) Response.validate(name, value);      // before the old one is gone
         remove(name);
         return add(name, value);
     }

@@ -43,9 +43,18 @@ final class RequestAssembler {
     private long bodyRemaining;
     private volatile long phaseStart;  // nanoTime when the current head/body started arriving; 0 = idle
 
+    private final RequestMemory.Share share;
+
     RequestAssembler(ServerConfig cfg, Sink sink, Supplier<SocketAddress> remote, TlsInfo tls) {
-        this.cfg = cfg; this.sink = sink; this.remote = remote; this.tls = tls;
+        this(cfg, sink, remote, tls, new RequestMemory.Share(null));
     }
+
+    RequestAssembler(ServerConfig cfg, Sink sink, Supplier<SocketAddress> remote, TlsInfo tls, RequestMemory.Share share) {
+        this.cfg = cfg; this.sink = sink; this.remote = remote; this.tls = tls; this.share = share;
+    }
+
+    /** Reading was stopped on purpose for a while: that time does not count against the client. */
+    void restartClock() { if (phaseStart != 0) phaseStart = System.nanoTime(); }
 
     /** True when nothing is buffered and no request is half-received. */
     boolean isIdle() { return state == State.HEAD && inLen == 0 && phaseStart == 0; }
@@ -62,7 +71,17 @@ final class RequestAssembler {
     long phaseStartNanos() { return phaseStart; }
 
     /** Stop accepting input (after an error or a final request). */
-    void stop() { state = State.CLOSING; head = null; body = null; chunked = null; inLen = 0; in = null; phaseStart = 0; }
+    void stop() {
+        if (body != null) body.discard();
+        dropInput();
+        state = State.CLOSING; head = null; body = null; chunked = null; phaseStart = 0;
+    }
+
+    private void dropInput() {
+        if (in != null) share.free(in.length);
+        in = null;
+        inLen = 0;
+    }
 
     /** New bytes arrived. Only valid for the duration of the call. */
     void onData(byte[] data, int off, int end) {
@@ -91,7 +110,10 @@ final class RequestAssembler {
             switch (state) {
                 case HEAD -> {
                     if (phaseStart == 0) phaseStart = System.nanoTime();
-                    if (!mayCompleteHead) return pos - off;
+                    if (!mayCompleteHead) {                    // no line feed in what is new; but a line may not go on for ever
+                        if (end - pos > cfg.maxHeaderBytes + 4) throw new ParseException(431, "request header fields too large");
+                        return pos - off;
+                    }
                     ParsedHead h = new ParsedHead();
                     int n = Http1Parser.parseHead(b, pos, end, cfg, h);
                     if (n == 0) {
@@ -103,10 +125,10 @@ final class RequestAssembler {
                     boolean hasBody = h.chunked || h.contentLength > 0;
                     if (hasBody && h.expectContinue) sink.sendContinue();
                     if (h.chunked) {
-                        state = State.BODY_CHUNKED; chunked = new ChunkedDecoder(); body = new BodyBuffer(cfg.maxBodyBytes);
+                        state = State.BODY_CHUNKED; chunked = new ChunkedDecoder(); body = new BodyBuffer(cfg.maxBodyBytes, share);
                         phaseStart = System.nanoTime();
                     } else if (h.contentLength > 0) {
-                        state = State.BODY_FIXED; bodyRemaining = h.contentLength; body = new BodyBuffer(cfg.maxBodyBytes);
+                        state = State.BODY_FIXED; bodyRemaining = h.contentLength; body = new BodyBuffer(cfg.maxBodyBytes, share);
                         phaseStart = System.nanoTime();
                     } else {
                         complete(NO_BODY);
@@ -138,19 +160,23 @@ final class RequestAssembler {
         sink.request(r, closeAfter);
     }
 
-    private boolean stash(byte[] src, int off, int end) {
+    private boolean stash(byte[] src, int off, int end) throws ParseException {
         int n = end - off;
         if (n == 0) return true;
-        if (inLen + n > cfg.maxHeaderBytes + cfg.maxBodyBytes + 8192) { stop(); sink.overflow(); return false; }
-        if (in == null) in = new byte[Math.max(512, n * 2)];
-        else if (inLen + n > in.length) in = Arrays.copyOf(in, Math.max(in.length * 2, inLen + n));
+        if ((long) inLen + n > (long) cfg.maxHeaderBytes + cfg.maxBodyBytes + 8192) { stop(); sink.overflow(); return false; }
+        int before = in == null ? 0 : in.length;
+        if (inLen + n > before) {
+            int size = in == null ? Math.max(512, n * 2) : Math.max(before * 2, inLen + n);
+            if (!share.take(size - before)) throw new ParseException(503, "too much request data in memory");
+            in = in == null ? new byte[size] : Arrays.copyOf(in, size);
+        }
         System.arraycopy(src, off, in, inLen, n);
         inLen += n;
         return true;
     }
 
     private void compact(int consumed) {
-        if (consumed >= inLen) { inLen = 0; in = null; return; }
+        if (consumed >= inLen) { dropInput(); return; }
         if (consumed > 0) { System.arraycopy(in, consumed, in, 0, inLen - consumed); inLen -= consumed; }
     }
 }

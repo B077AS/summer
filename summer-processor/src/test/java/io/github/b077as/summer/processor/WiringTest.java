@@ -143,6 +143,18 @@ class WiringTest {
         assertEquals(List.of("closed"), c.type("t.Probe").getField("SEEN").get(null));
     }
 
+    /** Requests are still answered while the application stops, and what they publish must not fail them. */
+    @Test void eventsPublishedWhileStoppingAreStillHeard() throws Exception {
+        Compile c = compile("@Component public class Heard { public final java.util.List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>(); }",
+                "@Component public class Slow { private final Heard log; public Slow(Heard log) { this.log = log; } @On(async = true) void on(String s) { log.lines.add(s); } }",
+                "@Component public class Last { private final Events events; public Last(Events events) { this.events = events; }"
+                        + " @Stop void stop() { events.publish(\"bye\"); } }").expectSuccess();
+        Container app = c.app("t.MainWiring").start();
+        Object log = app.get(c.type("t.Heard"));
+        app.close();
+        assertEquals(List.of("bye"), log.getClass().getField("lines").get(log));
+    }
+
     @Test void eventsReachListenersInOrderSynchronouslyOrNot() throws Exception {
         Compile c = compile(
                 "public record Created(String who) { }",

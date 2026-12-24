@@ -16,6 +16,7 @@ import io.github.b077as.summer.web.Unauthorized;
 import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -38,6 +39,8 @@ import java.util.Set;
 @Order(-950)
 @Use({Security.class, Https.class})
 public class TrustedIssuer implements Authenticator, Filter {
+    private static final Set<String> OTHER_KINDS = Set.of("id", "refresh", "logout");
+
     private final Https https;
     private final Optional<IssuerUsers> users;
     private final String issuer;
@@ -105,6 +108,12 @@ public class TrustedIssuer implements Authenticator, Filter {
                 .anyMatch(k -> Jose.verifies(algorithm, k.key(), parts[0] + "." + parts[1], parts[2]));
         if (!signed) throw Jose.invalid();
         Map<String, Object> claims = Jose.object(parts[1]);
+        // signed by the same key and, with one registration for a web app and its API, for the same audience: but what says it
+        // is an ID, refresh or logout token was never meant to open anything here
+        if (claims.containsKey("at_hash") || claims.containsKey("c_hash") || claims.containsKey("events")
+                || claims.get("typ") instanceof String kind && OTHER_KINDS.contains(kind.toLowerCase(Locale.ROOT))) {
+            throw Jose.invalid();
+        }
         String subject = Jose.subject(claims, issuer, audience, System.currentTimeMillis() / 1000);
         if (users.isPresent()) return users.get().byClaims(Map.copyOf(claims.entrySet().stream()
                 .filter(e -> e.getValue() != null).collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue))));

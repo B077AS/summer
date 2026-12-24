@@ -20,7 +20,10 @@ public interface UserStore {
 
     /**
      * Called after a login whose stored hash is weaker than what {@link Passwords#hash} makes today, with a new hash of the
-     * same password. Save it to move old accounts over; the default keeps the old one.
+     * same password. Save it to move old accounts over; the default keeps the old one. Save it only over the old hash, so
+     * that a password changed at this very moment stays changed:
+     * {@code update account set password_hash = :hash where id = :id and password_hash = :old}, the old one being
+     * {@code user.passwordHash()}.
      */
     default void rehashed(User user, String hash) { }
 

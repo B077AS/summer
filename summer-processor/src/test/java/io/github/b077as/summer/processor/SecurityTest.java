@@ -137,6 +137,27 @@ class SecurityTest {
         }
     }
 
+    @Test void aRuleAboutAnIndexFileCountsForItsDirectoryToo() throws Exception {
+        Path web = Files.createDirectories(dir.resolve("web"));
+        for (String d : List.of("admin", "open", "first")) {
+            Files.writeString(Files.createDirectories(web.resolve(d)).resolve("index.html"), d);
+        }
+        Compile c = compile(APP, LOGIN, API, "@Component public class Paths implements SecurityRules { public void rules(Rules r) {"
+                + " r.open(\"/first/\"); r.group(\"/admin/index.html\").role(\"admin\"); r.group(\"/first/index.html\").role(\"admin\"); r.open(\"/**\"); } }")
+                .expectSuccess();
+        try (Container app = c.app("t.MainWiring").property("web.static.dir", web.toString()).start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals(200, get(h, "/open/", null));
+            for (String path : List.of("/admin/index.html", "/admin/")) {
+                assertEquals(401, get(h, path, null), path);
+                assertEquals(403, get(h, path, "ann"), path);
+                assertEquals(200, get(h, path, "root!"), path);
+            }
+            assertEquals(200, get(h, "/first/", null), "the first rule that fits counts, and that opens the directory");
+            assertEquals(401, get(h, "/first/index.html", null));
+        }
+    }
+
     @Test void publicByDefaultWhenAskedAndAnnotationsStillClose() throws Exception {
         Compile c = compile(APP, LOGIN, API).expectSuccess();
         try (Container app = c.app("t.MainWiring").property("security.default", "public").start()) {

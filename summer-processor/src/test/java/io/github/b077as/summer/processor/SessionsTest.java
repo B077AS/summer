@@ -112,7 +112,7 @@ class SessionsTest {
         try (Container app = c.app("t.MainWiring").start()) {
             Handler h = app.get(Handler.class);
             cookie(login(h, "bob", "secret"));
-            assertEquals("0 bob:$argon2id;", c.value(app, "t.Accounts"));
+            assertTrue(((String) c.value(app, "t.Accounts")).endsWith(" bob:$argon2id;"));
         }
     }
 
@@ -199,16 +199,16 @@ class SessionsTest {
             String cookie = cookie(login(h, "ann", "secret"));
             for (int i = 0; i < 3; i++) me(h, cookie);
             InProcess.get("/open").header("Cookie", cookie).send(h);
-            assertEquals("3 ", c.value(app, "t.Accounts"), "one read for each request that asks, none for the public one");
+            assertEquals("4 ", c.value(app, "t.Accounts"), "one at login, one for each request that asks, none for the public one");
         }
         try (Container app = c.app("t.MainWiring").property("security.users.cache", "1h").start()) {
             Handler h = app.get(Handler.class);
             String cookie = cookie(login(h, "ann", "secret"));
             for (int i = 0; i < 3; i++) me(h, cookie);
-            assertEquals("1 ", c.value(app, "t.Accounts"));
+            assertEquals("2 ", c.value(app, "t.Accounts"), "one at login, one for all of them");
             app.get(Sessions.class).forget("ann");
             me(h, cookie);
-            assertEquals("2 ", c.value(app, "t.Accounts"));
+            assertEquals("3 ", c.value(app, "t.Accounts"));
             app.get(Sessions.class).logoutAll("ann");
             assertEquals(401, me(h, cookie).status());
         }
@@ -368,6 +368,33 @@ class SessionsTest {
             assertTrue(attempts.attempt("ann", "203.0.113.3", "mine") > 0, name + ": a stolen cookie has its own limit");
             for (int i = 0; i < 2; i++) attempts.attempt("bob", "192.0.2.9", "mine");
             assertTrue(attempts.attempt("bob", "192.0.2.9", "mine") > 0, name + ": trusted for ann, not for bob");
+        }
+    }
+
+    @Test void otherSpellingsOfALoginShareItsLimit() throws Exception {
+        Compile c = compile("FormLogin.class", API);
+        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "3").start()) {
+            Handler h = app.get(Handler.class);
+            for (String spelling : List.of("%C3%A0nn", "a%C3%B1n", "ANN")) assertEquals(401, login(h, spelling, "no").status());
+            assertEquals(429, login(h, "an%C5%84", "no").status());
+            assertEquals(429, login(h, "ann", "secret").status());
+            assertEquals(401, login(h, "eve", "no").status());
+        }
+    }
+
+    @Test void whoIsLockedOutAddsNoRows() throws Exception {
+        String url = TestDb.fresh();
+        var attempts = new JdbcLoginAttempts(TestDb.at(url), 5, true);
+        for (int i = 0; i < 20; i++) assertEquals(0, attempts.attempt("user" + i, "192.0.2.1", null));
+        long before = rows(url);
+        for (int i = 20; i < 200; i++) assertTrue(attempts.attempt("user" + i, "192.0.2.1", null) > 0);
+        assertEquals(before, rows(url));
+    }
+
+    private static long rows(String url) throws Exception {
+        try (var c = TestDb.at(url).getConnection(); var r = c.createStatement().executeQuery("SELECT COUNT(*) FROM summer_login_counts")) {
+            r.next();
+            return r.getLong(1);
         }
     }
 

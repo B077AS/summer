@@ -17,11 +17,15 @@ import java.util.Set;
  */
 record Interval(Duration every, LocalTime from, LocalTime to, Set<DayOfWeek> days) implements Schedule {
 
+    /** A hundred years. Far longer ones pass what a database, or an {@link Instant} in milliseconds, can hold. */
+    private static final Duration LONGEST = Duration.ofDays(36_500);
+
     static Interval parse(String[] words) {
         String example = "'" + String.join(" ", words) + "' should look like 'every 15m between 08:00-20:00 on mon,fri'";
         if (words.length < 2) throw new IllegalArgumentException(example);
         Duration every = Words.duration(words[1]);
         if (every.compareTo(Duration.ofSeconds(1)) < 0) throw new IllegalArgumentException("'" + words[1] + "': the shortest interval is 1s");
+        if (every.compareTo(LONGEST) > 0) throw new IllegalArgumentException("'" + words[1] + "': the longest interval is " + LONGEST.toDays() + "d");
         LocalTime from = null;
         LocalTime to = null;
         Set<DayOfWeek> days = EnumSet.allOf(DayOfWeek.class);

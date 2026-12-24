@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 /**
@@ -55,6 +56,7 @@ public class OpenIdLogin implements Filter {
     private static final Pattern LOCAL = Pattern.compile("/(?![/\\\\])[\\x21-\\x5b\\x5d-\\x7e]*");
     private static final Duration PENDING = Duration.ofMinutes(10);
     private static final long DISCOVERED_FOR = 60 * 60_000L;
+    private static final long PAUSE = Duration.ofSeconds(30).toNanos();
 
     private record Provider(String authorize, String token, boolean namesItself, long until) { }
 
@@ -73,6 +75,8 @@ public class OpenIdLogin implements Filter {
     private final Fetch http;
     private final KeySet keys;
     private volatile Provider provider;
+    private final ReentrantLock discovering = new ReentrantLock();
+    private long failed = System.nanoTime() - PAUSE;   // under the lock
 
     public OpenIdLogin(Sessions sessions, OpenIdUsers users, UserStore store, Https https, Events events, Optional<FormLogin> formLogin,
                        @Config("security.openid.issuer") @Default("") String issuer,
@@ -211,6 +215,22 @@ public class OpenIdLogin implements Filter {
     private Provider provider() {
         Provider known = provider;
         if (known != null && System.currentTimeMillis() < known.until) return known;
+        // one asks, the others wait for what it finds; after a failure nobody asks for a while, or each stranger who opens
+        // the login page would cost the provider a request and us a wait
+        discovering.lock();
+        try {
+            if (provider != known) return provider;
+            if (System.nanoTime() - failed < PAUSE) {
+                if (known != null) return known;
+                throw new HttpError(Status.SERVICE_UNAVAILABLE, "logging in is not possible right now");
+            }
+            return discover(known);
+        } finally {
+            discovering.unlock();
+        }
+    }
+
+    private Provider discover(Provider known) {
         try {
             Map<String, Object> found = http.discover(issuer);
             if (!(found.get("authorization_endpoint") instanceof String authorize) || !(found.get("token_endpoint") instanceof String token)) {
@@ -222,6 +242,7 @@ public class OpenIdLogin implements Filter {
             provider = new Provider(authorize, token, names, System.currentTimeMillis() + DISCOVERED_FOR);
             return provider;
         } catch (IOException | IllegalArgumentException e) {
+            failed = System.nanoTime();
             LOG.log(System.Logger.Level.WARNING, "security: could not read about " + issuer + ": " + e.getMessage());
             if (known != null) return known;
             throw new HttpError(Status.SERVICE_UNAVAILABLE, "logging in is not possible right now");

@@ -48,6 +48,8 @@ class OpenIdTest {
     /** What the provider puts in the ID token, changeable by a test. */
     private volatile UnaryOperator<String> tamper = UnaryOperator.identity();
     private volatile KeyPair signWith;
+    private volatile boolean down;
+    private final java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
 
     @BeforeEach void provider() throws Exception {
         var generator = KeyPairGenerator.getInstance("RSA");
@@ -56,6 +58,11 @@ class OpenIdTest {
         signWith = pair;
         server = HttpServer.start(ServerConfig.builder().host("127.0.0.1").port(0).build(), exchange -> {
             String path = exchange.request().rawPath();
+            if (down) {
+                asked.incrementAndGet();
+                exchange.response().status(500);
+                return;
+            }
             String body = switch (path) {
                 case "/.well-known/openid-configuration" -> "{\"issuer\":\"" + url + "\",\"authorization_endpoint\":\"" + url
                         + "/authorize\",\"token_endpoint\":\"" + url + "/token\",\"jwks_uri\":\"" + url + "/keys\","
@@ -127,6 +134,18 @@ class OpenIdTest {
         return c.app("t.MainWiring").property("security.openid.issuer", url).property("security.openid.client-id", "shop")
                 .property("security.openid.client-secret", "s3cr:t &more")
                 .property("security.openid.redirect-uri", "https://shop.example/login/openid/callback").start();
+    }
+
+    @Test void aProviderThatIsDownIsNotAskedOnEveryRequest() throws Exception {
+        down = true;
+        try (Container app = start(compile("OpenIdLogin.class"))) {
+            Handler h = app.get(Handler.class);
+            try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                for (int i = 0; i < 100; i++) threads.submit(() -> InProcess.get("/login/openid").send(h));
+            }
+            assertEquals(503, InProcess.get("/login/openid").send(h).status());
+            assertEquals(1, asked.get());
+        }
     }
 
     /** What the browser holds after being sent to the provider. */

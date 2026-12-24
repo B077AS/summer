@@ -16,6 +16,8 @@
   async function load(url, options) {
     const headers = { "Summer-Modal": "1" };
     const response = await fetch(url, { ...options, headers, credentials: "same-origin" });
+    // a redirect may have led to another site, and what that says is not put into this page
+    if (new URL(response.url).origin !== location.origin) { location.assign(response.url); return; }
     const redirect = response.headers.get("HX-Redirect");
     if (redirect) { location.assign(redirect); return; }
     if (response.status === 204) {

@@ -17,7 +17,7 @@ public final class Response {
     public Response() { }
 
     private int status = 200;
-    private final Headers headers = new Headers();
+    private final Headers headers = new Headers(true);
     private byte[] body = EMPTY;
     private BodyWriter streamWriter;
     private boolean endless;                                 // an event stream: only shutdown or the client ends it
@@ -40,13 +40,11 @@ public final class Response {
 
     /** Appends a header field. {@code Content-Length}, {@code Transfer-Encoding} and {@code Connection} are managed by the engine. */
     public Response header(String name, String value) {
-        validate(name, value);
         headers.add(name, value);
         return this;
     }
 
     public Response setHeader(String name, String value) {
-        validate(name, value);
         headers.set(name, value);
         return this;
     }

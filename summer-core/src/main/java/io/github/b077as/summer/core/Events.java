@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -38,13 +39,18 @@ public final class Events {
         for (Subscription<?> s : subscriptions) {
             if (!s.type().isInstance(event)) continue;
             if (s.async()) {
-                executor.execute(() -> {
+                Runnable delivery = () -> {
                     try {
                         s.deliver(event);
                     } catch (Exception e) {
                         LOG.log(System.Logger.Level.ERROR, "async listener for " + s.type().getName() + " failed", e);
                     }
-                });
+                };
+                try {
+                    executor.execute(delivery);
+                } catch (RejectedExecutionException closing) {   // the last requests are still being answered: nothing is lost
+                    delivery.run();
+                }
             } else {
                 try {
                     s.deliver(event);

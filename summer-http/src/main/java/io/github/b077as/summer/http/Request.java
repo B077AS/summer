@@ -50,5 +50,6 @@ public final class Request {
     /** What the TLS handshake established (protocol, cipher, SNI name, verified client certificate); null for plaintext and in-process requests. */
     public TlsInfo tls() { return tls; }
 
-    @Override public String toString() { return method + " " + target; }
+    /** Without the query, which may hold a password reset token or the like: this ends up in logs. */
+    @Override public String toString() { return method + " " + rawPath; }
 }

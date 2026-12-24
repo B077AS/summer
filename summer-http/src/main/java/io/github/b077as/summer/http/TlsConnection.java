@@ -17,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SocketChannel;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -40,6 +41,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     private final byte[] firstBytes;
     private final SocketAddress remote;
     private final long acceptedAt = System.nanoTime();
+    private final RequestMemory.Share share;
 
     private SSLSocket ssl;
     private OutputStream out;
@@ -57,6 +59,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
 
     TlsConnection(HttpServer server, ServerConfig cfg, SocketChannel raw, byte[] firstBytes, SocketAddress remote) {
         this.server = server; this.cfg = cfg; this.raw = raw; this.firstBytes = firstBytes; this.remote = remote;
+        this.share = new RequestMemory.Share(server.memory);
     }
 
     @Override public void run() {
@@ -92,13 +95,22 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         ssl.setSSLParameters(p);
         ssl.startHandshake();                                          // a sweeper deadline (header timeout) bounds this
         SSLSession session = ssl.getSession();
+        // a resumed session brings the certificate from when it began, and the JDK does not look at its dates again
+        for (X509Certificate c : clientCertificates(session)) {
+            try {
+                c.checkValidity();
+            } catch (CertificateException e) {
+                session.invalidate();
+                throw new SSLException("the client certificate is out of date", e);
+            }
+        }
         TlsInfo info = new TlsInfo(session.getProtocol(), session.getCipherSuite(), emptyToNull(ssl.getApplicationProtocol()), serverName(session), clientCertificates(session));
         handshaking = false;
         server.tlsHandshakes.increment();
         out = ssl.getOutputStream();
         h2 = "h2".equals(info.applicationProtocol());
         if (h2) http2 = server.http2(ssl.getInputStream(), out, this::abort, remote, info);
-        else assembler = new RequestAssembler(cfg, this, () -> remote, info);
+        else assembler = new RequestAssembler(cfg, this, () -> remote, info, share);
         opened = true;
         server.notifyOpened(remote);
     }
@@ -118,6 +130,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
                 Item it = pending.poll();
                 if (it.request == null) { write(new ByteBuffer[]{ByteBuffer.wrap(it.errorBytes)}); return; }
                 if (server.sender.handle(it.request, it.closeAfter, this)) return;
+                share.free(it.request.body().length);
                 if (socket != null) return;
                 lastActive = System.nanoTime();
             }
@@ -216,6 +229,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
             try { ssl.close(); } catch (IOException ignored) { } finally { writeStart = 0; }
         }
         try { raw.close(); } catch (IOException ignored) { }
+        share.close();
         server.swept.remove(this);
         if (opened) server.notifyClosed(remote);
         server.connectionClosed();

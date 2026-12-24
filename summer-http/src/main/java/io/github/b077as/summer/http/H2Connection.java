@@ -55,8 +55,17 @@ final class H2Connection implements Protocol.Session, Swept {
         boolean dispatched;
         boolean released;                 // guarded by state
         volatile boolean reset;
+        boolean sending;                  // guarded by state: over for the client, but its handler is still handing over bytes
+        long waited;                      // guarded by state: for window, since the last CHUNK got through
+        int progress;                     // guarded by state
+        final Condition windowOpened;     // of this stream alone
+        final RequestMemory.Share share;
 
-        Stream(int id) { this.id = id; }
+        Stream(int id, Condition windowOpened, RequestMemory.Share share) {
+            this.id = id;
+            this.windowOpened = windowOpened;
+            this.share = share;
+        }
     }
 
     /** Counts events that cost us work and bring nothing, over a fixed window. */
@@ -89,7 +98,10 @@ final class H2Connection implements Protocol.Session, Swept {
     private final Budget noise = new Budget();
 
     private final ReentrantLock state = new ReentrantLock();
-    private final Condition windowChanged = state.newCondition();
+    /** The connection's window opened. One sender is woken, and wakes the next if it leaves some: a client that opens it byte by byte must not wake them all. */
+    private final Condition windowOpened = state.newCondition();
+    private final Condition sent = state.newCondition();
+    private int sending;                             // streams with Stream.sending; guarded by state
     private final ReentrantLock writing = new ReentrantLock();
     private final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
     /** Ids that are over, true if we reset them: frames for those are ignored, as the client may not know yet. */
@@ -143,6 +155,7 @@ final class H2Connection implements Protocol.Session, Swept {
         } finally {
             closed = true;
             signal();
+            for (Stream s : streams.values()) if (!s.dispatched) release(s);
             // a handler stuck writing to a client that does not read would otherwise hold up closing the socket
             if (writing.tryLock()) {
                 try {
@@ -224,12 +237,13 @@ final class H2Connection implements Protocol.Session, Swept {
         }
         lastStreamId = id;
         lastActive = System.nanoTime();
+        awaitSenders();
         if (goingAway || working >= cfg.maxConcurrentStreams) {
             refuse(id, H2Error.REFUSED_STREAM);
             return;
         }
         if (upperCase[0]) throw new H2Error(H2Error.PROTOCOL_ERROR, id, "upper case in a header name");
-        Stream s = new Stream(id);
+        Stream s = new Stream(id, state.newCondition(), new RequestMemory.Share(server.memory));
         state.lock();
         try {
             s.sendWindow = peerStreamWindow;
@@ -248,7 +262,7 @@ final class H2Connection implements Protocol.Session, Swept {
         if (h.endStream()) {
             complete(s);
         } else {
-            s.body = new BodyBuffer(cfg.maxBodyBytes);
+            s.body = new BodyBuffer(cfg.maxBodyBytes, s.share);
             if ("100-continue".equalsIgnoreCase(s.headers.first("expect"))) {
                 ByteArrayOutputStream block = new ByteArrayOutputStream();
                 HpackEncoder.field(block, ":status", "100");
@@ -392,7 +406,7 @@ final class H2Connection implements Protocol.Session, Swept {
         try {
             s.body.append(bytes, 0, bytes.length);
         } catch (ParseException tooLarge) {
-            answer(s, tooLarge.status);
+            if (!s.reset) answer(s, tooLarge.status);
             return;
         }
         s.buffered += bytes.length;
@@ -425,16 +439,18 @@ final class H2Connection implements Protocol.Session, Swept {
         state.lock();
         try {
             if (id == 0) {
+                boolean shut = connectionWindow <= 0;
                 connectionWindow += w.increment();
                 if (connectionWindow > MAX_WINDOW) throw H2Error.connection(H2Error.FLOW_CONTROL_ERROR, "window overflow");
+                if (shut && connectionWindow > 0) windowOpened.signal();
             } else {
                 Stream s = streams.get(id);
                 if (s != null) {
                     s.sendWindow += w.increment();
                     if (s.sendWindow > MAX_WINDOW) throw new H2Error(H2Error.FLOW_CONTROL_ERROR, id, "window overflow");
+                    if (s.sendWindow > 0) s.windowOpened.signal();
                 }
             }
-            windowChanged.signalAll();
         } finally {
             state.unlock();
         }
@@ -458,8 +474,8 @@ final class H2Connection implements Protocol.Session, Swept {
                 for (Stream s : streams.values()) {
                     s.sendWindow += delta;
                     if (s.sendWindow > MAX_WINDOW) throw H2Error.connection(H2Error.FLOW_CONTROL_ERROR, "window overflow");
+                    s.windowOpened.signal();
                 }
-                windowChanged.signalAll();
             } finally {
                 state.unlock();
             }
@@ -491,7 +507,12 @@ final class H2Connection implements Protocol.Session, Swept {
                 q < 0 ? null : s.target.substring(q + 1), false, s.headers, body, remote, tls);
         request.overHttp2();
         s.dispatched = true;
-        Thread.startVirtualThread(() -> handle(s, request));
+        try {
+            Thread.startVirtualThread(() -> handle(s, request));
+        } catch (RuntimeException | Error e) {
+            returned(s);
+            throw e;
+        }
     }
 
     /** Ends a stream because of something the client did. */
@@ -526,7 +547,8 @@ final class H2Connection implements Protocol.Session, Swept {
             if (s != null) {
                 s.reset = true;
                 if (!s.dispatched) release(s);
-                windowChanged.signalAll();
+                s.windowOpened.signal();
+                windowOpened.signalAll();
             }
         } finally {
             state.unlock();
@@ -549,6 +571,42 @@ final class H2Connection implements Protocol.Session, Swept {
             s.released = true;
             working--;
             buffered -= s.buffered;
+            if (s.dispatched) {
+                s.sending = true;
+                sending++;
+            } else {
+                s.share.close();
+            }
+        } finally {
+            state.unlock();
+        }
+    }
+
+    /** The handler of this stream has returned, and what it had to send is written or in the hands of whoever writes. */
+    private void returned(Stream s) {
+        release(s);
+        s.share.close();
+        state.lock();
+        try {
+            if (s.sending) {                  // not if it was given up at the very moment it was handed to its handler
+                s.sending = false;
+                sending--;
+                sent.signal();
+            }
+        } finally {
+            state.unlock();
+        }
+    }
+
+    /**
+     * A stream stops counting as open when its last frame is queued. A client that does not read what it asked for could open
+     * new ones for ever, each leaving a response in memory, so with too many of those we stop reading as well. They wait for
+     * the socket only, never for something the client has yet to send us, and the write timeout ends that.
+     */
+    private void awaitSenders() {
+        state.lock();
+        try {
+            while (sending >= cfg.maxConcurrentStreams && !closed) sent.awaitUninterruptibly();
         } finally {
             state.unlock();
         }
@@ -585,7 +643,7 @@ final class H2Connection implements Protocol.Session, Swept {
             LOG.log(System.Logger.Level.DEBUG, "response for " + request + " was not sent: " + e);
             if (!s.reset && !closed) giveUp(s, H2Error.INTERNAL_ERROR);
         } finally {
-            release(s);
+            returned(s);
             lastActive = System.nanoTime();
         }
     }
@@ -710,7 +768,10 @@ final class H2Connection implements Protocol.Session, Swept {
         }
     }
 
-    /** Sends all of it, waiting for window; a client that grants none for the write timeout loses the stream. */
+    /**
+     * Sends all of it, waiting for window. A client that makes us wait for the write timeout before it has let another
+     * {@link #CHUNK} through loses the stream: granting a byte now and then does not keep it.
+     */
     private void sendData(Stream s, byte[] bytes, int offset, int length, boolean endStream) throws IOException {
         if (length == 0 && !endStream) return;
         do {
@@ -718,26 +779,39 @@ final class H2Connection implements Protocol.Session, Swept {
             boolean stalled = false;
             state.lock();
             try {
-                long left = cfg.writeTimeoutNanos;
                 while (true) {
                     if (closed || s.reset) throw new IOException("the stream is gone");
                     if (length == 0) break;
                     n = (int) Math.min(Math.min(length, CHUNK), Math.min(s.sendWindow, connectionWindow));
                     if (n > 0) break;
+                    long left = cfg.writeTimeoutNanos - s.waited;
                     if (left <= 0) {
                         stalled = true;
                         break;
                     }
-                    left = windowChanged.awaitNanos(left);
+                    long since = System.nanoTime();
+                    if (s.sendWindow > 0) {
+                        windowOpened.awaitNanos(left);
+                    } else {
+                        if (connectionWindow > 0) windowOpened.signal();     // woken for a window it cannot use: somebody else may
+                        s.windowOpened.awaitNanos(left);
+                    }
+                    s.waited += System.nanoTime() - since;
                 }
                 if (!stalled) {
                     s.sendWindow -= n;
                     connectionWindow -= n;
+                    s.progress += n;
+                    if (s.progress >= CHUNK) {
+                        s.progress = 0;
+                        s.waited = 0;
+                    }
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("interrupted", e);
             } finally {
+                if (connectionWindow > 0) windowOpened.signal();
                 state.unlock();
             }
             if (stalled) {
@@ -888,7 +962,9 @@ final class H2Connection implements Protocol.Session, Swept {
     private void signal() {
         state.lock();
         try {
-            windowChanged.signalAll();
+            windowOpened.signalAll();
+            sent.signalAll();
+            for (Stream s : streams.values()) s.windowOpened.signal();
         } finally {
             state.unlock();
         }

@@ -267,18 +267,17 @@ final class PageCompiler {
 
     /** What a text or an attribute may show: single values, never a whole object with everything in it. */
     private Value shown(Value v, int at) {
-        TypeElement type = v.type() instanceof javax.lang.model.type.DeclaredType d ? (TypeElement) d.asElement() : null;
-        String name = type == null ? "" : type.getQualifiedName().toString();
-        boolean single = type != null && (name.startsWith("java.lang.") || name.startsWith("java.math.") || name.startsWith("java.time.")
-                || name.equals("java.util.UUID") || name.equals("java.net.URI") || type.getKind() == ElementKind.ENUM);
-        if (!single) throw new Problem(template, at, "cannot print a " + (type == null ? v.type() : type.getSimpleName()) + ": print one of its fields");
+        if (!PageExpression.single(v.type())) {
+            throw new Problem(template, at, "cannot print a " + PageExpression.named(v.type()) + ": print one of its fields");
+        }
         return v;
     }
 
     private void text(String s, Context context, int at) {
         for (Piece p : pieces(s, at)) {
             if (!p.expression) {
-                out(p.text);
+                // one that starts no tag here must not start one with the value or the element that follows it
+                out(p.text.replace("<", "&lt;"));
             } else if (p.text.strip().startsWith("raw(") && p.text.strip().endsWith(")")) {
                 String inner = p.text.strip();
                 Value v = shown(value(inner.substring(4, inner.length() - 1), context, p.line), p.line);
@@ -486,8 +485,9 @@ final class PageCompiler {
 
     private static boolean forbidden(Element e, String attribute) {
         return attribute.startsWith("on") || attribute.startsWith("hx-on") || attribute.equals("style") || attribute.equals("srcdoc")
-                || attribute.equals("hx-vals") || attribute.equals("hx-headers") || attribute.equals("hx-vars") || attribute.equals("hx-request")
-                || e.name().equalsIgnoreCase("meta") && attribute.equals("content") && e.attributes().containsKey("http-equiv")
+                || attribute.equals("hx-trigger") || attribute.equals("hx-vals") || attribute.equals("hx-headers") || attribute.equals("hx-vars") || attribute.equals("hx-request")
+                || e.name().equalsIgnoreCase("meta") && (attribute.equals("http-equiv")
+                        || attribute.equals("content") && e.attributes().keySet().stream().anyMatch("http-equiv"::equalsIgnoreCase))
                 // an SVG animation writes attributes: to="javascript:..." on a link's href runs like any other
                 || ANIMATIONS.contains(e.name().toLowerCase(Locale.ROOT)) && ANIMATED.contains(attribute);
     }
@@ -557,8 +557,11 @@ final class PageCompiler {
             throw new Problem(template, e.line(), "a value inside " + name + " could run as code: use a data- attribute, "
                     + "or // @page in a script (write \\{ for a brace that is only text)");
         }
-        if (e.name().equalsIgnoreCase("script") && lower.equals("src") && pieces.getFirst().expression) {
+        if (e.name().equalsIgnoreCase("script") && Set.of("src", "href", "xlink:href").contains(lower) && pieces.getFirst().expression) {
             throw new Problem(template, e.line(), "a script address starts with a fixed path, such as src=\"/js/{name}.js\"");
+        }
+        if (e.name().equalsIgnoreCase("base") && lower.equals("href") && pieces.getFirst().expression) {
+            throw new Problem(template, e.line(), "every address in the page follows this one, scripts too: it starts with a fixed path");
         }
         boolean url = URLS.contains(lower);
         if (pieces.size() == 1) {

@@ -24,6 +24,7 @@ public record ServerSettings(
         Optional<Integer> maxHeaderBytes,
         Optional<Integer> maxHeaderCount,
         Optional<Integer> maxBodyBytes,
+        Optional<Long> maxBufferedBytes,
         Optional<Integer> maxPipeline,
         @Default("true") boolean http2,
         Optional<Integer> maxConcurrentStreams,

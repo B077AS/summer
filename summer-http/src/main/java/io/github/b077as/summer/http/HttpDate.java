@@ -16,7 +16,7 @@ final class HttpDate {
         Thread t = Thread.ofPlatform().daemon().name("summer-http-date").unstarted(() -> {
             while (true) {
                 try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
-                line = build();
+                try { line = build(); } catch (Throwable late) { }   // out of memory, say: the date is late, not stopped for good
             }
         });
         t.start();

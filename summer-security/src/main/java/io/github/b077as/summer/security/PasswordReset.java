@@ -15,7 +15,7 @@ import io.github.b077as.summer.web.Post;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Locale;
+
 import java.util.concurrent.Semaphore;
 
 /**
@@ -71,7 +71,7 @@ public class PasswordReset {
         check(request);
         String login = form.field("login").orElse("");
         if (login.isEmpty() || login.length() > MAX_LOGIN) throw new BadRequest("login is required");
-        limits.check("forgot:" + login.strip().toLowerCase(Locale.ROOT), PER_LOGIN, WINDOW);
+        limits.check("forgot:" + Logins.key(login), PER_LOGIN, WINDOW);
         response.status(Status.ACCEPTED);
         // off this thread, so that neither the answer nor the time it takes says whether the account is there
         if (!sending.tryAcquire()) {

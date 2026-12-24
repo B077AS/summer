@@ -62,10 +62,12 @@ public final class HttpServer implements AutoCloseable {
     final LongAdder tlsHandshakes = new LongAdder();
     final LongAdder tlsHandshakeFailures = new LongAdder();
     final LongAdder proxyRefused = new LongAdder();
+    final RequestMemory memory;
     private final LongAdder rejectedConnections = new LongAdder();
 
     private HttpServer(ServerConfig cfg, Handler handler) throws IOException {
         this.cfg = cfg;
+        this.memory = new RequestMemory(cfg.maxBufferedBytes);
         this.handler = handler;
         this.sender = new ResponseSender(this, cfg);
         if (cfg.executor == null) { ownedExecutor = Executors.newVirtualThreadPerTaskExecutor(); executor = ownedExecutor; }
@@ -150,27 +152,45 @@ public final class HttpServer implements AutoCloseable {
 
     // ---- accepting
 
+    /** A thread the server cannot do without caught this and goes on. Logging it may need memory that is not there. */
+    static void survived(String where, Throwable t) {
+        try {
+            LOG.log(System.Logger.Level.ERROR, "unexpected error in the " + where + ": " + t, t);
+        } catch (Throwable ignored) {
+            // then without a word
+        }
+    }
+
     private void acceptLoop() {
         int next = 0;
         while (!closed) {
+            SocketChannel ch = null;
+            boolean counted = false;
             try {
-                SocketChannel ch = serverChannel.accept();
+                ch = serverChannel.accept();
                 if (connections.incrementAndGet() > cfg.maxConnections) {
                     connections.decrementAndGet();
                     rejectedConnections.increment();
                     ch.close();
                     continue;
                 }
+                counted = true;
                 if (tls == null && cfg.proxyTrusted == null) {                   // the fast path: no sniffing, no header
                     ch.configureBlocking(false);
                     ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
-                    loops[next++ % loops.length].add(ch);
+                    loops[Math.floorMod(next++, loops.length)].add(ch);
                 } else {
-                    Thread.startVirtualThread(() -> route(ch, next0()));
+                    SocketChannel accepted = ch;
+                    Thread.startVirtualThread(() -> route(accepted, next0()));
                 }
-            } catch (IOException e) {
-                if (closed || draining) return;
-                LOG.log(System.Logger.Level.WARNING, "accept failed: {0}", e.toString());
+            } catch (IOException | RuntimeException | Error e) {
+                if (ch != null) closeQuietly(ch);
+                if (counted) connectionClosed();
+                if (closed || draining && !(e instanceof Error)) return;
+                if (e instanceof IOException) LOG.log(System.Logger.Level.WARNING, "accept failed: {0}", e.toString());
+                else survived("accept thread", e);
+                // out of file descriptors or memory: the next one would fail at once too
+                try { Thread.sleep(50); } catch (InterruptedException x) { Thread.currentThread().interrupt(); }
             }
         }
     }
@@ -184,6 +204,7 @@ public final class HttpServer implements AutoCloseable {
      * (the header timeout) for everything read here, so a client cannot keep the connection busy by dripping bytes.
      */
     private void route(SocketChannel ch, int n) {
+        TlsConnection secure = null;
         try {
             ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
             ch.configureBlocking(true);
@@ -216,15 +237,17 @@ public final class HttpServer implements AutoCloseable {
             if (first < 0) { closeQuietly(ch); connectionClosed(); return; }
             ch.socket().setSoTimeout(0);
             if (first == 0x16) {
-                new TlsConnection(this, cfg, ch, new byte[]{(byte) first}, remote).run();
+                secure = new TlsConnection(this, cfg, ch, new byte[]{(byte) first}, remote);
             } else {
                 ch.configureBlocking(false);
                 loops[Math.floorMod(n, loops.length)].add(ch, new byte[]{(byte) first}, remote);
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
             closeQuietly(ch);
             connectionClosed();
+            return;
         }
+        if (secure != null) secure.run();                                     // closes and counts for itself
     }
 
     /** Every read gets only the time that is left until one absolute deadline. */
@@ -258,7 +281,7 @@ public final class HttpServer implements AutoCloseable {
      * {@code read} is what was already taken from the socket.
      */
     void serveHttp2(SocketChannel ch, byte[] read, SocketAddress remote) {
-        Thread.startVirtualThread(() -> {
+        onItsOwnThread(ch, () -> {
             Swept sweeping = null;
             try {
                 ch.configureBlocking(true);
@@ -278,9 +301,20 @@ public final class HttpServer implements AutoCloseable {
         });
     }
 
+    /** The loop has let go of this connection: if no thread can be had for it, nobody else would close it. */
+    private void onItsOwnThread(SocketChannel ch, Runnable work) {
+        try {
+            Thread.startVirtualThread(work);
+        } catch (RuntimeException | Error e) {
+            closeQuietly(ch);
+            connectionClosed();
+            survived("connection", e);
+        }
+    }
+
     /** A plaintext connection that upgraded, after it left its selector loop. */
     void serveWebSocket(SocketChannel ch, byte[] head, SocketHandler handler, Request request, WsUpgrade.Accepted accepted, SocketAddress remote) {
-        Thread.startVirtualThread(() -> {
+        onItsOwnThread(ch, () -> {
             WsSession session = new WsSession(this, cfg, handler, request, accepted, () -> closeQuietly(ch));
             swept.add(session);
             try {
@@ -307,14 +341,18 @@ public final class HttpServer implements AutoCloseable {
         while (!closed) {
             try { Thread.sleep(250); } catch (InterruptedException e) { return; }
             long now = System.nanoTime();
-            for (Swept c : swept) {
-                try {
-                    c.sweep(now);
-                } catch (RuntimeException e) {      // a replacement Protocol must not take every deadline with it
-                    LOG.log(System.Logger.Level.WARNING, "sweep failed: " + e, e);
+            try {
+                for (Swept c : swept) {
+                    try {
+                        c.sweep(now);
+                    } catch (RuntimeException e) {      // a replacement Protocol must not take every deadline with it
+                        LOG.log(System.Logger.Level.WARNING, "sweep failed: " + e, e);
+                    }
                 }
+                if (reloadNanos > 0 && now - lastReload >= reloadNanos) { lastReload = now; tls.reloadIfChanged(); }
+            } catch (RuntimeException | Error e) {     // without this thread no TLS or HTTP/2 connection would ever time out
+                survived("sweeper", e);
             }
-            if (reloadNanos > 0 && now - lastReload >= reloadNanos) { lastReload = now; tls.reloadIfChanged(); }
         }
     }
 

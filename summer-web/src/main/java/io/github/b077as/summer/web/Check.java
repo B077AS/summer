@@ -45,6 +45,11 @@ public final class Check {
         return size(field, value.size(), min, max, "elements");
     }
 
+    /** Of an array, which has no type in common with others but {@code Object}. */
+    public boolean length(String field, int elements, int min, int max) {
+        return size(field, elements, min, max, "elements");
+    }
+
     private boolean size(String field, int size, int min, int max, String unit) {
         if (size < min) fail(field, "at least " + min + " " + unit, "min-" + unit, String.valueOf(min));
         else if (size > max) fail(field, "at most " + max + " " + unit, "max-" + unit, String.valueOf(max));

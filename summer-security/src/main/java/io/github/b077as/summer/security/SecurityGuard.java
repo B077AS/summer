@@ -155,9 +155,15 @@ public class SecurityGuard implements Guard {
     }
 
     private Rules.Rule rule(String[] path) {
+        int at = position(path);
+        return at == rules.size() ? null : rules.get(at);
+    }
+
+    /** Of the first rule for the path, which is the one that counts; the number of rules if there is none. */
+    private int position(String[] path) {
         String site = CurrentSite.current();
-        for (int i = 0; i < rules.size(); i++) if (applies(i, site) && rules.get(i).pattern.matches(path)) return rules.get(i);
-        return null;
+        for (int i = 0; i < rules.size(); i++) if (applies(i, site) && rules.get(i).pattern.matches(path)) return i;
+        return rules.size();
     }
 
     private boolean applies(int index, String site) {
@@ -188,6 +194,10 @@ public class SecurityGuard implements Guard {
             }
         }
         if (access.limit() != null) count(access.limit(), user);   // last: a refused caller uses up nothing
+    }
+
+    @Override public void checkIndex(String[] asked, String[] file) {
+        if (position(file) < position(asked)) check(Access.UNSAID, file);
     }
 
     /** By user where the route needed one anyway, else by address, so that a limit never causes a user to be looked up. */

@@ -40,6 +40,7 @@ final class IpLiteral {
 
     private static byte[] ipv6(String s) {
         if (!s.chars().allMatch(c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == ':' || c == '.')) return null;
+        if (s.charAt(0) == '.') return null;                    // the JDK takes ".a:b" for a host name and asks DNS
         try {
             // contains ':' so the JDK parses it as an IPv6 literal and never consults DNS; invalid input throws
             byte[] b = InetAddress.getByName(s).getAddress();

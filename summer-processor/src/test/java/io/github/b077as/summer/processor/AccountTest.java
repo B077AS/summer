@@ -140,6 +140,18 @@ class AccountTest {
         }
     }
 
+    @Test void aStrangerCannotUseUpTheTriesOfAConfirmation() throws Exception {
+        try (Container app = start("security.login.attempts", "1", "security.require-https", "false")) {
+            Handler h = app.get(Handler.class);
+            String cookie = cookie(login(h, "ann", "secret"));
+            for (int i = 0; i < 25; i++) {
+                InProcess.post("/login").from(new java.net.InetSocketAddress("198.51.100." + i, 1)).header("Content-Type", FORM)
+                        .body("login=confirm:ann&password=x").send(h);
+            }
+            assertEquals("true", post(h, "/confirm?password=secret", cookie).text());
+        }
+    }
+
     @Test void whatBcryptCutOffNeverBecomesThePassword() throws Exception {
         try (Container app = start()) {
             Handler h = app.get(Handler.class);
@@ -236,6 +248,8 @@ class AccountTest {
         String url = TestDb.fresh();
         for (RateLimiter[] instances : List.of(new RateLimiter[]{new MemoryRateLimiter()},
                 new RateLimiter[]{new JdbcRateLimiter(TestDb.at(url), true), new JdbcRateLimiter(TestDb.at(url), true)})) {
+            // opening the database can take longer than the quarter of a second after which one try is given back
+            for (RateLimiter one : instances) one.check("warm-up", 4, Duration.ofSeconds(1));
             for (int i = 0; i < 4; i++) instances[i % instances.length].check("register:1", 4, Duration.ofSeconds(1));
             var full = assertThrows(TooManyAttempts.class, () -> instances[0].check("register:1", 4, Duration.ofSeconds(1)));
             assertTrue(full.retrySeconds() >= 1);

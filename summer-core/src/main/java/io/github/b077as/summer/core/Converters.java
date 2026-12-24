@@ -13,7 +13,16 @@ import java.util.regex.Pattern;
 public final class Converters {
     private static final Pattern DURATION_TEXT = Pattern.compile("(\\d{1,18})(ns|us|ms|s|m|h|d)");
 
+    private static final int MAX_DIGITS = 1000;
+
     private Converters() { }
+
+    /** Reading a number takes a time that grows with the square of its length. */
+    private static String digits(String s) {
+        String t = s.strip();
+        if (t.length() > MAX_DIGITS) throw new IllegalArgumentException();
+        return t;
+    }
 
     public static final Converter<String> STRING = new Converter<>("text", s -> s);
     public static final Converter<Integer> INT = new Converter<>("a whole number", s -> Integer.valueOf(s.strip()));
@@ -22,8 +31,13 @@ public final class Converters {
     public static final Converter<Byte> BYTE = new Converter<>("a number from -128 to 127", s -> Byte.valueOf(s.strip()));
     public static final Converter<Double> DOUBLE = new Converter<>("a number", s -> Double.valueOf(s.strip()));
     public static final Converter<Float> FLOAT = new Converter<>("a number", s -> Float.valueOf(s.strip()));
-    public static final Converter<BigDecimal> BIG_DECIMAL = new Converter<>("a number", s -> new BigDecimal(s.strip()));
-    public static final Converter<BigInteger> BIG_INTEGER = new Converter<>("a whole number", s -> new BigInteger(s.strip()));
+    public static final Converter<BigDecimal> BIG_DECIMAL = new Converter<>("a number", s -> {
+        BigDecimal number = new BigDecimal(digits(s));
+        // 1e999999999 is short to write, and a gigabyte once it is printed or added to 1
+        if (Math.abs((long) number.scale()) > MAX_DIGITS) throw new IllegalArgumentException();
+        return number;
+    });
+    public static final Converter<BigInteger> BIG_INTEGER = new Converter<>("a whole number", s -> new BigInteger(digits(s)));
     public static final Converter<Boolean> BOOLEAN = new Converter<>("true or false", s -> switch (s.strip().toLowerCase(Locale.ROOT)) {
         case "true" -> true;
         case "false" -> false;

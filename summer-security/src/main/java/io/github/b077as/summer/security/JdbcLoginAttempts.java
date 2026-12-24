@@ -52,8 +52,9 @@ public class JdbcLoginAttempts implements LoginAttempts {
                 keys = new String[]{hash("d:" + device + ' ' + login)};
                 limits = new long[]{perPair};
             } else {
-                keys = new String[]{hash("p:" + address + ' ' + login), hash("a:" + address), hash("l:" + login)};
-                limits = new long[]{perPair, perPair * 4L, perPair * 20L};
+                // the address first: one that is locked out must not add a row for each login it makes up
+                keys = new String[]{hash("a:" + address), hash("l:" + login), hash("p:" + address + ' ' + login)};
+                limits = new long[]{perPair * 4L, perPair * 20L, perPair};
             }
             List<String> counted = new ArrayList<>();
             for (int i = 0; i < keys.length; i++) {
