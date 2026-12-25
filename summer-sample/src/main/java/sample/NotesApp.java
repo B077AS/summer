@@ -16,7 +16,7 @@ import io.github.b077as.summer.starter.ServerModule;
 @App
 @Use({ServerModule.class, OpenApi.class, Pages.class, Database.class})
 public class NotesApp {
-    public static void main(String[] args) throws InterruptedException {
-        Summer.run(new NotesAppWiring(), args).await();
+    void main(String[] args) {
+        Summer.run(args);
     }
 }

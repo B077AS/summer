@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AppTest {
     @Test void theServerStarts() {
-        try (Container app = Summer.builder(new AppWiring()).args("--server.port=0").start()) {
+        try (Container app = Summer.builder(App.class).args("--server.port=0").start()) {
             assertTrue(app.get(WebServer.class).port().isPresent());
         }
     }

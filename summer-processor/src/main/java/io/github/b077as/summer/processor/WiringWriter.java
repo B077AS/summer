@@ -19,6 +19,7 @@ import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.ElementFilter;
+import javax.tools.StandardLocation;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -56,7 +57,7 @@ final class WiringWriter {
         for (Element e = graph.app.getEnclosingElement(); e instanceof TypeElement; e = e.getEnclosingElement()) {
             name.insert(0, e.getSimpleName() + "_");
         }
-        return name + "Wiring";
+        return name.toString().replace('$', '_') + "Wiring";      // as Summer.run looks for it
     }
 
     Routes routes() { return routes; }
@@ -117,9 +118,13 @@ final class WiringWriter {
         return src.toString();
     }
 
-    /** What a native image must know about the types the routes read and write. */
+    /** What a native image must know about the types the routes read and write, and that {@code Summer.run} creates the generated class. */
     void writeHints() throws java.io.IOException {
         hints.write("summer/" + qualifiedName(), graph.app);
+        try (var w = env.getFiler().createResource(StandardLocation.CLASS_OUTPUT, "", "META-INF/native-image/summer/" + qualifiedName()
+                + "-start/reflect-config.json", graph.app).openWriter()) {
+            w.write("[\n  {\"name\": \"" + qualifiedName() + "\", \"methods\": [{\"name\": \"<init>\", \"parameterTypes\": []}]}\n]\n");
+        }
     }
 
     // ------------------------------------------------------------------ components

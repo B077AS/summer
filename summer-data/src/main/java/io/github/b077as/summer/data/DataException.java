@@ -2,6 +2,7 @@ package io.github.b077as.summer.data;
 
 import java.sql.BatchUpdateException;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.util.regex.Pattern;
 
 /**
@@ -51,9 +52,27 @@ public class DataException extends RuntimeException {
         return clean;
     }
 
+    /** A batch's own message has the values in it; what the database said is behind it. */
+    private static SQLException behind(SQLException e) {
+        if (!(e instanceof BatchUpdateException)) return e;
+        return e.getNextException() != null ? e.getNextException() : e.getCause() instanceof SQLException why ? why : e;
+    }
+
+    /** Whether the statement was ended before it was done. Each driver says it in its own way. */
+    static boolean stopped(SQLException given) {
+        SQLException e = behind(given);
+        return e instanceof SQLTimeoutException || "57014".equals(e.getSQLState())
+                || "70100".equals(e.getSQLState()) && (e.getErrorCode() == 1317 || e.getErrorCode() == 1969)
+                || e.getMessage() != null && e.getMessage().contains("SQLITE_INTERRUPT");
+    }
+
+    static DataException stopped(String sql, String limit, SQLException given) {
+        SQLException e = behind(given);
+        return new DataException("stopped, " + limit + ": " + e.getMessage() + " in: " + sql, e);
+    }
+
     static DataException of(String sql, SQLException e) {
-        // a batch's own message has the values in it; what the database said is behind it
-        if (e instanceof BatchUpdateException) e = e.getNextException() != null ? e.getNextException() : e.getCause() instanceof SQLException why ? why : e;
+        e = behind(e);
         e = withoutValue(e);
         String message = e.getMessage() + " in: " + sql;
         boolean duplicate = "23505".equals(e.getSQLState())

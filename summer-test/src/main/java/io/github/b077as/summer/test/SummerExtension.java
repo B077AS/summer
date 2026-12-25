@@ -2,7 +2,6 @@ package io.github.b077as.summer.test;
 
 import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.core.Summer;
-import io.github.b077as.summer.core.Wiring;
 import io.github.b077as.summer.starter.WebServer;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.extension.ParameterContext;
@@ -39,15 +38,7 @@ public final class SummerExtension implements ParameterResolver {
 
     private static Running start(Class<?> test) {
         SummerTest settings = AnnotationSupport.findAnnotation(test, SummerTest.class).orElseThrow();
-        String name = settings.value().getName() + "Wiring";
-        Wiring wiring;
-        try {
-            wiring = (Wiring) Class.forName(name, true, settings.value().getClassLoader()).getConstructor().newInstance();
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("cannot create " + name + ": is the annotation processor configured? In a named module, "
-                    + "the package has to be open to io.github.b077as.summer.test", e);
-        }
-        Summer.Builder builder = Summer.builder(wiring).property("server.port", "0").property("server.enabled", String.valueOf(settings.server()));
+        Summer.Builder builder = Summer.builder(settings.value()).property("server.port", "0").property("server.enabled", String.valueOf(settings.server()));
         for (String property : settings.properties()) {
             int eq = property.indexOf('=');
             if (eq < 0) throw new IllegalArgumentException("@SummerTest properties are key=value, not " + property);

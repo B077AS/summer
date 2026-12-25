@@ -50,6 +50,11 @@ public final class Container implements AutoCloseable {
     private volatile boolean started;
     private boolean closed;
     private Thread shutdownHook;
+    /** A component is at work in the background. */
+    private boolean busy;
+    /** Started by {@link Summer#run}: the program is this application. */
+    private boolean program;
+    private Thread keeper;
 
     Container(Settings settings) {
         this.settings = settings;
@@ -70,6 +75,50 @@ public final class Container implements AutoCloseable {
         if (!CURRENT.isBound()) return Optional.empty();
         Container c = CURRENT.get();
         return c.matching(type).isEmpty() ? Optional.empty() : Optional.of(c.get(type));
+    }
+
+    /**
+     * For a component that works in the background, such as a queue reader, to call in its {@code @Start} or constructor: the
+     * program then stays up until the application is closed, though {@code main} has ended. The web server and the scheduler do.
+     * It counts for an application started with {@link Summer#run}, and does nothing anywhere else.
+     */
+    public static void keepRunning() {
+        if (!CURRENT.isBound()) return;
+        Container c = CURRENT.get();
+        c.lifecycle.lock();
+        try {
+            c.busy = true;
+            c.keep();
+        } finally {
+            c.lifecycle.unlock();
+        }
+    }
+
+    /** From now on the program lasts as long as this does, if there is something for it to do. */
+    void isTheProgram() {
+        lifecycle.lock();
+        try {
+            program = true;
+            busy |= when("summer.keep-alive", "");
+            keep();
+        } finally {
+            lifecycle.unlock();
+        }
+    }
+
+    /** All other threads are daemons, which Java does not wait for. */
+    private void keep() {
+        if (!program || !busy || closed || keeper != null) return;
+        keeper = Thread.ofPlatform().daemon(false).name("summer-keep-alive").start(() -> {
+            while (true) {
+                try {
+                    stopped.await();
+                    return;
+                } catch (InterruptedException notOurs) {
+                    // only closing ends it
+                }
+            }
+        });
     }
 
     /** Runs {@code work} with this container as the one {@link #current} reads. */
@@ -212,6 +261,14 @@ public final class Container implements AutoCloseable {
         } finally {
             lifecycle.unlock();
         }
+        try {
+            stop(run);
+        } finally {
+            stopped.countDown();        // whatever happened: the program waits for this
+        }
+    }
+
+    private void stop(List<Closer> run) {
         events.close();
         for (int i = run.size() - 1; i >= 0; i--) {
             Task t = run.get(i).task;
@@ -229,10 +286,9 @@ public final class Container implements AutoCloseable {
                 LOG.log(System.Logger.Level.DEBUG, "closing during JVM shutdown");
             }
         }
-        stopped.countDown();
     }
 
-    /** Blocks until {@link #close} has finished: the last line of a server's {@code main}. */
+    /** Blocks until {@link #close} has finished, for a {@code main} with something to do after that. Nothing else needs it: see {@link #keepRunning}. */
     public void await() throws InterruptedException { stopped.await(); }
 
     // ---------------------------------------------------------------- reading components

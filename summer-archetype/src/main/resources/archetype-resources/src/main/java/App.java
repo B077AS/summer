@@ -7,7 +7,7 @@ import io.github.b077as.summer.starter.ServerModule;
 @io.github.b077as.summer.core.App
 @Use(ServerModule.class)
 public class App {
-    public static void main(String[] args) throws InterruptedException {
-        Summer.run(new AppWiring(), args).await();
+    void main(String[] args) {
+        Summer.run(args);
     }
 }

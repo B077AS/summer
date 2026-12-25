@@ -1,5 +1,7 @@
 package io.github.b077as.summer.processor;
 
+import io.github.b077as.summer.core.Converters;
+
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
@@ -9,6 +11,7 @@ import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.ElementFilter;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.StringJoiner;
@@ -59,12 +62,24 @@ final class TxSubclass {
             boolean nothing = as.getReturnType().getKind() == TypeKind.VOID;
             out.append("\n    @Override ").append(m.getModifiers().contains(Modifier.PUBLIC) ? "public " : m.getModifiers().contains(Modifier.PROTECTED) ? "protected " : "")
                     .append(name.apply(as.getReturnType())).append(' ').append(m.getSimpleName()).append(declared).append(thrown(m.getThrownTypes(), name))
-                    .append(" {\n        ").append(nothing ? "" : "return ").append(Rows.PACKAGE).append("Transaction.call(").append(readOnly).append(", () -> {\n            ")
+                    .append(" {\n        ").append(nothing ? "" : "return ").append(Rows.PACKAGE).append("Transaction.call(").append(readOnly).append(timeout(graph, m)).append(", () -> {\n            ")
                     .append(nothing ? "" : "return ").append("super.").append(m.getSimpleName()).append(passed).append(";\n")
                     .append(nothing ? "            return null;\n" : "").append("        });\n    }\n");
         }
         out.append("}\n");
         Entities.source(env, qualified, out.toString(), type);
+    }
+
+    private static String timeout(Graph graph, ExecutableElement m) {
+        if (!(Annotations.value(Annotations.find(m, TX), "timeout") instanceof String text) || text.isEmpty()) return "";
+        try {
+            Duration time = Converters.DURATION.parse().apply(text);
+            if (!time.isNegative()) return ", java.time.Duration.ofNanos(" + time.toNanos() + "L)";
+        } catch (RuntimeException notOne) {
+            // said below
+        }
+        graph.error(m, "@Tx(timeout): '" + text + "' is not " + Converters.DURATION.expected());
+        return "";
     }
 
     private static String thrown(List<? extends TypeMirror> types, Function<TypeMirror, String> name) {

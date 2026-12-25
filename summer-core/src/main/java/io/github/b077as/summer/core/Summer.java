@@ -5,17 +5,39 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Starts an application: {@code Summer.run(new MainWiring(), args).await();} */
+/**
+ * Starts an application. In the class that has {@link App}:
+ * {@snippet :
+ * void main(String[] args) { Summer.run(args); }
+ * }
+ * With a web server or scheduled jobs the program stays up when {@code main} ends, until it is told to stop. See {@link Container#keepRunning}.
+ */
 public final class Summer {
     private static final System.Logger LOG = System.getLogger(Summer.class.getName());
 
+    private static final StackWalker CALLER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+
     private Summer() { }
 
+    /**
+     * Starts the application whose class this is called from. Without {@code args}, options such as {@code --server.port=9000} on
+     * the command line are not seen; environment variables and {@code -D} properties are.
+     */
+    public static Container run(String... args) { return run(CALLER.getCallerClass(), args); }
+
+    /** Starts an application from another class than its own. */
+    public static Container run(Class<?> app, String... args) { return run(Generated.wiring(app), args); }
+
+    /** Without the one lookup by name that finds the generated class. */
     public static Container run(Wiring wiring, String... args) {
-        return builder(wiring).args(args).shutdownHook(true).start();
+        Container app = builder(wiring).args(args).shutdownHook(true).start();
+        app.isTheProgram();
+        return app;
     }
 
-    /** For tests and embedding: no shutdown hook unless asked for. */
+    /** For tests and embedding: no shutdown hook unless asked for, and it does not keep the program up. */
+    public static Builder builder(Class<?> app) { return builder(Generated.wiring(app)); }
+
     public static Builder builder(Wiring wiring) { return new Builder(wiring); }
 
     public static final class Builder {

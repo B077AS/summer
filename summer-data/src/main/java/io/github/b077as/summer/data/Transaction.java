@@ -3,6 +3,7 @@ package io.github.b077as.summer.data;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.concurrent.Callable;
 public final class Transaction {
     private static final System.Logger LOG = System.getLogger(Transaction.class.getName());
     private static final ScopedValue<Context> CURRENT = ScopedValue.newInstance();
+    private static final ScopedValue<Integer> LIMIT = ScopedValue.newInstance();
 
     /** Work that may throw. */
     @FunctionalInterface
@@ -31,6 +33,8 @@ public final class Transaction {
         final List<Runnable> afterCommit = new ArrayList<>(0);
         final List<Runnable> undo = new ArrayList<>(0);
         boolean doomed;
+        /** SQLite was stopped in it, and may have rolled it back already. */
+        boolean ended;
         /** The one database written to. */
         Pool written;
 
@@ -66,6 +70,18 @@ public final class Transaction {
         }
     }
 
+    /**
+     * As {@link #call(boolean, Callable)}. Each statement in it may take this long, whatever {@code db.query.timeout} says; zero is
+     * no limit. In whole seconds, rounded up. One inside another has its own while it runs.
+     */
+    public static <T> T call(boolean readOnly, Duration timeout, Callable<T> work) {
+        if (timeout.isNegative()) throw new IllegalArgumentException("a time limit is not negative");
+        return ScopedValue.where(LIMIT, Db.seconds(timeout)).call(() -> call(readOnly, work));
+    }
+
+    /** What {@code @Tx(timeout)} says here, in seconds, or null. */
+    static Integer limit() { return LIMIT.isBound() ? LIMIT.get() : null; }
+
     /** Runs once the transaction has committed, at once if there is none. For e-mails and messages. */
     public static void afterCommit(Runnable action) {
         Context context = CURRENT.isBound() ? CURRENT.get() : null;
@@ -77,6 +93,11 @@ public final class Transaction {
     static void onRollback(Runnable undo) {
         Context context = CURRENT.isBound() ? CURRENT.get() : null;
         if (context != null) context.undo.add(undo);
+    }
+
+    /** Nothing more is done in this transaction. */
+    static void ended() {
+        if (active()) CURRENT.get().ended = CURRENT.get().doomed = true;
     }
 
     private static <T> T begin(boolean readOnly, Callable<T> work) {
@@ -115,7 +136,7 @@ public final class Transaction {
                         else c.rollback();
                     }
                 } catch (SQLException e) {
-                    LOG.log(System.Logger.Level.WARNING, "rollback failed", e);
+                    LOG.log(context.ended ? System.Logger.Level.DEBUG : System.Logger.Level.WARNING, "rollback failed", e);
                 }
                 try {
                     c.close();
@@ -155,6 +176,7 @@ public final class Transaction {
         Context context = CURRENT.isBound() ? CURRENT.get() : null;
         if (context == null) return null;
         if (context.owner != Thread.currentThread()) throw new DataException("a transaction's connection cannot be used from another thread");
+        if (context.ended) throw new DataException("a statement of this transaction ran into its time limit: it is rolled back, and takes no more");
         Connection c = context.connections.get(pool);
         if (c == null) {
             boolean writes = pool.sqlite() && !context.readOnly;

@@ -14,6 +14,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -31,6 +32,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -57,6 +61,8 @@ public class Db {
     private final boolean drop;
     private final Path changes;
     private final Path pending;
+    /** Seconds that a statement may take, or 0 for as long as it wants. A transaction can have its own. */
+    private final int limit;
     private final Map<Class<?>, Reader<?>> readers = new ConcurrentHashMap<>();
     /** The columns a type is read from, by name. */
     private final Map<Class<?>, List<String>> needed = new ConcurrentHashMap<>();
@@ -64,13 +70,16 @@ public class Db {
     private final List<Checked> queries = new ArrayList<>();
 
     public Db(Pool pool, @Config("db.schema") @Default("check") String schema, @Config("db.schema-drop") @Default("false") boolean drop,
-              @Config("db.changes") @Default("db/changes") String changes, @Config("db.pending") @Default("db/pending.sql") String pending) {
+              @Config("db.changes") @Default("db/changes") String changes, @Config("db.pending") @Default("db/pending.sql") String pending,
+              @Config("db.query.timeout") @Default("0s") Duration timeout) {
         if (!Set.of("check", "apply", "off").contains(schema)) throw new IllegalArgumentException("db.schema is check, apply or off");
+        if (timeout.isNegative()) throw new IllegalArgumentException("db.query.timeout is a time such as 30s, or 0s for none");
         this.pool = pool;
         this.mode = schema;
         this.drop = drop;
         this.changes = Path.of(changes);
         this.pending = Path.of(pending);
+        this.limit = seconds(timeout);
         basic(String.class, r -> r.text(1));
         basic(Integer.class, r -> r.integer(1));
         basic(Long.class, r -> r.whole(1));
@@ -85,8 +94,11 @@ public class Db {
         basic(OffsetDateTime.class, r -> r.offset(1));
     }
 
+    /** JDBC counts in seconds. More than this overflows in H2's driver. */
+    static int seconds(Duration timeout) { return (int) Math.min(2_000_000, timeout.plusNanos(999_999_999).toSeconds()); }
+
     /** For code that does not use the container. */
-    public static Db of(Pool pool) { return new Db(pool, "off", false, "db/changes", "db/pending.sql"); }
+    public static Db of(Pool pool) { return new Db(pool, "off", false, "db/changes", "db/pending.sql", Duration.ZERO); }
 
     private <T> void basic(Class<T> type, Reader<T> reader) { readers.put(type, reader); }
 
@@ -312,7 +324,7 @@ public class Db {
                 try (PreparedStatement s = c.prepareStatement(named.sql(), ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
                     s.setFetchSize(theirs ? Integer.MIN_VALUE : 500);
                     set(s, named.values());
-                    try (ResultSet rows = s.executeQuery()) {
+                    try (ResultSet rows = begun(s)) {
                         Cursor cursor = new Cursor(rows, pool.sqlite(), pool.mysql());
                         try {
                             count = ScopedValue.where(Pool.READING, new Pool.Reading(pool, c, alone, blocks, outer)).call(() -> {
@@ -368,7 +380,7 @@ public class Db {
         public int update() {
             NamedSql named = NamedSql.of(text, bound);
             return write(text, named.writes(), c -> {
-                try (PreparedStatement s = c.prepareStatement(named.sql())) {
+                try (PreparedStatement s = c.prepareStatement(named.sql()); var _ = limited(s)) {
                     set(s, named.values());
                     return s.execute() ? 0 : Math.max(0, s.getUpdateCount());
                 }
@@ -380,7 +392,8 @@ public class Db {
             boolean h2 = pool.kind().equals("jdbc:h2") || pool.mysql();
             NamedSql named = NamedSql.of(h2 ? text : text + " returning \"" + column + "\"", bound);
             return write(text, true, c -> {
-                try (PreparedStatement s = h2 ? c.prepareStatement(named.sql(), new String[] {column}) : c.prepareStatement(named.sql())) {
+                try (PreparedStatement s = h2 ? c.prepareStatement(named.sql(), new String[] {column}) : c.prepareStatement(named.sql());
+                     var _ = limited(s)) {
                     set(s, named.values());
                     if (h2) s.executeUpdate();
                     try (ResultSet key = h2 ? s.getGeneratedKeys() : s.executeQuery()) {
@@ -400,7 +413,7 @@ public class Db {
             NamedSql named = NamedSql.of(sql, bound);
             if (changesRows(named)) return Transaction.call(false, () -> query(sql, reader, most));
             Call<List<T>> call = c -> {
-                try (PreparedStatement s = c.prepareStatement(named.sql())) {
+                try (PreparedStatement s = c.prepareStatement(named.sql()); var _ = limited(s)) {
                     set(s, named.values());
                     if (named.writes() && !s.execute()) throw new DataException("it returns no rows: use update(), or add returning. In: " + sql);
                     try (ResultSet rows = named.writes() ? s.getResultSet() : s.executeQuery()) {
@@ -478,7 +491,7 @@ public class Db {
                 try (PreparedStatement s = c.prepareStatement(NamedSql.of(returning, rows.getFirst()).sql())) {
                     for (int i = 0; i < out.length; i++) {
                         set(s, NamedSql.of(returning, rows.get(i)).values());
-                        try (ResultSet made = s.executeQuery()) {
+                        try (var _ = limited(s); ResultSet made = s.executeQuery()) {
                             made.next();
                             out[i] = made.getLong(1);
                             made.next();
@@ -520,7 +533,8 @@ public class Db {
                 }
                 String one = "(" + String.join(", ", java.util.Collections.nCopies(names.size(), "?")) + ")";
                 String sql = text + " values " + String.join(", ", java.util.Collections.nCopies(count, one));
-                try (PreparedStatement s = key == null ? c.prepareStatement(sql) : c.prepareStatement(sql, new String[] {key})) {
+                try (PreparedStatement s = key == null ? c.prepareStatement(sql) : c.prepareStatement(sql, new String[] {key});
+                     var _ = limited(s)) {
                     List<Object> values = new ArrayList<>(count * names.size());
                     for (int i = 0; i < count; i++) for (String name : names) values.add(rows.get(from + i).get(name));
                     set(s, values);
@@ -547,11 +561,71 @@ public class Db {
                         set(s, NamedSql.of(text, rows.get(i)).values());
                         s.addBatch();
                     }
-                    sending.send(s, from, count);
+                    try (var _ = limited(s)) {
+                        sending.send(s, from, count);
+                    }
                 }
             }
             return null;
         });
+    }
+
+    private interface Limited extends AutoCloseable {
+        @Override void close() throws SQLException;
+    }
+
+    /** Stops a statement of SQLite's, whose driver takes a query timeout only for the wait for a lock. */
+    private static final class Alarm implements Limited {
+        /** Not a virtual thread: SQLite's queries hold on to the threads that those run on. */
+        private static final ScheduledThreadPoolExecutor CLOCK = new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name("summer-query-timeout").factory());
+        static { CLOCK.setRemoveOnCancelPolicy(true); }
+
+        private final Statement statement;
+        private final Future<?> ring;
+        private boolean over;
+
+        Alarm(Statement statement, int seconds) {
+            this.statement = statement;
+            this.ring = CLOCK.schedule(this::ring, seconds, TimeUnit.SECONDS);
+        }
+
+        private synchronized void ring() {
+            if (over) return;
+            try {
+                statement.cancel();
+            } catch (SQLException e) {
+                System.getLogger(Db.class.getName()).log(System.Logger.Level.WARNING, "a query past db.query.timeout could not be stopped", e);
+            }
+        }
+
+        /** After this it stops nothing: the connection's next statement is someone else's. */
+        @Override public synchronized void close() {
+            over = true;
+            ring.cancel(false);
+        }
+    }
+
+    private int limit() {
+        Integer own = Transaction.limit();
+        return own == null ? limit : own;
+    }
+
+    /** Holds a statement to its time limit until this is closed. Null if there is none. */
+    private Limited limited(Statement s) throws SQLException {
+        int limit = limit();
+        if (limit == 0) return null;
+        if (pool.sqlite()) return new Alarm(s, limit);
+        // put back at once: H2 has one for the whole connection, and MySQL's driver keeps it on a statement that it hands out again
+        int before = s.getQueryTimeout();
+        s.setQueryTimeout(limit);
+        return () -> s.setQueryTimeout(before);
+    }
+
+    /** For rows read one by one: what the reader does with them is not the query's time. */
+    private ResultSet begun(PreparedStatement s) throws SQLException {
+        try (var _ = limited(s)) {
+            return s.executeQuery();
+        }
     }
 
     private interface Call<T> {
@@ -590,6 +664,12 @@ public class Db {
                 return call.with(own);
             }
         } catch (SQLException e) {
+            int limit = limit();
+            if (limit > 0 && DataException.stopped(e)) {
+                // it may have rolled back by itself, and what came next would be kept on its own
+                if (pool.sqlite()) Transaction.ended();
+                throw DataException.stopped(sql, (Transaction.limit() == null ? "db.query.timeout" : "@Tx(timeout)") + " is " + limit + " s", e);
+            }
             throw DataException.of(sql, e);
         }
     }

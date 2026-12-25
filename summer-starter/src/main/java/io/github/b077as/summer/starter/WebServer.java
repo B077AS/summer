@@ -1,5 +1,6 @@
 package io.github.b077as.summer.starter;
 
+import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.RequestScope;
 import io.github.b077as.summer.core.Settings;
@@ -97,6 +98,7 @@ public class WebServer {
                 LOG.info("site {} on port {}", site.getKey(), own.port());
             }
             started = true;
+            Container.keepRunning();
         } finally {
             if (!started) stop();
         }

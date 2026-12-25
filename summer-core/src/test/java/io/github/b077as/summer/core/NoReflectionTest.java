@@ -18,7 +18,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** No reflection and no classpath scanning in the framework core, checked on the compiled classes. */
+/** No reflection and no classpath scanning in the framework core but for one lookup by name, checked on the compiled classes. */
 class NoReflectionTest {
     private static final Pattern FORBIDDEN_TYPE = Pattern.compile("java/lang/reflect/.*|java/util/ServiceLoader|sun/.*|jdk/internal/.*");
     private static final Pattern FORBIDDEN_CLASS_METHOD = Pattern.compile("forName|newInstance|get(Declared)?(Method|Field|Constructor|Annotation|Record).*");
@@ -46,6 +46,7 @@ class NoReflectionTest {
         try (Stream<Path> files = Files.walk(classes)) {
             assertTrue(files.anyMatch(f -> f.endsWith("Container.class")), "scanning the wrong place: " + classes);
         }
-        assertEquals(List.of(), offences(classes));
+        assertEquals(List.of("Generated.class calls Class.forName", "Generated.class calls Class.getConstructor",
+                "Generated.class uses java/lang/reflect/Constructor"), offences(classes).stream().sorted().toList());
     }
 }

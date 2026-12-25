@@ -52,7 +52,7 @@ public class Main {
             trusted.load(in, args[1].toCharArray());
         }
 
-        try (Container app = Summer.builder(new MainWiring())
+        try (Container app = Summer.builder(Main.class)
                 .property("server.host", "127.0.0.1").property("server.port", "8443")
                 .property("server.tls.keystore", args[0]).property("server.tls.keystore-password", args[1])
                 .property("db.url", "jdbc:h2:mem:check;DB_CLOSE_DELAY=-1").property("db.schema", "apply")

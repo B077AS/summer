@@ -86,9 +86,9 @@ public final class DevMode {
             command.add("-cp");
             command.add(classPath);
         }
+        command.add("-Dpages.dev=true");      // not an argument: main() may not take any
         if (args[0].indexOf('/') >= 0) command.add("-m");
         command.addAll(List.of(args));
-        command.add("--pages.dev=true");
         application = new ProcessBuilder(command).inheritIO().start();
     }
 

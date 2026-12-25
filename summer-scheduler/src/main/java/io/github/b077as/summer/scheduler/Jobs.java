@@ -1,6 +1,7 @@
 package io.github.b077as.summer.scheduler;
 
 import io.github.b077as.json.Json77;
+import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Converters;
 import io.github.b077as.summer.core.Events;
@@ -638,6 +639,7 @@ public class Jobs implements AutoCloseable {
         timer.scheduleWithFixedDelay(this::renew, beat, beat, TimeUnit.MILLISECONDS);
         // not a virtual thread: jobs that compute without pause would keep it from ever being scheduled
         dispatcher = Thread.ofPlatform().daemon().name("summer-jobs").start(this::dispatch);
+        if (!definitions.isEmpty()) Container.keepRunning();
     }
 
     private void dispatch() {

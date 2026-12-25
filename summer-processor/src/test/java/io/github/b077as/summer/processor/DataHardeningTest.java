@@ -76,6 +76,10 @@ class DataHardeningTest {
                         }
                         db.sql("insert into accounts (owner, balance, version) values (:o, 0, 1)").bind("o", fresh).update();
                     }
+                    @Tx public long plain(String sql) { return db.sql(sql).one(Long.class); }
+                    @Tx(timeout = "1s") public long quick(String sql) { return db.sql(sql).one(Long.class); }
+                    @Tx(readOnly = true, timeout = "0s") public long report(String sql) { return db.sql(sql).one(Long.class); }
+                    @Tx(timeout = "0s") public long both(String sql) { long n = plain(sql); quick(sql); return n; }
                     @Tx(readOnly = true) public void sneaky() { accounts.add("a", 1); }
                 }
                 """).expectSuccess();
@@ -102,7 +106,7 @@ class DataHardeningTest {
         throw new NoSuchMethodException(method);
     }
 
-    private static long total(Db db) { return db.sql("select coalesce(sum(balance), 0) from accounts").one(Long.class); }
+    private static long total(Db db) { return db.sql(TOTAL).one(Long.class); }
 
     @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
     void hostileValuesStayValues(String kind) throws Exception {
@@ -212,6 +216,152 @@ class DataHardeningTest {
             Db db = app.get(Db.class);
             assertEquals(10L, total(db));
             assertTrue(db.sql("select count(*) from summer_changes").one(Long.class) == 1);
+        }
+    }
+
+    /** What takes far longer than a second, but ends. */
+    private static String slow(String kind) {
+        return switch (kind) {
+            case "h2" -> "system_range(1, 1000000) a, system_range(1, 1000) b where a.\"X\" + b.\"X\" < 0";
+            case "sqlite" -> "(with recursive r(n) as (select 1 union all select n + 1 from r where n < 100000000) select n from r) x";
+            case "postgres" -> "pg_sleep(10)";
+            default -> "information_schema.columns a, information_schema.columns b, information_schema.columns c where a.ordinal_position + b.ordinal_position + c.ordinal_position < 0";
+        };
+    }
+
+    private static void stopped(org.junit.jupiter.api.function.Executable statement) { stopped("db.query.timeout", statement); }
+
+    private static void stopped(String by, org.junit.jupiter.api.function.Executable statement) { stopped(by, statement, 0); }
+
+    private static void stopped(String by, org.junit.jupiter.api.function.Executable statement, long before) {
+        long from = System.nanoTime();
+        DataException e = assertThrows(DataException.class, statement);
+        long ms = (System.nanoTime() - from) / 1_000_000;
+        assertTrue(e.getMessage().contains(by + " is 1 s"), e.getMessage());
+        assertTrue(ms >= 900 + before / 2 && ms < 5000 + 3 * before, ms + " ms");
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
+    void aQueryIsStoppedAtItsTimeLimit(String kind) throws Exception {
+        Compile c = bank();
+        try (Container app = start(c, url(kind), "db.query.timeout", "1s", "db.pool.size", "1")) {
+            Object bank = app.get(c.type("t.Bank"));
+            Db db = app.get(Db.class);
+            call(bank, "open", "a");
+            stopped(() -> db.sql("select count(*) from " + slow(kind)).one(Long.class));
+            stopped(() -> db.sql("select count(*) from " + slow(kind)).each(Long.class, n -> { }));
+            assertEquals(100L, total(db));
+
+            // the connection goes to others (sessions, jobs) without the limit
+            assertNoLimitLeft(app);
+
+            // the time that the reader takes is not the query's
+            int[] read = {0};
+            db.sql("select owner from accounts union all select 'x' union all select 'y'").each(String.class, o -> {
+                if (read[0]++ == 0) sleep(1500);
+            });
+            assertEquals(3, read[0]);
+
+            // a write stopped in a transaction that goes on: all of the rest is kept, or nothing
+            String insert = "insert into accounts (owner, balance, version) ";
+            boolean kept;
+            try {
+                Transaction.run(() -> {
+                    db.sql(insert + "values ('before', 0, 1)").update();
+                    stopped(() -> db.sql(insert + "select 'slow', count(*), 1 from " + slow(kind)).update());
+                    db.sql(insert + "values ('after', 0, 1)").update();
+                });
+                kept = true;
+            } catch (DataException refused) {
+                kept = false;
+            }
+            assertEquals(!kind.equals("sqlite") && !kind.equals("postgres"), kept);
+            assertEquals(kept ? 3L : 1L, db.sql("select count(*) from accounts").one(Long.class));
+            call(bank, "open", "b");
+            assertEquals(0, app.get(Pool.class).inUse());
+        }
+    }
+
+    private static final String TOTAL = "select coalesce(sum(balance), 0) from accounts";
+
+    /** MySQL's driver hands out the same statement again for the same text. */
+    private static void assertNoLimitLeft(Container app) throws Exception {
+        try (Connection next = app.get(Pool.class).getConnection(); Statement s = next.createStatement(); var same = next.prepareStatement(TOTAL)) {
+            assertEquals(0, s.getQueryTimeout());
+            assertEquals(0, same.getQueryTimeout());
+        }
+    }
+
+    /** A query that needs more than two seconds and then answers. {@code rand()}: H2 would give the same answer again without asking. */
+    private static String long_(String kind, Object bank) throws Exception {
+        if (kind.equals("postgres")) return "select count(*) from pg_sleep(2.2)";
+        if (kind.equals("mysql") || kind.equals("mariadb")) return "select sleep(2.2)";
+        for (long n = 1_000_000; ; n *= 2) {
+            String sql = kind.equals("h2") ? "select count(*) from system_range(1, " + n + ") a where a.\"X\" % 7 = 8 or rand() < 0"
+                    : "select count(*) from (with recursive r(n) as (select 1 union all select n + 1 from r where n < " + n + ") select n from r) x";
+            long from = System.nanoTime();
+            call(bank, "report", sql);
+            if (System.nanoTime() - from > 2_200_000_000L) return sql;
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
+    void aTransactionCanHaveItsOwnTimeLimit(String kind) throws Exception {
+        Compile c = bank();
+        String slow = "select count(*) from " + slow(kind);
+        try (Container app = start(c, url(kind), "db.query.timeout", "1s", "db.pool.size", "1")) {
+            Object bank = app.get(c.type("t.Bank"));
+            Db db = app.get(Db.class);
+            String sql = long_(kind, bank);
+            long from = System.nanoTime();
+            long answer = (Long) call(bank, "report", sql);          // no limit, though the application has one
+            assertTrue(System.nanoTime() - from > 1_200_000_000L);
+            if (sql.contains("sleep(") && !kind.equals("postgres")) assertEquals(0L, answer, "sleep was interrupted");
+            stopped(() -> call(bank, "plain", slow));
+            stopped("@Tx(timeout)", () -> call(bank, "quick", slow));
+
+            // inside another: after a statement with the limit, without it, and with it again
+            Transaction.run(() -> {
+                total(db);
+                assertEquals(answer, call(bank, "report", sql));
+                total(db);
+            });
+            // plain() has none of its own and takes that of both(); quick() keeps its own
+            if (kind.equals("mysql") || kind.equals("mariadb")) assertEquals(0L, call(bank, "both", "select 0"));
+            else stopped("@Tx(timeout)", () -> call(bank, "both", sql), 2200);
+            stopped(() -> db.sql(slow).one(Long.class));
+            assertNoLimitLeft(app);
+            assertEquals(0, app.get(Pool.class).inUse());
+        }
+        try (Container app = start(c, url(kind), "db.pool.size", "1")) {
+            Object bank = app.get(c.type("t.Bank"));
+            stopped("@Tx(timeout)", () -> call(bank, "quick", slow));
+            call(bank, "quick", TOTAL);
+            assertNoLimitLeft(app);
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void aTimeLimitThatIsNoneDoesNotCompile() throws Exception {
+        for (String wrong : List.of("soon", "10", "PT-1S")) {
+            Compile c = new Compile(dir.resolve("w" + System.nanoTime())).sources("t", "import io.github.b077as.summer.data.*; @App @Use(Database.class) public class Main { }",
+                    "import io.github.b077as.summer.data.*; @Component public class Late { @Tx(timeout = \"" + wrong + "\") public void run() { } }");
+            assertFalse(c.ok, wrong);
+            assertTrue(c.errors().contains("@Tx(timeout): '" + wrong + "' is not a duration"), c.errors());
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void aNegativeTimeLimitIsRefused() throws Exception {
+        Compile c = bank();
+        assertThrows(Exception.class, () -> start(c, url("h2"), "db.query.timeout", "PT-1S").close());
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
         }
     }
 }

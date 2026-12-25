@@ -8,5 +8,6 @@ module io.github.b077as.summer.sample {
     requires static lombok;
     requires java.logging;     // Lombok's @Log; Summer sends it on to SLF4J
 
+    exports sample to io.github.b077as.summer.core;   // Summer.run creates the class that the build generates there
     opens sample.model to io.github.b077as.json;   // json77 reads and writes the records
 }
