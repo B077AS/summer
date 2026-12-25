@@ -31,7 +31,9 @@ public final class Summer {
     /** Without the one lookup by name that finds the generated class. */
     public static Container run(Wiring wiring, String... args) {
         DevMode.endWithIt();
-        Container app = builder(wiring).args(args).shutdownHook(true).start();
+        Builder program = builder(wiring).args(args).shutdownHook(true);
+        program.banner = true;
+        Container app = program.start();
         app.isTheProgram();
         return app;
     }
@@ -48,6 +50,7 @@ public final class Summer {
         private Map<String, String> env = System.getenv();
         private Path directory = Path.of("");
         private boolean hook;
+        private boolean banner;
 
         private Builder(Wiring wiring) { this.wiring = wiring; }
 
@@ -72,6 +75,7 @@ public final class Summer {
             } catch (IOException e) {
                 throw new WiringException("cannot read configuration: " + e.getMessage(), e);
             }
+            if (banner) Banner.show(settings, wiring.getClass().getClassLoader(), LOG);
             Container c = new Container(settings);
             try {
                 c.within(() -> {

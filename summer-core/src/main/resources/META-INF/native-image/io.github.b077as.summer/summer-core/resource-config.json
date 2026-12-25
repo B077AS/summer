@@ -1,7 +1,9 @@
 {
   "resources": {
     "includes": [
-      { "pattern": "(.*/)?application(-[A-Za-z0-9_-]+)?\\.properties" }
+      { "pattern": "(.*/)?application(-[A-Za-z0-9_-]+)?\\.properties" },
+      { "pattern": "banner\\.txt" },
+      { "pattern": "io/github/b077as/summer/core/version\\.properties" }
     ]
   }
 }

@@ -1,6 +1,8 @@
 package io.github.b077as.summer.starter;
 
 import io.github.b077as.summer.core.Component;
+import io.github.b077as.summer.core.Settings;
+import io.github.b077as.summer.starter.log.LogPalette;
 import org.slf4j.LoggerFactory;
 import org.slf4j.bridge.SLF4JBridgeHandler;
 
@@ -12,7 +14,8 @@ import org.slf4j.bridge.SLF4JBridgeHandler;
  */
 @Component
 public class LogBridge {
-    public LogBridge() {
+    public LogBridge(Settings settings) {
+        LogPalette.use(settings);
         if ("runtime".equals(System.getProperty("org.graalvm.nativeimage.imagecode"))
                 && LoggerFactory.getILoggerFactory().getClass().getName().equals("ch.qos.logback.classic.LoggerContext")) {
             NativeLogging.configure(LoggerFactory.getILoggerFactory());

@@ -1,6 +1,7 @@
 <configuration>
+    <conversionRule conversionWord="colors" class="io.github.b077as.summer.starter.log.LogColors"/>
     <appender name="console" class="ch.qos.logback.core.ConsoleAppender">
-        <encoder><pattern>%d{HH:mm:ss.SSS} %-5level %logger{36} - %msg%n</pattern></encoder>
+        <encoder><pattern>%d{HH:mm:ss.SSS} %colors(%-5level) %logger{36} - %msg%n</pattern></encoder>
     </appender>
     <appender name="file" class="ch.qos.logback.core.rolling.RollingFileAppender">
         <file>check.log</file>

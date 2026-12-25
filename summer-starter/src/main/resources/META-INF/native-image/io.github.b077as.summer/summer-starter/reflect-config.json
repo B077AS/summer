@@ -1,4 +1,5 @@
 [
+  {"name": "io.github.b077as.summer.starter.log.LogColors", "allPublicConstructors": true, "allPublicMethods": true},
   {"name": "ch.qos.logback.classic.util.DefaultJoranConfigurator", "allPublicConstructors": true, "allPublicMethods": true},
   {"name": "ch.qos.logback.classic.encoder.PatternLayoutEncoder", "allPublicConstructors": true, "allPublicMethods": true},
   {"name": "ch.qos.logback.core.ConsoleAppender", "allPublicConstructors": true, "allPublicMethods": true},

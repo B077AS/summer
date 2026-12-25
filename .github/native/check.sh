@@ -43,6 +43,7 @@ grep -q 'listening' sample.log || { echo "FAIL  the sample logged nothing"; fail
 echo "== check app"
 ./check tls.p12 changeit > check.out 2>&1 || { failed=1; }
 grep -E '^(ok|FAIL)|checks' check.out || true
+if grep -q PARSER_ERROR check.out; then echo "FAIL  logback.xml could not use LogColors"; failed=1; fi
 [ $failed = 0 ] || tail -60 check.out
 exit $failed
 EOF

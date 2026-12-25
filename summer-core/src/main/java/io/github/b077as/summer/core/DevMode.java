@@ -25,6 +25,7 @@ public final class DevMode {
     private final List<String> application;
     private Process running;
     private boolean ended;
+    private boolean restarted;
 
     private DevMode(List<String> build, List<String> application) {
         this.build = build;
@@ -127,7 +128,10 @@ public final class DevMode {
 
     private synchronized void restart() throws IOException {
         stop();
-        if (!ended) running = new ProcessBuilder(application).inheritIO().start();
+        if (ended) return;
+        running = new ProcessBuilder(application).inheritIO().start();
+        if (!restarted) application.add(1, "-Dsummer.banner=off");    // once is enough
+        restarted = true;
     }
 
     private synchronized void end() {
