@@ -20,14 +20,14 @@ public class Outbox extends OneShot<Letter> {
 
     public Outbox(Mailer mailer) { this.mailer = mailer; }
 
-    /** Stores it to be sent right away, and returns its {@code Message-ID}. */
+    /** Stores it to be sent right away, and returns its {@code Message-ID}. In a {@code @Tx} it goes out only if that commits. */
     public String send(Mail mail) {
         Letter letter = mailer.stored(mail);
         now(letter.id(), letter);
         return letter.id();
     }
 
-    /** Stores it through your connection: it goes out if your transaction commits. Needs the database store. */
+    /** The same through a connection of yours, whose transaction you run yourself. Needs the database store. */
     public String send(Mail mail, Connection connection) {
         Letter letter = mailer.stored(mail);
         with(connection).now(letter.id(), letter);

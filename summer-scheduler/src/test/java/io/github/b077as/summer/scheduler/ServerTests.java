@@ -48,7 +48,7 @@ abstract class ServerTests extends DatabaseTests {
         CountDownLatch ran = new CountDownLatch(1);
         Probe probe = new Probe();
         probe.work = c -> ran.countDown();
-        JobStore store = new JdbcJobStore(new TestDb(url), true);
+        JobStore store = JdbcJobStore.of(new TestDb(url), true);
         assertTrue(store.read("close", "a").orElseThrow().owner() != null, "the victim's row is still there, and held");
         start(store, r -> r.oneShot("close", Closure.class, JobOptions.NONE, probe), "--scheduler.poll=100ms", "--scheduler.lease=2s");
         assertEquals(Optional.of(JobState.RUNNING), probe.state("a"), "not before the lease ends");
@@ -71,7 +71,7 @@ abstract class ServerTests extends DatabaseTests {
                     throw new IllegalStateException(e);
                 }
             };
-            new JobsTest().start(new JdbcJobStore(new TestDb(args[0]), true),
+            new JobsTest().start(JdbcJobStore.of(new TestDb(args[0]), true),
                     r -> r.oneShot("close", Closure.class, JobOptions.NONE, probe), "--scheduler.poll=100ms", "--scheduler.lease=2s");
             probe.now("a", new Closure("a", 1));
             Thread.sleep(120_000);

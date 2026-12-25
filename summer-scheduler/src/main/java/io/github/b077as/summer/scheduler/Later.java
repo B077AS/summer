@@ -4,8 +4,8 @@ import java.time.Duration;
 import java.time.Instant;
 
 /**
- * The ways to say when a job with data runs. A {@link OneShot} has them; {@link OneShot#with} gives the same ones inside a
- * transaction of yours.
+ * The ways to say when a job with data runs. A {@link OneShot} has them, inside a {@code @Tx} too; {@link OneShot#with} gives the
+ * same ones inside a transaction that you run yourself on a connection.
  */
 public interface Later<D> {
 
@@ -15,7 +15,7 @@ public interface Later<D> {
     /** {@link #at}, this long from now. */
     void in(Object key, Duration delay, D data);
 
-    /** Runs as soon as possible. False, and nothing changes, if this key is already waiting or running. */
+    /** Runs as soon as possible: in a transaction, once that has committed. False, and nothing changes, if this key is already waiting or running. */
     boolean now(Object key, D data);
 
     /**

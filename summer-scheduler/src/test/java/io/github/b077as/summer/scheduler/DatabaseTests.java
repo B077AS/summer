@@ -1,5 +1,6 @@
 package io.github.b077as.summer.scheduler;
 
+import io.github.b077as.summer.core.Named;
 import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
@@ -12,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -25,7 +27,7 @@ abstract class DatabaseTests extends JobsTest {
 
     @Override protected JobStore store() {
         url = url();
-        return new JdbcJobStore(new TestDb(url), true);
+        return JdbcJobStore.of(new TestDb(url), true);
     }
 
     @Test void theRowReadsBackAsWritten() {
@@ -105,7 +107,7 @@ abstract class DatabaseTests extends JobsTest {
                 }
             });
         });
-        Duration between = Duration.between(Instant.now(), new JdbcJobStore(ahead, true).now());
+        Duration between = Duration.between(Instant.now(), JdbcJobStore.of(ahead, true).now());
         assertTrue(Math.abs(between.toMinutes() - 180) <= 1, between.toString());
     }
 
@@ -148,9 +150,9 @@ abstract class DatabaseTests extends JobsTest {
         try (Connection c = new TestDb(url).getConnection(); Statement s = c.createStatement()) {
             s.execute("ALTER TABLE summer_jobs DROP COLUMN planned");
         }
-        assertTrue(assertThrows(IllegalStateException.class, () -> new JdbcJobStore(new TestDb(url), false)).getMessage().contains("ADD COLUMN planned"));
-        assertEquals(List.of(row), new JdbcJobStore(new TestDb(url), true).rows("n"));
-        assertEquals(List.of(row), new JdbcJobStore(new TestDb(url), false).rows("n"));
+        assertTrue(assertThrows(IllegalStateException.class, () -> JdbcJobStore.of(new TestDb(url), false)).getMessage().contains("ADD COLUMN planned"));
+        assertEquals(List.of(row), JdbcJobStore.of(new TestDb(url), true).rows("n"));
+        assertEquals(List.of(row), JdbcJobStore.of(new TestDb(url), false).rows("n"));
     }
 
     @Test void keysThatOnlyLookAlikeAreDifferent() {
@@ -159,6 +161,71 @@ abstract class DatabaseTests extends JobsTest {
         for (String key : new String[] {"a", "A", "a ", "à", "ß", "ss", "\ud83d\ude00", "\ud83d\ude01"}) {
             assertTrue(probe.now(key, new Closure(key, 1)), "'" + key + "'");
         }
+    }
+
+    /** A {@code DataSource} with a pool named jobs beside it, as {@code summer-data} has them. Counts who gives a connection. */
+    private DataSource pools(AtomicInteger main, AtomicInteger own) {
+        DataSource real = new TestDb(url);
+        DataSource jobs = source(real, own, null);
+        return source(real, main, name -> {
+            if (!name.equals("jobs")) throw new IllegalArgumentException("there is no pool " + name);
+            return jobs;
+        });
+    }
+
+    private static DataSource source(DataSource real, AtomicInteger count, Named<DataSource> named) {
+        Class<?>[] types = named == null ? new Class<?>[] {DataSource.class} : new Class<?>[] {DataSource.class, Named.class};
+        return (DataSource) Proxy.newProxyInstance(DatabaseTests.class.getClassLoader(), types, (p, m, args) -> {
+            if (m.getName().equals("named")) return named.named((String) args[0]);
+            if (m.getName().equals("getConnection")) count.incrementAndGet();
+            return m.invoke(real, args);
+        });
+    }
+
+    @Test void theSchedulersOwnWorkHasItsOwnPool() {
+        store();
+        AtomicInteger main = new AtomicInteger();
+        AtomicInteger own = new AtomicInteger();
+        DataSource source = pools(main, own);
+        Probe probe = new Probe();
+        Jobs jobs = manual(new JdbcJobStore(source, true, "jobs"), r -> r.oneShot("close", Closure.class, JobOptions.NONE, probe));
+        jobs.advance(Duration.ofMinutes(1));
+        jobs.list();
+        assertEquals(0, main.get());
+        assertTrue(own.getAndSet(0) > 0);
+
+        probe.now("a", new Closure("a", 1));
+        assertEquals(Optional.of(JobState.WAITING), probe.state("a"));
+        FakeTransaction.commit(tx -> {
+            probe.now("b", new Closure("b", 1));
+            assertTrue(source == tx.source);
+        });
+        assertTrue(main.getAndSet(0) > 0);
+        assertEquals(0, own.get(), "what the application asks for goes through its own connections");
+        jobs.advance(Duration.ZERO);
+        assertEquals(2, probe.seen.size());
+        assertEquals(0, main.get());
+    }
+
+    @Test void aPoolThatIsNotThereStopsTheStart() {
+        store();
+        DataSource source = pools(new AtomicInteger(), new AtomicInteger());
+        assertTrue(assertThrows(IllegalStateException.class, () -> new JdbcJobStore(source, true, "job")).getMessage().contains("scheduler.pool: there is no pool job"));
+        assertTrue(assertThrows(IllegalStateException.class, () -> new JdbcJobStore(new TestDb(url), true, "jobs")).getMessage().contains("scheduler.pool=jobs"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Jobs.builder().set("scheduler.pool", "jobs")).getMessage().contains("database(...)"));
+    }
+
+    /** A connection of one's own inside a transaction of the framework: the look still waits for the commit. */
+    @Test void withAConnectionToo() {
+        Probe probe = new Probe();
+        start(store(), r -> r.oneShot("close", Closure.class, JobOptions.NONE, probe), "--scheduler.poll=1h");
+        FakeTransaction.commit(tx -> {
+            probe.with(tx.with(new TestDb(url), Connection.class, "test", true)).now("a", new Closure("a", 1));
+            Thread.sleep(300);
+        });
+        long end = System.nanoTime() + 5_000_000_000L;
+        while (probe.seen.isEmpty() && System.nanoTime() < end) Thread.onSpinWait();
+        assertEquals(1, probe.seen.size());
     }
 
     /** Ours is 10 s. On H2 it is the connection's, and would have cut off the application's long queries. */

@@ -2,7 +2,9 @@ package io.github.b077as.summer.scheduler;
 
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.CurrentTransaction;
 import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.Named;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -33,8 +35,8 @@ import java.util.stream.IntStream;
 public class JdbcJobStore implements JobStore {
     private static final int TIMEOUT_SECONDS = 10;
     private static final int SQLITE_BUSY = 5;
-    private static final String BUSY = "scheduler: SQLite has one writer at a time, and another transaction has the file. If it is the one this "
-            + "is called from, a job scheduled in it waits for itself: use with(connection), before the transaction reads anything, or schedule after the commit";
+    private static final String BUSY = "scheduler: SQLite has one writer at a time, and another transaction has the file. If it is one on a "
+            + "connection of your own, and this is called from it, the job waits for itself: use with(connection), before the transaction reads anything";
     private static final long CLOCK_CHECK_NANOS = 30_000_000_000L;
     private static final long CLOCK_RETRY_NANOS = 5_000_000_000L;
     private static final long CLOCK_DOUBT_MILLIS = 20;
@@ -51,9 +53,16 @@ public class JdbcJobStore implements JobStore {
         T run(Connection connection) throws SQLException;
     }
 
+    /** What the application is on, and what it may be in a transaction with. */
+    private final DataSource given;
+    /** The same, or {@code scheduler.pool}. */
     private final DataSource source;
     /** The caller's connection, when joining its transaction; otherwise null. */
     private final Connection joined;
+    /** This one on the application's own connections. */
+    private final JdbcJobStore outside;
+    /** Only asked, not to change anything: no locks. */
+    private final boolean asking;
     private final AtomicBoolean checking = new AtomicBoolean();
     private final boolean mysql;
     /** A file on this machine: its clock is ours, and it has one writer at a time instead of locks on rows. */
@@ -63,9 +72,12 @@ public class JdbcJobStore implements JobStore {
     private volatile long offset;
     private volatile long checked;
 
-    public JdbcJobStore(DataSource source, @Config("scheduler.jdbc.create-tables") @Default("true") boolean create) {
-        this.source = source;
+    public JdbcJobStore(DataSource source, @Config("scheduler.jdbc.create-tables") @Default("true") boolean create,
+                        @Config("scheduler.pool") @Default("") String pool) {
+        this.given = source;
+        this.source = pool.isBlank() ? source : own(source, pool.strip());
         this.joined = null;
+        this.asking = false;
         String product = with(connection -> connection.getMetaData().getDatabaseProductName() + " " + connection.getMetaData().getDatabaseProductVersion());
         boolean mariadb = product.toLowerCase(Locale.ROOT).contains("mariadb");   // MySQL's driver calls it MySQL, with this in the version
         this.mysql = mariadb || product.startsWith("MySQL");
@@ -88,21 +100,47 @@ public class JdbcJobStore implements JobStore {
         }
         upgrade(create);
         readClock();
+        this.outside = this.source == given ? this : new JdbcJobStore(this, null, false);
     }
 
-    private JdbcJobStore(JdbcJobStore from, Connection joined) {
-        this.source = from.source;
+    /** For a program that does not use the container. */
+    static JdbcJobStore of(DataSource source, boolean create) { return new JdbcJobStore(source, create, ""); }
+
+    private static DataSource own(DataSource source, String pool) {
+        if (source instanceof Named<?> all) {
+            try {
+                if (all.named(pool) instanceof DataSource own) return own;
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("scheduler.pool: " + e.getMessage(), e);
+            }
+        }
+        throw new IllegalStateException("scheduler.pool=" + pool + " is one of db.pools, which only the DataSource of @Use(Database.class) has: this application has a "
+                + source.getClass().getName());
+    }
+
+    private JdbcJobStore(JdbcJobStore from, Connection joined, boolean asking) {
+        this.given = from.given;
+        this.source = from.given;
         this.joined = joined;
+        this.outside = this;
+        this.asking = asking;
         this.mysql = from.mysql;
         this.sqlite = from.sqlite;
         this.offset = from.offset;
         this.checked = from.checked;
     }
 
-    @Override public JobStore on(Connection connection) { return new JdbcJobStore(this, connection); }
+    @Override public JobStore on(Connection connection) { return new JdbcJobStore(this, connection, false); }
+
+    @Override public JobStore here(CurrentTransaction tx, boolean writes) {
+        if (tx == null) return outside;
+        Connection connection = tx.with(given, Connection.class, writes ? "changing a job" : "asking for a job's state", writes);
+        return connection == null ? outside : new JdbcJobStore(this, connection, !writes);
+    }
 
     @Override public Instant now() {
-        if (System.nanoTime() - checked > CLOCK_CHECK_NANOS && joined == null && checking.compareAndSet(false, true)) {
+        // not in a transaction: that has a connection already, and would wait for a second one
+        if (System.nanoTime() - checked > CLOCK_CHECK_NANOS && joined == null && CurrentTransaction.get() == null && checking.compareAndSet(false, true)) {
             try {
                 readClock();
             } catch (RuntimeException e) {
@@ -149,6 +187,7 @@ public class JdbcJobStore implements JobStore {
      */
     @Override public Optional<JobRow> read(String name, String key) {
         String one = "name = ? AND job_key = ?";
+        if (asking) return select(one, 0, name, key).stream().findFirst();
         if (joined != null && sqlite) with(connection -> update(connection, "UPDATE summer_jobs SET version = version WHERE 1 = 0"));
         if (joined == null || !mysql) return select(one, 0, name, key).stream().findFirst();
         if (!current && select(one, 0, name, key).isEmpty()) return Optional.empty();

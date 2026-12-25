@@ -225,6 +225,56 @@ class PoolsTest {
         }
     }
 
+    /** Jobs in a DataSource of their own cannot commit with this one: that is said, and not left to be found out. */
+    @Test void jobsElsewhereCannotJoinButCanBeAskedAfter() {
+        class Close extends io.github.b077as.summer.scheduler.OneShot<String> {
+            @Override public void run(String data) { }
+        }
+        Close close = new Close();
+        try (Pool here = Pool.of(url("h2"), "", "", 2); Pool there = Pool.of(url("h2"), "", "", 2)) {
+            var foreign = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {javax.sql.DataSource.class},
+                    (p, m, args) -> m.invoke(there, args));
+            try (var _ = io.github.b077as.summer.scheduler.Jobs.builder().database(foreign).set("scheduler.manual", "true").oneShot("close", String.class, close).start()) {
+                close.now("a", "x");
+                io.github.b077as.summer.data.Transaction.run(() -> {
+                    one(Db.of(here));
+                    assertEquals(io.github.b077as.summer.scheduler.JobState.WAITING, close.state("a").orElseThrow());
+                });
+                String said = assertThrows(DataException.class, () -> io.github.b077as.summer.data.Transaction.run(() -> close.now("b", "x"))).getMessage();
+                assertTrue(said.contains("not its own") && said.contains("Transaction.separately"), said);
+                assertTrue(close.state("b").isEmpty());
+                io.github.b077as.summer.data.Transaction.run(() -> io.github.b077as.summer.data.Transaction.afterCommit(() -> close.now("b", "x")));
+                assertTrue(close.state("b").isPresent());
+            }
+        }
+    }
+
+    /** MySQL's driver cannot; it says so in words of its own that nobody would understand. */
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
+    void schedulingForEachRowThatIsRead(String kind) {
+        class Close extends io.github.b077as.summer.scheduler.OneShot<String> {
+            @Override public void run(String data) { }
+        }
+        Close close = new Close();
+        try (Pool pool = Pool.of(url(kind), "", "", 2)) {
+            Db db = Db.of(pool);
+            db.sql("drop table if exists summer_jobs").update();
+            try (var _ = io.github.b077as.summer.scheduler.Jobs.builder().database(pool).set("scheduler.manual", "true").oneShot("close", String.class, close).start()) {
+                Runnable all = () -> io.github.b077as.summer.data.Transaction.run(() ->
+                        db.sql("select 1 union all select 2 union all select 3").each(Integer.class, i -> close.now(i, "x")));
+                if (kind.equals("mysql")) {
+                    String said = assertThrows(DataException.class, all::run).getMessage();
+                    assertTrue(said.contains("while each(...) is reading"), said);
+                    assertTrue(close.state(1).isEmpty());
+                } else {
+                    all.run();
+                    for (int i = 1; i <= 3; i++) assertTrue(close.state(i).isPresent(), "" + i);
+                }
+            }
+            db.sql("drop table summer_jobs").update();
+        }
+    }
+
     /** What the server shows as the name of a connection. */
     @Test void postgresqlShowsWhichPoolItIs() throws Exception {
         try (Pool pool = new Pool(url("postgres"), "", "", 1, java.time.Duration.ofSeconds(5), java.time.Duration.ofMinutes(1), java.util.Map.of("documents", 1))) {

@@ -1,5 +1,7 @@
 package io.github.b077as.summer.scheduler;
 
+import io.github.b077as.summer.core.CurrentTransaction;
+
 import java.sql.Connection;
 import java.time.Instant;
 import java.util.Collection;
@@ -20,6 +22,15 @@ public interface JobStore {
     default JobStore on(Connection connection) {
         throw new UnsupportedOperationException("to join a transaction the jobs must be in the database: add @Use(JdbcSchedule.class)");
     }
+
+    /**
+     * This store for what the application asks for, as against the scheduler's own work: writing through the transaction the
+     * application is in, or outside one if {@code tx} is null. A store that cannot take part gives null for a transaction; then
+     * what was asked for is done once that has committed.
+     *
+     * @param writes false to read only, which locks nothing
+     */
+    default JobStore here(CurrentTransaction tx, boolean writes) { return tx == null ? this : null; }
 
     /** The one clock all instances go by. */
     Instant now();

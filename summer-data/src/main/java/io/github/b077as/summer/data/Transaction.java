@@ -1,14 +1,18 @@
 package io.github.b077as.summer.data;
 
+import io.github.b077as.summer.core.CurrentTransaction;
+
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.function.Supplier;
 
 /**
  * One transaction for everything {@link Db} and repositories do inside it. Any exception rolls it back. One started inside
@@ -26,7 +30,7 @@ public final class Transaction {
         void run() throws Exception;
     }
 
-    private static final class Context {
+    private static final class Context extends CurrentTransaction {
         final boolean readOnly;
         final Thread owner = Thread.currentThread();
         /** What {@link Pool#NAME} was at its start: one that joins does not move it. */
@@ -40,7 +44,35 @@ public final class Transaction {
         /** The one database written to. */
         Pool written;
 
+        /** What other modules keep in it. */
+        private Map<Object, Object> parts;
+
         Context(boolean readOnly) { this.readOnly = readOnly; }
+
+        <T> T run(Callable<T> work) throws Exception { return during(work); }
+
+        @Override public <C> C with(Object source, Class<C> type, String what, boolean writes) {
+            if (!(source instanceof Pool pool)) {
+                if (!writes) return null;
+                throw new DataException(what + ": a transaction (@Tx) is running, and this writes to a DataSource that is not its own. "
+                        + "Do it in Transaction.separately(...), where it stays whatever happens to the transaction, or in Transaction.afterCommit(...)");
+            }
+            if (writes) writing(pool, what, true);
+            try {
+                Connection c = connection(pool);
+                Db.notWhileReading(pool, c, what);
+                return type.cast(c);
+            } catch (SQLException e) {
+                throw DataException.of(what, e);
+            }
+        }
+
+        @Override public void onCommit(Runnable action) { afterCommit.add(action); }
+
+        @Override public <T> T part(Object owner, Class<T> type, Supplier<T> first) {
+            if (parts == null) parts = new IdentityHashMap<>();
+            return type.cast(parts.computeIfAbsent(owner, o -> first.get()));
+        }
     }
 
     private Transaction() { }
@@ -112,7 +144,7 @@ public final class Transaction {
         boolean committed = false;
         T result;
         try {
-            result = ScopedValue.where(CURRENT, context).<T, Exception>call(work::call);
+            result = ScopedValue.where(CURRENT, context).<T, Exception>call(() -> context.run(work));
             if (context.doomed) throw new DataException("rolled back: a transaction inside this one failed");
             for (var joined : context.connections.entrySet()) {
                 try {

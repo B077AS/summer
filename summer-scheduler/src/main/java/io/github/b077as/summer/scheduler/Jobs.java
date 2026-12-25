@@ -4,6 +4,7 @@ import io.github.b077as.json.Json77;
 import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Converters;
+import io.github.b077as.summer.core.CurrentTransaction;
 import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.RequestScope;
 import io.github.b077as.summer.core.Settings;
@@ -31,8 +32,10 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The application's jobs: take it to pause, resume, run or list them. One-off jobs are scheduled through their own
@@ -113,6 +116,7 @@ public class Jobs implements AutoCloseable {
     private volatile Instant since;
     private final Map<String, Claim> running = new ConcurrentHashMap<>();
     private final Semaphore wake = new Semaphore(0);
+    private final ReentrantLock claiming = new ReentrantLock();
     private volatile Instant virtualNow;
     private volatile boolean started;
     private volatile boolean stopping;
@@ -197,7 +201,7 @@ public class Jobs implements AutoCloseable {
         private Builder() { }
 
         /** Keeps the jobs in this database, in the table {@code summer_jobs}, created if missing. */
-        public Builder database(DataSource source) { return store(new JdbcJobStore(source, true)); }
+        public Builder database(DataSource source) { return store(JdbcJobStore.of(source, true)); }
 
         public Builder store(JobStore store) {
             this.store = store;
@@ -207,6 +211,7 @@ public class Jobs implements AutoCloseable {
         /** One of the properties that {@link Scheduler} lists: {@code set("scheduler.zone", "Europe/Rome")}. */
         public Builder set(String property, String value) {
             if (!property.startsWith("scheduler.")) throw new IllegalArgumentException(property + " is not a property of the scheduler");
+            if (property.equals("scheduler.pool")) throw new IllegalArgumentException("scheduler.pool is for applications: give database(...) the pool to use");
             settings.put(property, value);
             return this;
         }
@@ -279,31 +284,88 @@ public class Jobs implements AutoCloseable {
 
     // ------------------------------------------------------------------ control
 
+    /**
+     * Does what the application asks for in the transaction it is in, or at once if there is none. The scheduler looks when it
+     * counts: a look before the commit finds nothing, and the next one may be long after. A store that cannot take part is asked
+     * for real once the transaction has committed.
+     *
+     * @param given the store on a connection of the caller's, or null
+     * @param work  says whether it changed anything
+     */
+    private boolean ask(JobStore given, Predicate<JobStore> work) {
+        CurrentTransaction tx = CurrentTransaction.get();
+        JobStore into = given != null ? given : store.here(tx, true);
+        if (into != null) {
+            if (!work.test(into)) return false;
+            if (tx == null) wake.release();
+            else tx.onCommit(wake::release);
+            return true;
+        }
+        Held held = held(tx);
+        if (!work.test(held)) return false;
+        held.asked.add(work);
+        return true;
+    }
+
+    private Held held(CurrentTransaction tx) {
+        return tx.part(this, Held.class, () -> {
+            Held held = new Held(store);
+            tx.onCommit(() -> committed(held));
+            return held;
+        });
+    }
+
+    /** All at once for the dispatcher: a job scheduled and then cancelled must not start in between. */
+    private void committed(Held held) {
+        if (held.asked.isEmpty()) return;
+        claiming.lock();
+        try {
+            for (Predicate<JobStore> work : held.asked) {
+                try {
+                    work.test(store);
+                } catch (RuntimeException e) {
+                    LOG.log(Level.ERROR, "a transaction has committed, but a job that it scheduled, changed or cancelled could not be written", e);
+                }
+            }
+        } finally {
+            claiming.unlock();
+        }
+        wake.release();
+    }
+
     /** Stops a job from running until {@link #resume}, on every instance, and through restarts if the store keeps them. */
-    public void pause(String name) { control(known(name), draft -> draft.paused = true); }
+    public void pause(String name) { change(known(name), draft -> draft.paused = true); }
+
+    private void change(Definition definition, Consumer<Draft> change) {
+        ask(null, into -> {
+            control(into, definition, change);
+            return true;
+        });
+    }
 
     public void resume(String name) {
         Definition definition = known(name);
-        control(definition, draft -> {
-            draft.paused = false;
-            skipMissed(definition, draft, now());
-        });
-        if (definition.job() != null && definition.options().skipping()) {
-            for (JobRow row : store.rows(name)) {
-                Draft draft = new Draft(row);
+        ask(null, into -> {
+            control(into, definition, draft -> {
+                draft.paused = false;
                 skipMissed(definition, draft, now());
-                if (draft.revision != row.revision()) store.replace(draft.row());   // if it fails, somebody has just rescheduled it
+            });
+            if (definition.job() != null && definition.options().skipping()) {
+                for (JobRow row : into.rows(name)) {
+                    Draft draft = new Draft(row);
+                    skipMissed(definition, draft, now());
+                    if (draft.revision != row.revision()) into.replace(draft.row());   // if it fails, somebody has just rescheduled it
+                }
             }
-        }
-        wake.release();
+            return true;
+        });
     }
 
     /** One extra run of a repeating job, as soon as it is free, whether or not it is paused. Asking twice is asking once. */
     public void runNow(String name) {
         Definition definition = known(name);
         if (definition.schedule() == null) throw new IllegalArgumentException(name + " is a one-off job: use its now(key, data)");
-        control(definition, draft -> draft.requested = true);
-        wake.release();
+        change(definition, draft -> draft.requested = true);
     }
 
     public List<JobInfo> list() {
@@ -408,7 +470,7 @@ public class Jobs implements AutoCloseable {
     private void register(Definition definition) {
         JobOptions options = definition.options();
         if (options.formerName() != null) store.rename(options.formerName(), definition.name());
-        control(definition, draft -> {
+        control(store, definition, draft -> {
             Schedule schedule = definition.schedule();
             if (schedule == null) return;
             Instant now = now();
@@ -488,12 +550,13 @@ public class Jobs implements AutoCloseable {
     }
 
     /** Changes the row with the empty key, creating it first if need be. */
-    private void control(Definition definition, Consumer<Draft> change) {
-        while (true) {
-            Optional<JobRow> row = store.read(definition.name(), "");
+    private void control(JobStore into, Definition definition, Consumer<Draft> change) {
+        for (int tries = 0; ; tries++) {
+            Optional<JobRow> row = into.read(definition.name(), "");
             Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(definition.name(), ""));
             change.accept(draft);
-            if (row.isPresent() ? store.replace(draft.row()) : store.insert(draft.row())) return;
+            if (row.isPresent() ? into.replace(draft.row()) : into.insert(draft.row())) return;
+            if (into != store) contended(definition.name(), tries);
         }
     }
 
@@ -501,50 +564,52 @@ public class Jobs implements AutoCloseable {
 
     JobStore store() { return store; }
 
-    /** {@code into} is the store, or the store writing through a caller's transaction: the same rows, committed with it. */
-    void schedule(JobStore into, String name, Object key, Instant when, Object data) {
+    /** {@code given} is the store writing through a connection of the caller's, or null, also in the next three. */
+    void schedule(JobStore given, String name, Object key, Instant when, Object data) {
         String id = key(key);
         String stored = write(data);
         Instant due = time(when);
-        for (int tries = 0; ; tries++) {
-            Optional<JobRow> row = into.read(name, id);
-            Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(name, id));
-            draft.due = due;
-            draft.schedule = null;
-            draft.planned = null;
-            draft.data = stored;
-            draft.revision++;
-            draft.attempts = 0;
-            draft.lastError = null;
-            if (row.isPresent() ? into.replace(draft.row()) : into.insert(draft.row())) break;
-            contended(name, tries);
-        }
-        wake.release();
+        ask(given, into -> {
+            for (int tries = 0; ; tries++) {
+                Optional<JobRow> row = into.read(name, id);
+                Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(name, id));
+                draft.due = due;
+                draft.schedule = null;
+                draft.planned = null;
+                draft.data = stored;
+                draft.revision++;
+                draft.attempts = 0;
+                draft.lastError = null;
+                if (row.isPresent() ? into.replace(draft.row()) : into.insert(draft.row())) return true;
+                contended(name, tries);
+            }
+        });
     }
 
     /** Asked for again with the same schedule, only the data changes: an application may say it at every start. */
-    void repeat(JobStore into, String name, Object key, String schedule, Object data) {
+    void repeat(JobStore given, String name, Object key, String schedule, Object data) {
         String id = key(key);
         String stored = write(data);
         if (schedule.length() > LONGEST_SCHEDULE) throw new IllegalArgumentException("a schedule is at most " + LONGEST_SCHEDULE + " characters");
         Schedule wanted = Adjusted.bound(Schedule.parse(schedule), daysOff::get);
         String written = wanted.toString();
-        for (int tries = 0; ; tries++) {
-            Optional<JobRow> row = into.read(name, id);
-            Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(name, id));
-            draft.data = stored;
-            if (!written.equals(draft.schedule) || draft.due == null) {
-                draft.schedule = written;
-                draft.due = wanted.first(now(), zone);
-                draft.planned = null;
-                draft.revision++;
-                draft.attempts = 0;
-                draft.lastError = null;
+        ask(given, into -> {
+            for (int tries = 0; ; tries++) {
+                Optional<JobRow> row = into.read(name, id);
+                Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(name, id));
+                draft.data = stored;
+                if (!written.equals(draft.schedule) || draft.due == null) {
+                    draft.schedule = written;
+                    draft.due = wanted.first(now(), zone);
+                    draft.planned = null;
+                    draft.revision++;
+                    draft.attempts = 0;
+                    draft.lastError = null;
+                }
+                if (row.isPresent() ? into.replace(draft.row()) : into.insert(draft.row())) return true;
+                contended(name, tries);
             }
-            if (row.isPresent() ? into.replace(draft.row()) : into.insert(draft.row())) break;
-            contended(name, tries);
-        }
-        wake.release();
+        });
     }
 
     /** A write that keeps losing is in a transaction that cannot see the winner's row: say so instead of spinning. */
@@ -553,52 +618,57 @@ public class Jobs implements AutoCloseable {
                 + "cannot see the change (use READ COMMITTED)");
     }
 
-    boolean scheduleNow(JobStore into, String name, Object key, Object data) {
+    boolean scheduleNow(JobStore given, String name, Object key, Object data) {
         String id = key(key);
         String stored = write(data);
-        for (int tries = 0; ; tries++) {
-            Instant now = now();
-            Optional<JobRow> row = into.read(name, id);
-            // a run under way keeps its due time, so this covers it, unless it was cancelled: then a new one may queue behind
-            if (row.isPresent() && row.get().due() != null) return false;
-            Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(name, id));
-            draft.due = now;
-            draft.schedule = null;
-            draft.planned = null;
-            draft.data = stored;
-            draft.revision++;
-            draft.attempts = 0;
-            draft.lastError = null;
-            if (row.isPresent() ? into.replace(draft.row()) : into.insert(draft.row())) break;
-            contended(name, tries);
-        }
-        wake.release();
-        return true;
-    }
-
-    boolean cancel(JobStore into, String name, Object key) {
-        String id = key(key);
-        for (int tries = 0; ; tries++) {
-            Optional<JobRow> row = into.read(name, id);
-            if (row.isEmpty()) return false;
-            if (row.get().free(now())) {
-                if (into.delete(row.get())) return true;
-            } else {
-                // running: keep the row, so that the key stays taken until the run ends
-                Draft draft = new Draft(row.get());
-                draft.due = null;
+        return ask(given, into -> {
+            for (int tries = 0; ; tries++) {
+                Instant now = now();
+                Optional<JobRow> row = into.read(name, id);
+                // a run under way keeps its due time, so this covers it, unless it was cancelled: then a new one may queue behind
+                if (row.isPresent() && row.get().due() != null) return false;
+                Draft draft = row.map(Draft::new).orElseGet(() -> new Draft(name, id));
+                draft.due = now;
                 draft.schedule = null;
                 draft.planned = null;
+                draft.data = stored;
                 draft.revision++;
-                if (into.replace(draft.row())) return true;
+                draft.attempts = 0;
+                draft.lastError = null;
+                if (row.isPresent() ? into.replace(draft.row()) : into.insert(draft.row())) return true;
+                contended(name, tries);
             }
-            contended(name, tries);
-        }
+        });
+    }
+
+    boolean cancel(JobStore given, String name, Object key) {
+        String id = key(key);
+        return ask(given, into -> {
+            for (int tries = 0; ; tries++) {
+                Optional<JobRow> row = into.read(name, id);
+                if (row.isEmpty()) return false;
+                if (row.get().free(now())) {
+                    if (into.delete(row.get())) return true;
+                } else {
+                    // running: keep the row, so that the key stays taken until the run ends
+                    Draft draft = new Draft(row.get());
+                    draft.due = null;
+                    draft.schedule = null;
+                    draft.planned = null;
+                    draft.revision++;
+                    if (into.replace(draft.row())) return true;
+                }
+                contended(name, tries);
+            }
+        });
     }
 
     Optional<JobState> state(String name, Object key) {
         Instant now = now();
-        return store.read(name, key(key)).map(row -> state(row, now));
+        String id = key(key);
+        CurrentTransaction tx = CurrentTransaction.get();
+        JobStore from = store.here(tx, false);
+        return (from != null ? from : held(tx)).read(name, id).map(row -> state(row, now));
     }
 
     private static JobState state(JobRow row, Instant now) {
@@ -680,6 +750,15 @@ public class Jobs implements AutoCloseable {
 
     /** @param active is filled with the names this instance runs and that are not paused */
     private Pass claim(Instant now, int free, List<String> active) {
+        claiming.lock();
+        try {
+            return claimDue(now, free, active);
+        } finally {
+            claiming.unlock();
+        }
+    }
+
+    private Pass claimDue(Instant now, int free, List<String> active) {
         Map<String, JobRow> candidates = new LinkedHashMap<>();
         active.addAll(definitions.keySet());
         for (JobRow control : store.controls(definitions.keySet())) {

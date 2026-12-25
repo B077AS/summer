@@ -10,7 +10,7 @@ import io.github.b077as.summer.core.Use;
  * <p>
  * Properties, all optional: {@code scheduler.zone}, {@code scheduler.poll} (5s), {@code scheduler.lease} (1m),
  * {@code scheduler.max-running} (100), {@code scheduler.shutdown-wait} (30s), {@code scheduler.manual} (tests: nothing runs
- * until {@link Jobs#advance}), and per job {@code scheduler.jobs.<name>.schedule} and {@code .enabled}.
+ * until {@link Jobs#advance}), {@code scheduler.pool} (see {@link JdbcSchedule}), and per job {@code scheduler.jobs.<name>.schedule} and {@code .enabled}.
  * <p>
  * A program that is not a Summer application uses {@link Jobs#builder()} instead.
  */

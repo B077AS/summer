@@ -3,6 +3,7 @@ package io.github.b077as.summer.data;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.Named;
 import io.github.b077as.summer.core.Stop;
 
 import javax.sql.DataSource;
@@ -33,7 +34,7 @@ import java.util.logging.Logger;
  * network timeout or the like was set is not used again. What SQL itself sets ({@code set search_path}) is not noticed.
  */
 @Component
-public final class Pool implements DataSource, AutoCloseable {
+public final class Pool implements DataSource, Named<DataSource>, AutoCloseable {
     private static final System.Logger LOG = System.getLogger(Pool.class.getName());
     /** Idle longer than this, a connection is asked whether it still works before it is handed out. */
     private static final long CHECK_AFTER = TimeUnit.SECONDS.toNanos(2);
@@ -163,6 +164,12 @@ public final class Pool implements DataSource, AutoCloseable {
     public static void named(String name, String where, Pool... databases) {
         for (Pool pool : databases) if (pool.named.containsKey(name)) return;
         throw new IllegalStateException(where + ": there is no pool \"" + name + "\": set db.pools." + name + " to how many connections it may have");
+    }
+
+    /** One of {@code db.pools}, for code that always wants that one, whatever {@link Tx#pool} says. */
+    @Override public DataSource named(String name) {
+        known(name);
+        return named.get(name);
     }
 
     void known(String name) {

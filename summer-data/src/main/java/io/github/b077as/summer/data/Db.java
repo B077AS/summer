@@ -670,16 +670,20 @@ public class Db {
         }
     }
 
+    static void notWhileReading(Pool pool, Connection joined, String sql) {
+        if (pool.kind().equals("jdbc:mysql") && Pool.Reading.any(r -> !r.alone() && r.connection() == joined)) {
+            throw new DataException("MySQL's driver takes no other statement in a transaction while each(...) is reading in it: "
+                    + "read outside the transaction, or collect the rows first. In: " + sql);
+        }
+    }
+
     private <T> T run(String sql, Call<T> call) {
         tables();
         try {
             if (LOADING.isBound() && LOADING.get().pool() == pool) return call.with(LOADING.get().connection());
             Connection joined = Transaction.connection(pool);
             if (joined != null) {
-                if (pool.kind().equals("jdbc:mysql") && Pool.Reading.any(r -> !r.alone() && r.connection() == joined)) {
-                    throw new DataException("MySQL's driver takes no other statement in a transaction while each(...) is reading in it: "
-                            + "read outside the transaction, or collect the rows first. In: " + sql);
-                }
+                notWhileReading(pool, joined, sql);
                 return call.with(joined);
             }
             try (Connection own = pool.getConnection()) {

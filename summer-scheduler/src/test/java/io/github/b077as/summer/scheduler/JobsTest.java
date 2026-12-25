@@ -79,6 +79,170 @@ public class JobsTest {
 
     private static void minutes(Jobs jobs, int minutes) { jobs.advance(Duration.ofMinutes(minutes)); }
 
+    // ------------------------------------------------------------------ in a transaction
+
+    private void waitFor(int runs) {
+        long end = System.nanoTime() + 5_000_000_000L;
+        while (probe.seen.size() < runs && System.nanoTime() < end) pause(10);
+        assertEquals(runs, probe.seen.size(), probe.seen.toString());
+    }
+
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The scheduler looks once an hour here: what wakes it is the commit, and a wake-up before that would be wasted. */
+    @Test void aJobOfATransactionStartsRightAfterTheCommit() {
+        jobs = start(store(), r -> probe(r, JobOptions.NONE), "--scheduler.poll=1h");
+        pause(300);
+        FakeTransaction.commit(tx -> {
+            assertTrue(probe.now("a", new Closure("a", 1)));
+            assertTrue(!probe.now("a", new Closure("a", 2)), "it waits already");
+            assertEquals(Optional.of(JobState.WAITING), probe.state("a"), "the transaction sees it");
+            Thread.sleep(400);
+            assertEquals(List.of(), probe.seen, "not committed");
+        });
+        waitFor(1);
+        FakeTransaction.commit(tx -> {
+            probe.in("b", Duration.ZERO, new Closure("b", 1));
+            Thread.sleep(300);
+        });
+        waitFor(2);
+        assertEquals(List.of(new Closure("a", 1), new Closure("b", 1)), probe.seen);
+    }
+
+    @Test void whatIsRolledBackNeverWas() {
+        jobs = manual(store(), r -> probe(r, JobOptions.NONE));
+        Instant tomorrow = jobs.now().plus(Duration.ofDays(1));
+        probe.at("kept", tomorrow, new Closure("kept", 1));
+        probe.at("cancelled", tomorrow, new Closure("cancelled", 1));
+        FakeTransaction.rollback(tx -> {
+            probe.now("a", new Closure("a", 1));
+            probe.at("kept", jobs.now(), new Closure("kept", 2));
+            assertTrue(probe.cancel("cancelled"));
+            assertEquals(Optional.empty(), probe.state("cancelled"));
+            assertTrue(!probe.cancel("cancelled"), "gone already");
+            probe.repeat("r", "every 1h", new Closure("r", 1));
+            jobs.pause("close");
+        });
+        assertEquals(Optional.empty(), probe.state("a"));
+        assertEquals(Optional.empty(), probe.state("r"));
+        assertFalse(jobs.list().getFirst().paused());
+        jobs.advance(Duration.ofHours(23));
+        assertEquals(List.of(), probe.seen);
+        jobs.advance(Duration.ofHours(2));
+        assertEquals(Set.of(new Closure("kept", 1), new Closure("cancelled", 1)), Set.copyOf(probe.seen));
+        assertEquals(2, probe.seen.size());
+    }
+
+    @Test void theLastWordOfATransactionCounts() {
+        jobs = manual(store(), r -> probe(r, JobOptions.NONE));
+        probe.at("a", jobs.now(), new Closure("a", 1));
+        FakeTransaction.commit(tx -> {
+            assertTrue(probe.cancel("a"));
+            assertTrue(probe.now("a", new Closure("a", 2)));
+            probe.at("b", jobs.now(), new Closure("b", 1));
+            probe.at("b", jobs.now(), new Closure("b", 2));
+            probe.now("c", new Closure("c", 1));
+            assertTrue(probe.cancel("c"));
+            probe.repeat("d", "every 1h", new Closure("d", 1));
+            assertThrows(IllegalArgumentException.class, () -> probe.now(" ", new Closure("x", 1)), "at once, not at the commit");
+            assertThrows(IllegalArgumentException.class, () -> probe.repeat("e", "every now and then", new Closure("x", 1)));
+        });
+        jobs.advance(Duration.ZERO);
+        assertEquals(Set.of(new Closure("a", 2), new Closure("b", 2), new Closure("d", 1)), Set.copyOf(probe.seen));
+        assertEquals(3, probe.seen.size());
+    }
+
+    /** The scheduler is busy looking all the time: it must not find the job in the moment between its two lines. */
+    @Test void aJobCancelledInItsOwnTransactionNeverStarts() {
+        jobs = start(store(), r -> probe(r, JobOptions.NONE), "--scheduler.poll=1ms");
+        for (int i = 0; i < 10; i++) {
+            String key = "k" + i;
+            FakeTransaction.commit(tx -> {
+                for (int j = 0; j < 20; j++) probe.now(key + "-" + j, new Closure(key, j));
+                for (int j = 0; j < 20; j++) assertTrue(probe.cancel(key + "-" + j));
+            });
+        }
+        pause(200);
+        assertEquals(List.of(), probe.seen);
+    }
+
+    /** The same with a store that cannot take part, whose rows are written one by one after the commit. */
+    @Test void norDoesItWithASlowStoreOfOnesOwn() {
+        jobs = start(new MemoryJobStore() {
+            @Override public synchronized boolean delete(JobRow row) {
+                pause(50);
+                return super.delete(row);
+            }
+
+            @Override public Optional<JobRow> read(String name, String key) {
+                pause(5);       // unlocked, so that whoever else wants to look can
+                return super.read(name, key);
+            }
+        }, r -> probe(r, JobOptions.NONE), "--scheduler.poll=1ms");
+        for (int i = 0; i < 5; i++) {
+            FakeTransaction.commit(tx -> {
+                probe.now("a", new Closure("a", 1));
+                assertTrue(probe.cancel("a"));
+            });
+        }
+        pause(200);
+        assertEquals(List.of(), probe.seen);
+    }
+
+    @Test void pausingAndRunningNowArePartOfATransaction() {
+        AtomicInteger runs = new AtomicInteger();
+        jobs = manual(store(), r -> r.repeat("tick", "every 1h", JobOptions.NONE, runs::incrementAndGet));
+        jobs.advance(Duration.ZERO);
+        assertEquals(1, runs.get());
+        FakeTransaction.rollback(tx -> jobs.runNow("tick"));
+        jobs.advance(Duration.ZERO);
+        assertEquals(1, runs.get());
+        FakeTransaction.commit(tx -> {
+            jobs.runNow("tick");
+            jobs.pause("tick");
+        });
+        assertTrue(jobs.list().getFirst().paused());
+        minutes(jobs, 90);
+        assertEquals(2, runs.get(), "the run that was asked for, and none by the schedule");
+        FakeTransaction.rollback(tx -> jobs.resume("tick"));
+        assertTrue(jobs.list().getFirst().paused());
+        FakeTransaction.commit(tx -> jobs.resume("tick"));
+        assertFalse(jobs.list().getFirst().paused());
+        jobs.advance(Duration.ZERO);
+        assertEquals(3, runs.get());
+    }
+
+    /** One of its own inside another counts by itself, and at its own commit, whatever becomes of the one around it. */
+    @Test void aTransactionInsideAnotherCountsByItself() {
+        jobs = start(store(), r -> probe(r, JobOptions.NONE), "--scheduler.poll=1h");
+        pause(300);
+        FakeTransaction.rollback(outer -> {
+            FakeTransaction.commit(inner -> probe.now("inner", new Closure("inner", 1)));
+            waitFor(1);     // while the one around it is open
+            probe.now("outer", new Closure("outer", 1));
+        });
+        pause(300);
+        assertEquals(List.of(new Closure("inner", 1)), probe.seen);
+        assertEquals(Optional.empty(), probe.state("outer"));
+    }
+
+    @Test void aTransactionThatOnlyReadsMayAskButNotChange() {
+        JobStore store = store();
+        jobs = manual(store, r -> probe(r, JobOptions.NONE));
+        probe.at("a", jobs.now().plus(Duration.ofDays(1)), new Closure("a", 1));
+        FakeTransaction.readOnly(tx -> {
+            assertEquals(Optional.of(JobState.WAITING), probe.state("a"));
+            assertEquals(Optional.empty(), probe.state("b"));
+            if (!(store instanceof MemoryJobStore)) assertThrows(IllegalStateException.class, () -> probe.now("b", new Closure("b", 1)));
+        });
+    }
+
     @Test void repeatingJobRunsOnItsGrid() {
         AtomicInteger runs = new AtomicInteger();
         jobs = manual(store(), r -> r.repeat("tick", "every 10m", JobOptions.NONE, runs::incrementAndGet));
