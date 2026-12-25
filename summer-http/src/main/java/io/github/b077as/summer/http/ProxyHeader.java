@@ -58,7 +58,8 @@ final class ProxyHeader {
     private static InetAddress literal(String s, boolean v4) throws IOException {
         byte[] b = IpLiteral.parse(s);                                      // literals only: never a DNS lookup
         if (b == null) throw new IOException("bad address in PROXY v1 header: " + s);
-        if (b.length != (v4 ? 4 : 16) || (v4 && s.indexOf(':') >= 0)) throw new IOException("address family mismatch in PROXY v1 header");
+        // by how it is written: ::ffff:1.2.3.4, an IPv4 client on a proxy's IPv6 socket, is 4 bytes to the JDK
+        if (v4 == s.indexOf(':') >= 0) throw new IOException("address family mismatch in PROXY v1 header");
         return IpLiteral.address(s);
     }
 

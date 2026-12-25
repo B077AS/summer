@@ -66,6 +66,12 @@ class Http1ParserTest {
         assertEquals("/", parse("GET http://example.com HTTP/1.1\r\nHost: example.com\r\n\r\n").rawPath);
     }
 
+    @Test void absoluteFormWithAQueryButNoPath() throws Exception {
+        ParsedHead h = parse("GET http://example.com?next=/a/b HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        assertEquals("/", h.rawPath);
+        assertEquals("next=/a/b", h.rawQuery);
+    }
+
     @Test void optionsAsterisk() throws Exception {
         assertEquals("*", parse("OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n").rawPath);
     }

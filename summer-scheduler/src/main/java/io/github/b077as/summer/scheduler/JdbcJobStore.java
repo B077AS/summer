@@ -59,6 +59,8 @@ public class JdbcJobStore implements JobStore {
     private final DataSource source;
     /** The caller's connection, when joining its transaction; otherwise null. */
     private final Connection joined;
+    /** The framework's transaction that connection is of, or null. */
+    private final CurrentTransaction tx;
     /** This one on the application's own connections. */
     private final JdbcJobStore outside;
     /** Only asked, not to change anything: no locks. */
@@ -77,6 +79,7 @@ public class JdbcJobStore implements JobStore {
         this.given = source;
         this.source = pool.isBlank() ? source : own(source, pool.strip());
         this.joined = null;
+        this.tx = null;
         this.asking = false;
         String product = with(connection -> connection.getMetaData().getDatabaseProductName() + " " + connection.getMetaData().getDatabaseProductVersion());
         boolean mariadb = product.toLowerCase(Locale.ROOT).contains("mariadb");   // MySQL's driver calls it MySQL, with this in the version
@@ -100,7 +103,7 @@ public class JdbcJobStore implements JobStore {
         }
         upgrade(create);
         readClock();
-        this.outside = this.source == given ? this : new JdbcJobStore(this, null, false);
+        this.outside = this.source == given ? this : new JdbcJobStore(this, null, null, false);
     }
 
     /** For a program that does not use the container. */
@@ -118,10 +121,11 @@ public class JdbcJobStore implements JobStore {
                 + source.getClass().getName());
     }
 
-    private JdbcJobStore(JdbcJobStore from, Connection joined, boolean asking) {
+    private JdbcJobStore(JdbcJobStore from, Connection joined, CurrentTransaction tx, boolean asking) {
         this.given = from.given;
         this.source = from.given;
         this.joined = joined;
+        this.tx = tx;
         this.outside = this;
         this.asking = asking;
         this.mysql = from.mysql;
@@ -130,12 +134,12 @@ public class JdbcJobStore implements JobStore {
         this.checked = from.checked;
     }
 
-    @Override public JobStore on(Connection connection) { return new JdbcJobStore(this, connection, false); }
+    @Override public JobStore on(Connection connection) { return new JdbcJobStore(this, connection, null, false); }
 
     @Override public JobStore here(CurrentTransaction tx, boolean writes) {
         if (tx == null) return outside;
         Connection connection = tx.with(given, Connection.class, writes ? "changing a job" : "asking for a job's state", writes);
-        return connection == null ? outside : new JdbcJobStore(this, connection, !writes);
+        return connection == null ? outside : new JdbcJobStore(this, connection, tx, !writes);
     }
 
     @Override public Instant now() {
@@ -206,7 +210,12 @@ public class JdbcJobStore implements JobStore {
                 if (before != null) connection.releaseSavepoint(before);
                 return true;
             } catch (SQLException e) {
-                if (before != null) connection.rollback(before);
+                try {
+                    if (before != null) connection.rollback(before);
+                } catch (SQLException gone) {   // with the whole transaction: why is what counts
+                    e.addSuppressed(gone);
+                    throw e;
+                }
                 if (duplicate(e)) {
                     current = true;
                     return false;
@@ -376,6 +385,7 @@ public class JdbcJobStore implements JobStore {
                 return work.run(connection);
             }
         } catch (SQLException e) {
+            if (tx != null) tx.failed(given, e);
             if (sqlite && (e.getErrorCode() & 0xff) == SQLITE_BUSY) throw new IllegalStateException(BUSY, e);
             throw new IllegalStateException("scheduler: the database failed", e);
         }

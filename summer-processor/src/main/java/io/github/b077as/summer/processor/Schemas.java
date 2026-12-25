@@ -436,7 +436,14 @@ final class Schemas {
         return schema;
     }
 
-    private void subtypes(TypeElement base, Map<TypeElement, String> into) {
+    /** What json77 may make of a sealed type or one with {@code @JsonSubTypes}; empty for any other. */
+    static java.util.Set<TypeElement> subtypes(TypeElement base) {
+        Map<TypeElement, String> out = new LinkedHashMap<>();
+        subtypes(base, out);
+        return out.keySet();
+    }
+
+    private static void subtypes(TypeElement base, Map<TypeElement, String> into) {
         AnnotationMirror listed = find(base.getAnnotationMirrors(), JSON + "JsonSubTypes");
         if (listed != null && attribute(listed, "value", null) instanceof List<?> types) {
             for (Object item : types) {

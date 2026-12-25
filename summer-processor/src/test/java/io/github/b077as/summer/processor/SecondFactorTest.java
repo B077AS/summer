@@ -176,6 +176,29 @@ class SecondFactorTest {
         }
     }
 
+    /** Two clicks: each used to be shown recovery codes, and those of one were not kept, or it failed. */
+    @Test void confirmingTwiceAtOnceShowsOneSetOfRecoveryCodes() throws Exception {
+        for (int round = 0; round < 5; round++) {
+            try (Container app = start()) {
+                Handler h = app.get(Handler.class);
+                String session = cookie(password(h, "ann", "old password 1"), "__Host-session");
+                String secret = post(h, "/2fa/setup", session, "password", "old password 1").text();
+                String code = code(secret, 0);
+                var shown = new ArrayList<InProcess.Result>();
+                try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+                    var all = new ArrayList<java.util.concurrent.Future<InProcess.Result>>();
+                    for (int i = 0; i < 4; i++) all.add(threads.submit(() -> post(h, "/2fa/confirm", session, "code", code)));
+                    for (var f : all) shown.add(f.get());
+                }
+                var statuses = shown.stream().map(InProcess.Result::status).toList();
+                assertEquals(1, statuses.stream().filter(s -> s == 200).count(), statuses.toString());
+                assertTrue(statuses.stream().noneMatch(s -> s >= 500), statuses.toString());
+                String recovery = shown.stream().filter(r -> r.status() == 200).findFirst().orElseThrow().text().split(",")[0];
+                assertEquals(200, post(h, "/token", null, "login", "ann", "password", "old password 1", "code", recovery).status());
+            }
+        }
+    }
+
     @Test void aRecoveryCodeWorksOnceAndGuessingStops() throws Exception {
         try (Container app = start()) {
             Handler h = app.get(Handler.class);

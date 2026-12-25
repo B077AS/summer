@@ -1,6 +1,7 @@
 package io.github.b077as.summer.scheduler;
 
 import java.time.Instant;
+import java.util.concurrent.ThreadLocalRandom;
 
 /** A {@link JobRow} being changed. */
 final class Draft {
@@ -21,10 +22,14 @@ final class Draft {
     Instant lastEnd;
     Instant planned;
 
+    /**
+     * A new row. It begins at a version of its own: with the same one each time, a row that was deleted and made anew could be
+     * taken for the old one by whoever read that.
+     */
     Draft(String name, String key) {
         this.name = name;
         this.key = key;
-        this.version = 0;
+        this.version = ThreadLocalRandom.current().nextLong(Long.MAX_VALUE / 2);
     }
 
     Draft(JobRow r) {

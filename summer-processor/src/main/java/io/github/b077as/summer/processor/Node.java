@@ -62,7 +62,7 @@ final class Node {
     int order;
     ExecutableElement callable;
     Node module;
-    TypeMirror missing;
+    final List<TypeMirror> missing = new ArrayList<>();
     final Set<Condition> conditions = new LinkedHashSet<>();
     final List<Dep> deps = new ArrayList<>();
     final List<ExecutableElement> starts = new ArrayList<>();

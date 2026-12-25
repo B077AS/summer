@@ -561,6 +561,111 @@ public class JobsTest {
 
     // ------------------------------------------------------------------ what once went wrong
 
+    /** Cancelled and scheduled anew between another instance's look and its claim: that is another job, not the row it saw. */
+    @Test void aKeyThatIsScheduledAnewIsNotTakenForTheOldOne() {
+        JobStore store = store();
+        Behind view = new Behind(store);
+        jobs = manual(store, r -> probe(r, JobOptions.NONE));
+        Probe other = new Probe();
+        Jobs second = manual(view, r -> r.oneShot("close", Closure.class, JobOptions.NONE, other));
+        probe.now("a", new Closure("a", 1));
+        view.due = store.due(List.of("close"), Instant.now().plusSeconds(60), 10);
+        assertEquals(1, view.due.size());
+        probe.cancel("a");
+        Instant tomorrow = jobs.now().plus(Duration.ofDays(1));
+        probe.at("a", tomorrow, new Closure("a", 2));
+        second.advance(Duration.ZERO);
+        assertEquals(List.of(), other.seen, "it was cancelled");
+        assertEquals(tomorrow, store.read("close", "a").orElseThrow().due());
+        jobs.advance(Duration.ofDays(1));
+        assertEquals(List.of(new Closure("a", 2)), probe.seen);
+    }
+
+    /** Taken over, ended there, scheduled again and running again: the late instance leaves the new run alone. */
+    @Test void aLateInstanceDoesNotEndTheNextRunOfItsKey() {
+        JobStore store = store();
+        jobs = manual(store, r -> probe(r, JobOptions.NONE));
+        probe.now("a", new Closure("a", 1));
+        probe.work = c -> {
+            Shaky late = new Shaky(store);
+            late.shift = Duration.ofMinutes(5);
+            Probe other = new Probe();
+            manual(late, r -> r.oneShot("close", Closure.class, JobOptions.NONE, other)).advance(Duration.ZERO);
+            assertEquals(1, other.seen.size(), "taken over");
+            assertTrue(other.now("a", new Closure("a", 2)));
+            Draft draft = new Draft(store.read("close", "a").orElseThrow());
+            draft.owner = "someone else";
+            draft.leaseUntil = store.now().plus(Duration.ofMinutes(10));
+            assertTrue(store.replace(draft.row()));
+        };
+        jobs.advance(Duration.ZERO);
+        assertEquals(Optional.of("someone else"), store.read("close", "a").map(JobRow::owner));
+    }
+
+    /** As one by the schedule is, and like that not for ever; the schedule's own time stays. */
+    @Test void aRunThatWasAskedForIsTakenOverWhenItsInstanceDies() {
+        Shaky store = new Shaky(store());
+        AtomicInteger runs = new AtomicInteger();
+        AtomicBoolean dies = new AtomicBoolean(true);
+        jobs = manual(store, r -> r.repeat("tick", "every 1d", JobOptions.NONE, () -> {
+            if (runs.incrementAndGet() > 1 && dies.get()) store.broken = () -> new IllegalStateException("gone");
+        }));
+        jobs.advance(Duration.ZERO);
+        Instant next = jobs.list().getFirst().next();
+        jobs.runNow("tick");
+        for (int i = 0; i < 12; i++) {
+            try {
+                minutes(jobs, 2);
+            } catch (IllegalStateException gone) {
+                store.broken = null;
+            }
+        }
+        assertEquals(1 + 6, runs.get());
+        assertEquals(next, jobs.list().getFirst().next());
+
+        jobs.runNow("tick");
+        assertThrows(IllegalStateException.class, () -> jobs.advance(Duration.ZERO));
+        store.broken = null;
+        dies.set(false);
+        minutes(jobs, 5);
+        assertEquals(1 + 6 + 2, runs.get(), "once more, and it is done");
+        assertEquals(next, jobs.list().getFirst().next());
+    }
+
+    @Test void asManyAtOnceAsThereAreIsNotTooMany() throws Exception {
+        start(store(), r -> probe(r, JobOptions.NONE), "--scheduler.max-running=" + Integer.MAX_VALUE);
+        for (int i = 0; i < 3; i++) probe.now(i, new Closure("" + i, 1));
+        await(() -> probe.seen.size() == 3);
+    }
+
+    @Test void daysOffThatCannotBeToldDoNotStopTheStart() {
+        AtomicInteger runs = new AtomicInteger();
+        jobs = manual(store(), r -> {
+            r.daysOff("odd", day -> { throw new IllegalStateException("the calendar is away"); });
+            r.repeat("shop", "daily 09:00 except odd", JobOptions.NONE, runs::incrementAndGet);
+        });
+        jobs.advance(Duration.ofDays(3));
+        assertEquals(3, runs.get());
+    }
+
+    @Test void aScheduleTooLongToKeepIsRefusedAsWrittenOut() {
+        jobs = manual(store(), r -> probe(r, JobOptions.NONE));
+        StringBuilder times = new StringBuilder("daily 0:00");
+        for (int i = 1; i < 95; i++) times.append(',').append(i / 60).append(':').append(i % 60 < 10 ? "0" : "").append(i % 60);
+        assertTrue(times.length() <= 500);
+        assertThrows(IllegalArgumentException.class, () -> probe.repeat("a", times.toString(), new Closure("a", 1)));
+    }
+
+    @Test void theAttemptsOfAnOverlappingJobAreNotAddedUp() {
+        List<Integer> attempts = new ArrayList<>();
+        try (Jobs own = Jobs.builder().store(store()).set("scheduler.manual", "true").onFailure(e -> attempts.add(e.attempt()))
+                .repeat("tick", "every 1h", JobOptions.NONE.overlap(), () -> { throw new IllegalStateException("no"); }).start()) {
+            own.advance(Duration.ofHours(2));
+        }
+        assertEquals(List.of(1, 1, 1), attempts, "none is a second try of another");
+    }
+
+
     private Instant begin;
 
     @Test void aRetryDoesNotMoveTheGrid() {

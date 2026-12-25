@@ -90,7 +90,7 @@ final class WsUpgrade {
             offer:
             for (String offer : value.split(",")) {
                 String[] parts = offer.split(";");
-                if (!parts[0].strip().equalsIgnoreCase("permessage-deflate")) continue;
+                if (parts.length == 0 || !parts[0].strip().equalsIgnoreCase("permessage-deflate")) continue;
                 for (int i = 1; i < parts.length; i++) {
                     String name = parts[i].strip().split("=", 2)[0].strip();
                     switch (name) {

@@ -123,7 +123,7 @@ final class RequestAssembler {
                     pos += n;
                     head = h;
                     boolean hasBody = h.chunked || h.contentLength > 0;
-                    if (hasBody && h.expectContinue) sink.sendContinue();
+                    if (hasBody && h.expectContinue && !h.http10) sink.sendContinue();   // HTTP/1.0 knows no 1xx
                     if (h.chunked) {
                         state = State.BODY_CHUNKED; chunked = new ChunkedDecoder(); body = new BodyBuffer(cfg.maxBodyBytes, share);
                         phaseStart = System.nanoTime();

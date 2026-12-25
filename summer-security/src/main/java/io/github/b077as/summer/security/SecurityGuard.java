@@ -274,7 +274,7 @@ public class SecurityGuard implements Guard {
                 }
             } catch (Unauthorized | Forbidden gone) {
                 revoke();
-            } catch (Exception e) {
+            } catch (Exception | Error e) {
                 LOG.log(System.Logger.Level.WARNING, "security: could not check an open connection, closing it", e);
                 revoke();
             }
@@ -301,6 +301,8 @@ public class SecurityGuard implements Guard {
     private final class Socket extends Live implements SocketHandler {
         private final SocketHandler handler;
         private volatile WebSocket socket;
+        /** Whether the handler knows of it. */
+        private boolean told;
 
         Socket(SocketHandler handler, Request request, User user) {
             super(request, user);
@@ -317,7 +319,9 @@ public class SecurityGuard implements Guard {
             socket = opened;
             live.add(this);
             verify(true);   // a logout during the handshake came before anyone could tell us
-            if (!revoked) as(() -> handler.open(opened));
+            if (revoked) return;
+            told = true;
+            as(() -> handler.open(opened));
         }
 
         @Override public void message(WebSocket from, String text) throws Exception {
@@ -332,7 +336,7 @@ public class SecurityGuard implements Guard {
 
         @Override public void closed(WebSocket gone, int code, String reason) throws Exception {
             live.remove(this);
-            as(() -> handler.closed(gone, code, reason));
+            if (told) as(() -> handler.closed(gone, code, reason));
         }
 
         private void as(Call call) throws Exception {
@@ -360,7 +364,7 @@ public class SecurityGuard implements Guard {
         User user;
         try {
             user = Auth.userOrNull();
-        } catch (Unauthorized wrong) {   // an open route with a bad credential: a stranger's stream
+        } catch (Unauthorized | Forbidden wrong) {   // an open route with a bad credential: a stranger's stream
             user = null;
         }
         if (user == null) return writer;
@@ -474,7 +478,11 @@ public class SecurityGuard implements Guard {
             try {
                 while (true) {
                     Thread.sleep(Duration.ofNanos(recheckNanos));
-                    for (Live item : live) item.verify(true);
+                    try {
+                        for (Live item : live) item.verify(true);
+                    } catch (RuntimeException | Error e) {   // or nothing that is open would be looked at again
+                        LOG.log(System.Logger.Level.ERROR, "security: the check of open connections failed", e);
+                    }
                 }
             } catch (InterruptedException stop) {
                 Thread.currentThread().interrupt();

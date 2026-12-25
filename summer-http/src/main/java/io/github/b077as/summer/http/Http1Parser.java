@@ -210,13 +210,12 @@ final class Http1Parser {
             if (schemeEnd <= 0) throw new ParseException(400, "invalid request target");
             String scheme = target.substring(0, schemeEnd);
             if (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https")) throw new ParseException(400, "invalid request target scheme");
-            int pathStart = target.indexOf('/', schemeEnd + 3);
-            int qStart = target.indexOf('?', schemeEnd + 3);
-            int authEnd = pathStart >= 0 ? pathStart : (qStart >= 0 ? qStart : target.length());
+            int authEnd = schemeEnd + 3;
+            while (authEnd < target.length() && target.charAt(authEnd) != '/' && target.charAt(authEnd) != '?') authEnd++;
             String authority = target.substring(schemeEnd + 3, authEnd);
             if (authority.isEmpty() || authority.indexOf('@') >= 0) throw new ParseException(400, "invalid authority in request target");
             out.absoluteAuthority = authority;
-            splitQuery(pathStart >= 0 ? target.substring(pathStart) : "/" + target.substring(authEnd), out);
+            splitQuery((target.startsWith("/", authEnd) ? "" : "/") + target.substring(authEnd), out);
         }
     }
 

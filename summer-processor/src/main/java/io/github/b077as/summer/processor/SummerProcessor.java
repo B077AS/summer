@@ -3,6 +3,10 @@ package io.github.b077as.summer.processor;
 import io.github.b077as.summer.core.App;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.On;
+import io.github.b077as.summer.core.Provide;
+import io.github.b077as.summer.core.Start;
+import io.github.b077as.summer.core.Stop;
 import io.github.b077as.summer.core.Use;
 
 import javax.annotation.processing.AbstractProcessor;
@@ -30,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 
 /**
  * Finds the application's components, checks the dependency graph and writes {@code <App>Wiring}. Every wiring mistake is a
@@ -64,6 +69,7 @@ public final class SummerProcessor extends AbstractProcessor {
             misplaced(round);
             unreceived(round);
             unscheduled(round);
+            idle(round);
             undone(round);
         }
         if (done || round.processingOver()) return false;
@@ -87,7 +93,9 @@ public final class SummerProcessor extends AbstractProcessor {
         List<String> previous = readIndex();
         boolean touched = !found.isEmpty();
         for (Element root : round.getRootElements()) {
-            if (root instanceof TypeElement t && previous.contains(t.getQualifiedName().toString())) touched = true;
+            if (!(root instanceof TypeElement t)) continue;
+            String name = t.getQualifiedName().toString();
+            if (previous.stream().anyMatch(p -> p.equals(name) || p.startsWith(name + "."))) touched = true;
         }
         if (!touched) return false;
         done = true;
@@ -96,15 +104,25 @@ public final class SummerProcessor extends AbstractProcessor {
             TypeElement t = typeNamed(name);
             if (t != null && isSummerType(t)) found.add(t);
         }
-        writeIndex(found);
+        Set<String> names = new TreeSet<>();
+        for (TypeElement t : found) names.add(t.getQualifiedName().toString());
+        Graph graph = wire(found);
+        // of a build that failed nothing is known, so what was watched before still is
+        if (graph != null && graph.failed()) names.addAll(previous);
+        else if (graph != null) for (TypeElement t : graph.read) names.add(t.getQualifiedName().toString());
+        writeIndex(names);
+        return false;
+    }
 
+    /** Writes the wiring of the application among these types; null if there is none. */
+    private Graph wire(Set<TypeElement> found) {
         List<TypeElement> apps = found.stream().filter(t -> t.getAnnotation(App.class) != null).toList();
-        if (apps.isEmpty()) return false;   // a library: its classes are wired by whoever imports them
+        if (apps.isEmpty()) return null;   // a library: its classes are wired by whoever imports them
         if (apps.size() > 1) {
             for (TypeElement a : apps) {
                 processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "only one @App is allowed in a compilation", a);
             }
-            return false;
+            return null;
         }
         TypeElement app = apps.getFirst();
         Graph graph = new Graph(processingEnv, app);
@@ -119,18 +137,20 @@ public final class SummerProcessor extends AbstractProcessor {
             if (Annotations.has(t, Entities.TABLE)) graph.repositories.register(graph.entities.of(t, t));
         }
         graph.build(sorted);
-        if (graph.failed()) return false;
+        if (graph.failed()) return graph;
 
         WiringWriter writer = new WiringWriter(processingEnv, graph);
         String source = writer.write();
-        if (graph.failed()) return false;
+        if (graph.failed()) return graph;
         for (TypeElement table : graph.repositories.tables) graph.entities.write(graph.entities.of(table, table));
         for (TypeElement row : graph.repositories.rows) if (!Annotations.has(row, Rows.ROW)) Rows.compile(processingEnv, row);
         for (Node node : graph.ordered) {
             if (!node.transactional.isEmpty()) TxSubclass.write(graph, node, writer::type);
         }
         try {
-            JavaFileObject file = processingEnv.getFiler().createSourceFile(writer.qualifiedName(), sorted.toArray(Element[]::new));
+            Set<TypeElement> from = new LinkedHashSet<>(sorted);
+            from.addAll(graph.read);
+            JavaFileObject file = processingEnv.getFiler().createSourceFile(writer.qualifiedName(), from.toArray(Element[]::new));
             try (Writer w = file.openWriter()) {
                 w.write(source);
             }
@@ -141,7 +161,7 @@ public final class SummerProcessor extends AbstractProcessor {
         } catch (IOException e) {
             processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot write the wiring: " + e.getMessage(), app);
         }
-        return false;
+        return graph;
     }
 
     /** Each {@code @View} gets its class in the round that declares it, so that the wiring can call it. */
@@ -267,14 +287,44 @@ public final class SummerProcessor extends AbstractProcessor {
         }
     }
 
-    /** A schedule on a class that is not a component would never run. An abstract class hands it to its subclasses. */
+    /** A method nobody would call: its class is not one the graph looks at, or not one it looks for such methods in. */
+    private void idle(RoundEnvironment round) {
+        for (String verb : List.of("Get", "Post", "Put", "Patch", "Delete")) {
+            idle(round, Routes.WEB + verb, "makes a route in a @Controller, and only for the class it is written in",
+                    owner -> intercepted(owner) && owner.getAnnotation(io.github.b077as.summer.core.Module.class) == null);
+        }
+        for (String name : List.of(Routes.WEB + "Catch", Routes.TOPIC)) {
+            idle(round, name, "methods belong in a @Controller or a @Component", SummerProcessor::isSummerType);
+        }
+        idle(round, Provide.class.getName(), "methods belong in a @Module", SummerProcessor::intercepted);
+        for (Class<?> lifecycle : List.of(Start.class, Stop.class, On.class)) {
+            // in any other class it may be right: a @Provide method can return one
+            idle(round, lifecycle.getName(), "is for a component, and this class is not one", owner -> !isSummerType(owner) || intercepted(owner));
+        }
+    }
+
+    /** @param known an owner that is right, or that the graph reports */
+    private void idle(RoundEnvironment round, String name, String message, Predicate<TypeElement> known) {
+        TypeElement annotation = typeNamed(name);
+        if (annotation == null) return;
+        for (Element e : round.getElementsAnnotatedWith(annotation)) {
+            if (e.getEnclosingElement() instanceof TypeElement owner && !known.test(owner)) {
+                processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@" + annotation.getSimpleName() + " " + message, e);
+            }
+        }
+    }
+
+    /** A schedule on a class that is not a component would never run. An abstract class or an interface hands it to its subclasses. */
     private void unscheduled(RoundEnvironment round) {
         for (Class<? extends Annotation> schedule : ScheduledJobs.SCHEDULES) {
             TypeElement annotation = typeNamed(schedule.getCanonicalName());
             if (annotation == null) continue;
             for (Element e : round.getElementsAnnotatedWith(annotation)) {
-                if (e.getEnclosingElement() instanceof TypeElement owner && !owner.getModifiers().contains(Modifier.ABSTRACT)
-                        && !isSummerType(owner)) {
+                if (e.getModifiers().contains(Modifier.ABSTRACT)) {
+                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "nothing would run this: write the schedule on the method that "
+                            + "implements this one", e);
+                } else if (e.getEnclosingElement() instanceof TypeElement owner && !owner.getModifiers().contains(Modifier.ABSTRACT)
+                        && !intercepted(owner)) {
                     processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "nothing would run this: " + owner.getSimpleName()
                             + " is not a @Component", e);
                 }
@@ -328,10 +378,8 @@ public final class SummerProcessor extends AbstractProcessor {
         }
     }
 
-    private void writeIndex(Set<TypeElement> found) {
+    private void writeIndex(Set<String> names) {
         if (indexFile == null) return;
-        Set<String> names = new TreeSet<>();
-        for (TypeElement t : found) names.add(t.getQualifiedName().toString());
         try (Writer w = indexFile.openWriter()) {
             for (String n : names) w.write(n + "\n");
         } catch (IOException e) {

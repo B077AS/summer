@@ -125,6 +125,26 @@ class ProtocolTest {
         assertThrows(IllegalArgumentException.class, () -> host.request("GET", "/", headers("host", "x"), new byte[11]));
     }
 
+    @Test void nothingReachesTheLibraryAfterTheEndOfABody() throws Exception {
+        HttpServer s = HttpServer.start(ServerConfig.builder().port(0).host("127.0.0.1").build(), x -> x.response().stream(out -> {
+            kept = out;
+            out.write('a');
+        }));
+        servers.add(s);
+        ProtocolHost host = new ProtocolHost(s, ServerConfig.builder().build(), InputStream.nullInputStream(), new ByteArrayOutputStream(),
+                () -> { }, null, null);
+        ByteArrayOutputStream sent = new ByteArrayOutputStream();
+        host.respond(host.request("GET", "/", headers("host", "x"), new byte[0]), new Protocol.Reply() {
+            @Override public void head(int status, Headers headers, long length, boolean last) { }
+            @Override public OutputStream body() { return sent; }
+        });
+        assertThrows(IOException.class, () -> kept.write('b'));
+        assertThrows(IOException.class, () -> kept.flush());
+        assertEquals("a", sent.toString());
+    }
+
+    private volatile OutputStream kept;
+
     private static Headers headers(String... pairs) {
         Headers h = new Headers();
         for (int i = 0; i < pairs.length; i += 2) h.add(pairs[i], pairs[i + 1]);

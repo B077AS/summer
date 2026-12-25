@@ -53,7 +53,8 @@ public final class InProcess {
             } catch (Throwable t) {
                 res = ResponseSender.failure();
             }
-            return new Result(res.status(), res.headers(), method == Method.HEAD ? new byte[0] : bytes(res));
+            boolean bodiless = method == Method.HEAD || res.status() == 204 || res.status() == 304;
+            return new Result(res.status(), res.headers(), bodiless ? new byte[0] : bytes(res));
         }
     }
 

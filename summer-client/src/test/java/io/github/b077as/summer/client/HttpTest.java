@@ -6,22 +6,31 @@ import io.github.b077as.summer.http.PlaintextPolicy;
 import io.github.b077as.summer.http.ServerConfig;
 import io.github.b077as.summer.http.Status;
 import io.github.b077as.summer.http.TlsConfig;
+import io.github.b077as.summer.web.BadRequest;
+import io.github.b077as.summer.web.JsonCodec;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -37,6 +46,18 @@ class HttpTest {
 
     private static final AtomicInteger BUSY = new AtomicInteger();
 
+    private static final byte[] PACKED = gzip("x".repeat(1000));
+
+    private static byte[] gzip(String text) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (GZIPOutputStream packing = new GZIPOutputStream(out)) {
+            packing.write(text.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return out.toByteArray();
+    }
+
     private static final Handler APP = x -> {
         var response = x.response();
         switch (x.request().rawPath()) {
@@ -49,6 +70,11 @@ class HttpTest {
                 response.status(Status.SERVICE_UNAVAILABLE).header("retry-after", "0").text("later");
             }
             case "/big" -> response.body(new byte[100_000]);
+            case "/packed" -> response.header("content-encoding", "gzip").body(PACKED);
+            case "/later" -> {
+                Thread.sleep(500);
+                response.text("done");
+            }
             case "/slow" -> response.stream(out -> {
                 out.write('a');
                 out.flush();
@@ -209,6 +235,53 @@ class HttpTest {
         try (Http http = to(plain, transport).build()) {
             Reply reply = http.get("/echo/\u203fadmin=true").send();
             assertEquals("GET /echo/%E2%80%BFadmin=true null", reply.headers().first("x-seen"));
+        }
+    }
+
+    /** Apache keeps five connections to a host unless told otherwise, and the sixth call waited until it timed out. */
+    @ParameterizedTest
+    @MethodSource("transports")
+    void manyCallsAtOnceDoNotWaitForEachOther(Transport.Factory transport) throws Exception {
+        try (Http http = to(plain, transport).timeout(Duration.ofMillis(2_500)).build(); var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<String>> calls = new ArrayList<>();
+            for (int i = 0; i < 40; i++) calls.add(threads.submit(() -> http.get("/later").send().text()));
+            for (Future<String> call : calls) assertEquals("done", call.get());
+        }
+    }
+
+    /** With an application's own codec a route answered 400 to its caller when the service it asked had sent nonsense. */
+    @ParameterizedTest
+    @MethodSource("transports")
+    void aBadAnswerIsNotABadRequest(Transport.Factory transport) {
+        JsonCodec strict = new JsonCodec() {
+            @Override public byte[] write(Object value) { return new byte[0]; }
+
+            @Override public Object read(byte[] json, Type type) { throw new BadRequest("invalid JSON body"); }
+        };
+        try (Http http = to(plain, transport).json(strict).build()) {
+            Reply reply = http.get("/big").send();
+            assertThrows(IllegalStateException.class, () -> reply.json(Note.class));
+        }
+    }
+
+    /** The JDK's client sent a "?" instead. */
+    @ParameterizedTest
+    @MethodSource("transports")
+    void aHeaderArrivesAsWrittenOrNotAtAll(Transport.Factory transport) {
+        try (Http http = to(plain, transport).build()) {
+            Http.Call call = http.get("/echo").header("x-token", "caf\u00e9");
+            if (transport.getClass() == ApacheTransport.class) assertEquals("GET /echo caf\u00e9", call.send().headers().first("x-seen"));
+            else assertThrows(IllegalArgumentException.class, call::send);
+        }
+    }
+
+    /** Whether or not a transport unpacks an answer, its headers say what the body is. */
+    @ParameterizedTest
+    @MethodSource("transports")
+    void theHeadersDescribeTheBody(Transport.Factory transport) {
+        try (Http http = to(plain, transport).build()) {
+            Reply reply = http.get("/packed").send();
+            assertArrayEquals(reply.headers().contains("content-encoding") ? PACKED : "x".repeat(1000).getBytes(StandardCharsets.UTF_8), reply.body());
         }
     }
 

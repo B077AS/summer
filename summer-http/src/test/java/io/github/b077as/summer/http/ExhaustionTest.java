@@ -16,6 +16,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -93,6 +94,55 @@ class ExhaustionTest {
         eventually("and after requests that were answered", () -> s.memory.used() == 0);
     }
 
+    /** 65 sockets with a message each that never ended filled a heap of 64 MB. */
+    @Test void unfinishedMessagesHaveALimitTogether() throws Exception {
+        HttpServer s = server = HttpServer.start(ServerConfig.builder().host("127.0.0.1").port(0).maxBufferedBytes(6 * MB).build(),
+                x -> x.response().webSocket(new SocketHandler() {
+                    @Override public void message(WebSocket socket, byte[] binary) throws IOException { socket.send("" + binary.length); }
+                    @Override public boolean compression() { return true; }
+                }));
+        String upgrade = "GET /ws HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Extensions: permessage-deflate\r\n"
+                + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        byte[] head = {(byte) 0x82, (byte) 0xff, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0};      // 1 MiB, masked with zeros
+        List<Raw> clients = new ArrayList<>();
+        try {
+            for (int i = 0; i < 20; i++) {
+                Raw c = new Raw(s.port());
+                clients.add(c);
+                assertEquals(101, c.send(upgrade).readHead().status());
+                try {
+                    c.send(head).send(new byte[MB - 1]);
+                } catch (IOException closedOnUs) {
+                    // counted below
+                }
+                assertTrue(s.memory.used() <= 6 * MB, "holds " + s.memory.used());
+            }
+            eventually("only what fits stays open", () -> s.activeConnections() <= 6);
+            assertTrue(s.activeConnections() >= 1);
+        } finally {
+            for (Raw c : clients) c.close();
+        }
+        eventually("all is given back", () -> s.memory.used() == 0);
+        try (Raw c = new Raw(s.port())) {
+            c.send(upgrade).readHead();
+            for (int i = 0; i < 20; i++) {
+                c.send(head).send(new byte[MB]);
+                assertArrayEquals(new byte[] {(byte) 0x81, 7, '1', '0', '4', '8', '5', '7', '6'}, c.stream().readNBytes(9));
+            }
+            var deflater = new java.util.zip.Deflater(9, true);
+            byte[] small = new byte[4096];
+            deflater.setInput(new byte[MB]);
+            int n = deflater.deflate(small, 0, small.length, java.util.zip.Deflater.SYNC_FLUSH) - 4;
+            deflater.end();
+            for (int i = 0; i < 20; i++) {
+                c.send(new byte[] {(byte) 0xc2, (byte) 0xfe, (byte) (n >> 8), (byte) n, 0, 0, 0, 0}).send(java.util.Arrays.copyOf(small, n));
+                assertArrayEquals(new byte[] {(byte) 0x81, 7, '1', '0', '4', '8', '5', '7', '6'}, c.stream().readNBytes(9));
+            }
+            eventually("a quiet socket holds little: " + s.memory.used(), () -> s.memory.used() <= 8 * 1024);
+        }
+        eventually("and all is given back again", () -> s.memory.used() == 0);
+    }
+
     @Test void whatWaitsBehindASlowRequestIsNotReadWithoutEnd() throws Exception {
         HttpServer s = start(ServerConfig.builder().bodyTimeout(Duration.ofSeconds(1)));
         try (Raw c = new Raw(s.port())) {
@@ -113,6 +163,26 @@ class ExhaustionTest {
             sending.get(5, TimeUnit.SECONDS);
         }
         eventually("given back", () -> s.memory.used() == 0);
+    }
+
+    @Test void theHeadsOfWaitingRequestsCountToo() throws Exception {
+        HttpServer s = start(ServerConfig.builder().maxBufferedBytes(3 * MB));
+        String get = "GET /slow HTTP/1.1\r\nHost: t\r\nX: " + "a".repeat(15_000) + "\r\n\r\n";
+        List<Raw> clients = new ArrayList<>();
+        try {
+            for (int i = 0; i < 30; i++) {
+                Raw c = new Raw(s.port());
+                clients.add(c);
+                for (int k = 0; k < 12; k++) c.send(get);
+            }
+            eventually("more than fits is refused", () -> s.rejectedRequests() > 0);
+            assertTrue(s.memory.used() <= 3 * MB, "holds " + s.memory.used());
+            release.countDown();
+            assertEquals("slow", clients.getFirst().read().text());
+        } finally {
+            for (Raw c : clients) c.close();
+        }
+        eventually("all is given back: " + s.memory.used(), () -> s.memory.used() == 0);
     }
 
     @Test void halfARequestBehindASlowOneTimesOutInItsTurn() throws Exception {

@@ -13,7 +13,7 @@ record Javadoc(String summary, String description, String text, Map<String, Stri
     /** @param when may be empty, and may start with a status such as {@code 503} */
     record Thrown(String type, String when) { }
 
-    private static final Pattern INLINE = Pattern.compile("\\{@(code|literal|link|linkplain|value)\\s+((?:[^{}]|\\{[^{}]*})*)}");
+    private static final Pattern INLINE = Pattern.compile("\\{@(code|literal|link|linkplain|value)\\s+((?:[^{}]++|\\{[^{}]*+})*+)}");
     private static final Pattern SENTENCE = Pattern.compile("[.!?](?=\\s|$)");
 
     static Javadoc parse(String comment) {

@@ -413,6 +413,7 @@ final class WiringWriter {
         if (method != null) return method;
         method = "bind_" + binderCount++;
         binding.add(key);
+        graph.read.add(e);
         String type = type(graph.types.erasure(t));
         StringBuilder body = new StringBuilder();
 
@@ -460,8 +461,9 @@ final class WiringWriter {
                     continue;
                 }
                 String name = kebab(field);
-                body.append("        if (b.has(").append(quote(name)).append(")) {\n")
-                        .append("            var value = ").append(read(f.asType(), name, null, false, f)).append(";\n")
+                Default d = f.getAnnotation(Default.class);
+                body.append(d == null ? "        if (b.has(" + quote(name) + ")) {\n" : "        {\n")
+                        .append("            var value = ").append(read(f.asType(), name, d == null ? null : d.value(), false, f)).append(";\n")
                         .append("            if (!b.failed()) target.").append(setter).append("(value);\n")
                         .append("        }\n");
             }
@@ -482,6 +484,10 @@ final class WiringWriter {
     /** An expression that reads one value of type {@code t} from binder {@code b}. */
     private String read(TypeMirror t, String name, String otherwise, boolean nullable, Element at) {
         String n = quote(name);
+        if (routes.validators.constrained(t)) {
+            graph.error(at, "constraints are for what clients send, and nothing checks this one: throw from the constructor instead");
+            return "null";
+        }
         String fallback = otherwise == null ? "null" : quote(otherwise);
         String scalar = converter(t);
         if (scalar != null) {
@@ -491,6 +497,10 @@ final class WiringWriter {
         if (t instanceof DeclaredType d) {
             String raw = graph.types.erasure(t).toString();
             List<? extends TypeMirror> a = d.getTypeArguments();
+            if (otherwise != null && !(Set.of("java.util.List", "java.util.Set").contains(raw) && a.size() == 1 && converter(a.getFirst()) != null)) {
+                graph.error(at, "a @Default is for one value, or for a List or Set of them: on " + graph.simple(t) + " it would do nothing");
+                return "null";
+            }
             switch (raw) {
                 case "java.util.Optional" -> {
                     if (a.size() == 1 && converter(a.getFirst()) != null) return "b.optional(" + n + ", " + converter(a.getFirst()) + ")";

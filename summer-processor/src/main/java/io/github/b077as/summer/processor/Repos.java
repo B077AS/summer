@@ -425,7 +425,7 @@ final class Repos {
         boolean counts = returns.getKind() == TypeKind.VOID || returns.getKind() == TypeKind.INT || returns.getKind() == TypeKind.LONG
                 || returns.getKind() == TypeKind.BOOLEAN;
         boolean changes = (CHANGES.contains(first)
-                || first.equals("with") && text.matches("(?s).*\\b(insert\\s+into|delete\\s+from|merge\\s+into|update\\b.*\\bset)\\b.*"))
+                || first.equals("with") && text.matches("(?s).*\\b((insert(\\s+or\\s+\\w+)?|replace)\\s+into|delete\\s+from|merge\\s+into|update\\b.*\\bset)\\b.*"))
                 && !text.matches("(?s).*\\breturning\\b.*");
         boolean update = returns.getKind() == TypeKind.VOID || changes || counts && !READS.contains(first) && !CHANGES.contains(first);
         String row = null;      // the type of a row, for the check at startup

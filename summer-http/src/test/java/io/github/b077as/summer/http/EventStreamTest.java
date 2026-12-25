@@ -46,6 +46,19 @@ class EventStreamTest {
         }
     }
 
+    @Test void aStreamInterruptedWhileItsClientDoesNotReadWaitsWithoutSpinning() throws Exception {
+        HttpServer server = HttpServer.start(ServerConfig.builder().host("127.0.0.1").port(0).shutdownGrace(Duration.ofSeconds(2)).build(),
+                x -> x.response().events(events -> { while (true) events.send("x".repeat(100_000)); }));
+        try (Raw c = new Raw(server.port())) {
+            c.send(Raw.get("/"));
+            Thread.sleep(500);
+            Duration before = ProcessHandle.current().info().totalCpuDuration().orElseThrow();
+            server.close();
+            long used = ProcessHandle.current().info().totalCpuDuration().orElseThrow().minus(before).toMillis();
+            assertTrue(used < 1000, "2 seconds of waiting took " + used + " ms of CPU");
+        }
+    }
+
     @Test void shutdownEndsAStreamOverTlsAndHttp2(@TempDir Path dir) throws Exception {
         TestCerts certs = TestCerts.create(dir);
         certs.writePem("server", "server.pem", "server-key.pem");

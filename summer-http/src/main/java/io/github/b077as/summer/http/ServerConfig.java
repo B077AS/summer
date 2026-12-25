@@ -2,6 +2,7 @@ package io.github.b077as.summer.http;
 
 import java.time.Duration;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Immutable server settings. <b>Every limit and timeout is finite by default.</b>
@@ -27,7 +28,7 @@ public final class ServerConfig {
     final long bodyTimeoutNanos;
     final long idleTimeoutNanos;
     final long writeTimeoutNanos;
-    final Duration shutdownGrace;
+    final long shutdownGraceNanos;
     final ServerListener listener;   // null = none
     final TlsConfig tls;             // null = plaintext only
     final PlaintextPolicy plaintext;
@@ -43,14 +44,14 @@ public final class ServerConfig {
         host = b.host; port = b.port; backlog = b.backlog; maxConnections = b.maxConnections;
         maxRequestLine = b.maxRequestLine; maxHeaderBytes = b.maxHeaderBytes; maxHeaderCount = b.maxHeaderCount;
         maxBodyBytes = b.maxBodyBytes; maxPipeline = b.maxPipeline;
-        // whatever the setting, one request of the largest size has to fit
+        // whatever the setting, one request or message of the largest size has to fit
         maxBufferedBytes = Math.max(b.maxBufferedBytes > 0 ? b.maxBufferedBytes : Runtime.getRuntime().maxMemory() / 4,
-                2L * maxBodyBytes + 2L * maxHeaderBytes);
+                Math.max(2L * maxBodyBytes + 2L * maxHeaderBytes, 2L * b.maxMessageBytes));
         http2 = b.http2; http2Protocol = b.http2Protocol; maxConcurrentStreams = b.maxConcurrentStreams;
         maxMessageBytes = b.maxMessageBytes; maxUnsentBytes = b.maxUnsentBytes;
         headerTimeoutNanos = b.headerTimeout.toNanos(); bodyTimeoutNanos = b.bodyTimeout.toNanos();
         idleTimeoutNanos = b.idleTimeout.toNanos(); writeTimeoutNanos = b.writeTimeout.toNanos();
-        shutdownGrace = b.shutdownGrace;
+        shutdownGraceNanos = TimeUnit.NANOSECONDS.convert(b.shutdownGrace);      // as long as can be, if it is longer
         executor = b.executor;
         listener = b.listener;
         tls = b.tls;
@@ -105,7 +106,8 @@ public final class ServerConfig {
         public Builder maxPipeline(int v) { this.maxPipeline = positive(v, 1, 1024, "maxPipeline"); return this; }
         /**
          * What the bodies (and unfinished headers) of all requests being received, waiting or handled may take from the heap
-         * together. A request that does not fit is answered 503. Default: a quarter of the largest heap.
+         * together. A request that does not fit is answered 503. WebSocket messages being received or handled count as well: one
+         * that does not fit closes its socket with 1013. Default: a quarter of the largest heap.
          */
         public Builder maxBufferedBytes(long v) {
             if (v < 1) throw new IllegalArgumentException("maxBufferedBytes must be positive: " + v);

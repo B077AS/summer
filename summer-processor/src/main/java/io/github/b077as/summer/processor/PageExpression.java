@@ -214,7 +214,8 @@ final class PageExpression {
                 TypeElement e = a != null ? a : b;
                 throw fail("compares " + e.getSimpleName() + " with something else: write one of its constants, without quotes");
             }
-        } else if (!comparable(left.type) || !comparable(right.type) || isNumber(left.type) != isNumber(right.type)) {
+        } else if (!comparable(left.type) || !comparable(right.type) || isNumber(left.type) != isNumber(right.type)
+                || !isNumber(left.type) && !related(left.type, right.type)) {
             throw fail(op + " needs two numbers, or two values of the same kind that have an order");
         }
         String code = RT + "." + method + "((Object) " + left.code + ", (Object) " + right.code + ")";
@@ -464,6 +465,12 @@ final class PageExpression {
     }
 
     private boolean comparable(TypeMirror t) { return isNumber(t) || assignable(t, "java.lang.Comparable"); }
+
+    /** A date and a text both have an order, but not one with the other. */
+    private boolean related(TypeMirror a, TypeMirror b) {
+        TypeMirror x = types.erasure(a), y = types.erasure(b);
+        return types.isAssignable(x, y) || types.isAssignable(y, x);
+    }
 
     private Value bool(String code) { return new Value(code, type("java.lang.Boolean")); }
 

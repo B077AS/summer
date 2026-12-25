@@ -137,8 +137,10 @@ class H2Test {
         final H2FrameReader reader;
         final HpackDecoder decoder = new HpackDecoder(4096, 1 << 16, 100);
 
-        Client(HttpServer s, int... settings) throws IOException {
-            socket = new Socket("127.0.0.1", s.port());
+        Client(HttpServer s, int... settings) throws IOException { this(new Socket("127.0.0.1", s.port()), settings); }
+
+        Client(Socket connected, int... settings) throws IOException {
+            socket = connected;
             socket.setSoTimeout(10_000);
             out = socket.getOutputStream();
             out.write(H2Connection.PREFACE);
@@ -414,6 +416,128 @@ class H2Test {
             closer.join(5_000);
         }
         assertEquals(0, s.activeConnections());
+    }
+
+    /** The end of a response that takes longer than the idle timeout: nothing was open any more, but it was still being written. */
+    @Test void aSlowReaderGetsTheLastBytesToo() throws Exception {
+        HttpServer s = HttpServer.start(ServerConfig.builder().port(0).host("127.0.0.1").idleTimeout(Duration.ofMillis(500))
+                .shutdownGrace(Duration.ofMillis(200)).build(), x -> x.response().body(new byte[Integer.parseInt(x.request().rawPath().substring(1))]));
+        servers.add(s);
+        List<CompletableFuture<Integer>> all = new ArrayList<>();
+        // for some of these sizes it is the last write that waits for the client
+        for (int i = 1; i <= 120; i++) {
+            int size = i * 4_000;
+            var got = new CompletableFuture<Integer>();
+            all.add(got);
+            Thread.startVirtualThread(() -> {
+                Socket socket = new Socket();
+                int n = 0;
+                try {
+                    socket.setReceiveBufferSize(16_384);
+                    socket.connect(new java.net.InetSocketAddress("127.0.0.1", s.port()));
+                    try (Client c = new Client(socket, 4, Integer.MAX_VALUE)) {
+                        c.send(H2FrameWriter.windowUpdate(0, 1 << 28));
+                        c.request(1, Client.get("/" + size), true);
+                        Thread.sleep(3_000);
+                        while (c.next() instanceof H2Frame f) {
+                            if (f instanceof H2Frame.Data d) n += d.data().length;
+                            if (f instanceof H2Frame.Data d && d.endStream()) break;
+                        }
+                    }
+                } catch (Exception cutOff) {
+                    // n tells
+                }
+                got.complete(n);
+            });
+        }
+        for (int i = 1; i <= 120; i++) assertEquals(i * 4_000, all.get(i - 1).get(20, TimeUnit.SECONDS));
+    }
+
+    private Client withHandler(Handler h) throws IOException {
+        HttpServer s = HttpServer.start(ServerConfig.builder().port(0).host("127.0.0.1").shutdownGrace(Duration.ofSeconds(3)).build(), h);
+        servers.add(s);
+        return new Client(s);
+    }
+
+    @Test void anErrorInAWriterEndsTheStream() throws Exception {
+        try (Client c = withHandler(x -> x.response().stream(out -> { throw new StackOverflowError(); }))) {
+            c.request(1, Client.get("/"), true);
+            assertEquals("200", c.headers(c.next()).get(":status"));
+            assertEquals(new H2Frame.Reset(1, H2Error.INTERNAL_ERROR), c.next());
+        }
+    }
+
+    /** An application that keeps the stream for later: DATA after the end would cost the client the whole connection. */
+    @Test void nothingIsWrittenAfterTheEnd() throws Exception {
+        var kept = new CompletableFuture<EventStream>();
+        try (Client c = withHandler(x -> {
+            if (x.request().rawPath().equals("/events")) x.response().events(kept::complete);
+            else x.response().text("ok");
+        })) {
+            c.request(1, Client.get("/events"), true);
+            assertEquals("200", c.headers(c.next()).get(":status"));
+            assertTrue(((H2Frame.Data) c.next()).endStream());
+            org.junit.jupiter.api.Assertions.assertThrows(IOException.class, () -> kept.get().send("late"));
+            c.request(3, Client.get("/"), true);
+            assertEquals(3, ((H2Frame.HeaderBlock) c.next()).streamId());
+        }
+    }
+
+    @Test void nothingIsSentOnAStreamTheClientReset() throws Exception {
+        try (Client c = withHandler(handler)) {
+            c.request(1, Client.get("/slow"), true);
+            while (running.getCount() == 4) Thread.sleep(10);
+            c.send(H2FrameWriter.reset(1, H2Error.CANCEL));
+            c.request(3, Client.get("/x"), true);
+            assertEquals(3, ((H2Frame.HeaderBlock) c.next()).streamId());
+            assertEquals(3, ((H2Frame.Data) c.next()).streamId());
+            release.countDown();
+            Thread.sleep(300);
+            c.request(5, Client.get("/x"), true);
+            assertEquals(5, ((H2Frame.HeaderBlock) c.next()).streamId());
+        }
+    }
+
+    /** The JDK closes the socket when an interrupted thread writes to it, and with it every other stream. */
+    @Test void anInterruptedStreamDoesNotEndTheOthers() throws Exception {
+        try (Client c = withHandler(x -> {
+            if (!x.request().rawPath().equals("/events")) {
+                handler.handle(x);
+                return;
+            }
+            x.response().events(events -> {
+                try {
+                    running.countDown();
+                    Thread.sleep(60_000);
+                } catch (InterruptedException stopping) {
+                    Thread.currentThread().interrupt();
+                }
+                events.send("bye");
+            });
+        })) {
+            c.request(1, Client.get("/slow"), true);
+            c.request(3, Client.get("/events"), true);
+            while (running.getCount() > 2) Thread.sleep(10);
+            Thread closer = Thread.ofPlatform().start(servers.getLast()::close);
+            StringBuilder events = new StringBuilder();
+            for (boolean ended = false; !ended; ) {
+                H2Frame f = c.next();
+                org.junit.jupiter.api.Assertions.assertNotNull(f, "the connection was closed");
+                if (f instanceof H2Frame.Data d) {
+                    events.append(new String(d.data(), StandardCharsets.UTF_8));
+                    ended = d.endStream();
+                }
+            }
+            assertEquals("data: bye\n\n", events.toString());
+            release.countDown();
+            H2Frame f = c.next();
+            if (f instanceof H2Frame.GoAway) f = c.next();
+            assertEquals("200", c.headers(f).get(":status"));
+            f = c.next();
+            if (f instanceof H2Frame.GoAway) f = c.next();
+            assertEquals("slow", new String(((H2Frame.Data) f).data(), StandardCharsets.UTF_8));
+            closer.join(5_000);
+        }
     }
 
     @Test void canBeTurnedOff() throws Exception {

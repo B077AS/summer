@@ -4,6 +4,7 @@ import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.data.DataException;
 import io.github.b077as.summer.data.Db;
 import io.github.b077as.summer.data.Pool;
+import io.github.b077as.summer.data.Transaction;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -123,6 +124,10 @@ class DataTest {
             assertMessage("the SQL has no :b", () -> db.sql("select 1").bind("b", 1).list(String.class));
             assertMessage("write :name, not ?", () -> db.sql("select ?").list(String.class));
             assertMessage("empty list", () -> db.sql("select 1 where 1 not in (:x)").bind("x", List.of()).list(Long.class));
+            // null among the values would make every "not in" false: nothing found, without a word
+            assertMessage("empty list", () -> db.sql("select 1 where 1 not in (0, :x)").bind("x", List.of()).list(Long.class));
+            assertMessage("empty list", () -> db.sql("select 1 where not (1 in (:x))").bind("x", List.of()).list(Long.class));
+            assertEquals(List.of(1L), db.sql("select 1 where not (1 = 2) and 1 not in (2) or 1 in (:x)").bind("x", List.of()).list(Long.class));
             assertMessage("more than one row", () -> db.sql("select * from system_range(1, 2)").find(Long.class));
             assertMessage("put @Row on the record", () -> db.sql("select 1").list(Thread.class));
             @SuppressWarnings("unchecked") Class<Object> item = (Class<Object>) c.type("t.Item");
@@ -133,6 +138,52 @@ class DataTest {
     private static void assertMessage(String part, Runnable run) {
         var e = assertThrows(DataException.class, run::run);
         assertTrue(e.getMessage().contains(part), e.getMessage());
+    }
+
+    /** Someone sends 1e400 as a price: the row would be there, and nobody could read the table any more. */
+    @Test void sqliteKeepsNothingThatCannotBeReadAgain() {
+        try (Pool pool = Pool.of(url("sqlite"), "", "", 2)) {
+            Db db = Db.of(pool);
+            db.sql("create table t (price numeric(19, 4), day text)").update();
+            for (String much : List.of("1e400", "-1e999")) {
+                assertMessage("this large", () -> db.sql("insert into t (price) values (:p)").bind("p", new BigDecimal(much)).update());
+            }
+            assertEquals(List.of(), db.sql("select price from t").list(BigDecimal.class));
+            LocalDateTime old = LocalDateTime.of(-4, 1, 2, 3, 4);        // 5 BC, once kept as 5 AD
+            db.sql("insert into t (day) values (:d)").bind("d", old).update();
+            assertEquals(old, db.sql("select day from t").one(LocalDateTime.class));
+        }
+    }
+
+    @Test void aCommentBeforeAStatementChangesNothing() {
+        try (Pool pool = Pool.of(url("sqlite"), "", "", 2)) {
+            Db db = Db.of(pool);
+            db.sql("create table t (x int)").update();
+            db.sql("insert into t values (1)").update();
+            Transaction.run(() -> assertEquals(1, db.sql("-- all\n/* of\nthem */ select x from t").each(Long.class, x -> {
+                assertTrue(db.sql("select count(*) from t").one(Long.class) < 50, "it reads what it writes");
+                db.sql("insert into t values (2)").update();
+            })));
+            assertThrows(DataException.class, () -> Transaction.call(true,
+                    () -> db.sql("with a as (select 5 as x) insert or replace into t select x from a").update()));
+            assertEquals(2, db.sql("select count(*) from t").one(Long.class));
+        }
+    }
+
+    /** The data is committed: whoever saved it must not be told that it failed, and the other actions still run. */
+    @Test void whatFailsAfterTheCommitStaysThere() {
+        try (Pool pool = Pool.of(url("h2"), "", "", 2)) {
+            Db db = Db.of(pool);
+            db.sql("create table t (x int)").update();
+            List<String> ran = new ArrayList<>();
+            Transaction.run(() -> {
+                db.sql("insert into t values (1)").update();
+                Transaction.afterCommit(() -> Transaction.run(() -> { throw new java.io.IOException("no mail today"); }));
+                Transaction.afterCommit(() -> ran.add("second"));
+            });
+            assertEquals(List.of("second"), ran);
+            assertEquals(0, pool.inUse());
+        }
     }
 
     @Test void aRowTypeThatCannotBeReadFailsTheBuild() throws Exception {

@@ -98,7 +98,8 @@ public class Sessions implements Authenticator, Filter {
     /** What a session is stored under. The site is part of it, so a cookie moved to another site's name opens nothing. */
     private static String key(String token) {
         String site = CurrentSite.current();
-        return Secrets.sha256(site.isEmpty() ? token : site + " " + token);
+        // no token of ours has a space: on the main site, "blog x" must not pass for the blog's x
+        return Secrets.sha256(site.isEmpty() && token.indexOf(' ') < 0 ? token : site + " " + token);
     }
 
     // ------------------------------------------------------------------ every request
@@ -115,9 +116,7 @@ public class Sessions implements Authenticator, Filter {
         SessionStore.Session session = store.get(key);
         if (session == null) return Optional.empty();
         long now = System.currentTimeMillis();
-        boolean over = session.remembered() ? now - session.created() > remember
-                : now - session.used() > idle || now - session.created() > lifetime;
-        if (over) {
+        if (over(session, now)) {
             store.remove(key);
             return Optional.empty();
         }
@@ -129,6 +128,11 @@ public class Sessions implements Authenticator, Filter {
             return enrolling ? users.byId(session.userId().substring(ENROL.length())) : Optional.empty();
         }
         return users.byId(session.userId(), session.version());
+    }
+
+    private boolean over(SessionStore.Session session, long now) {
+        return session.remembered() ? now - session.created() > remember
+                : now - session.used() > idle || now - session.created() > lifetime;
     }
 
     @Override public void filter(Exchange exchange, Next next) throws Exception {
@@ -181,7 +185,7 @@ public class Sessions implements Authenticator, Filter {
             half.addTo(exchange.response());
             throw new SecondFactorRequired();
         }
-        start(user, stay, "password", verified);
+        start(user, stay, "password", verified, false);
         known.addTo(exchange.response());
         return user;
     }
@@ -207,7 +211,7 @@ public class Sessions implements Authenticator, Filter {
         SetCookie used = SetCookie.expired(pendingName());
         if (!secureCookie) used.insecure();
         used.addTo(exchange.response());
-        start(pending.user(), pending.stay(), "password", new Logins.Verified(pending.user(), pending.user().passwordHash(), null));
+        start(pending.user(), pending.stay(), "password", new Logins.Verified(pending.user(), pending.user().passwordHash(), null), true);
         return pending.user();
     }
 
@@ -243,18 +247,23 @@ public class Sessions implements Authenticator, Filter {
         start(user, stay, "password");
     }
 
-    void start(User user, boolean stay, String method) { start(user, stay, method, null); }
+    void start(User user, boolean stay, String method) { start(user, stay, method, null, false); }
 
-    /** @param verified the password this login rests on, or null when it does not */
-    private void start(User user, boolean stay, String method, Logins.Verified verified) {
+    /**
+     * @param verified the password this login rests on, or null when it does not
+     * @param coded    whether a second factor was asked for too
+     */
+    private void start(User user, boolean stay, String method, Logins.Verified verified, boolean coded) {
         boolean enrolOnly = method.equals("password") && mustEnrol(user.id());
         boolean remembered = stay && remember > 0 && !enrolOnly;
         Exchange exchange = current();
         end(exchange.request());   // a cookie that existed before the login is worth nothing after it
         String token = Secrets.random(32);
         long now = System.currentTimeMillis();
+        users.started(key(token));
         store.put(key(token), new SessionStore.Session((enrolOnly ? ENROL : "") + user.id(), now, now, 0, remembered));
-        if (verified != null && !logins.still(verified)) {
+        // nor may a second factor have been set up meanwhile: that ended every other login, and would have missed this one
+        if (verified != null && (!logins.still(verified) || !coded && totp.isPresent() && totp.get().enrolled(user.id()))) {
             store.remove(key(token));
             throw new Unauthorized("wrong login or password");
         }
@@ -289,7 +298,9 @@ public class Sessions implements Authenticator, Filter {
         Exchange exchange = current();
         String own = key(Objects.requireNonNullElse(cookie(exchange.request(), cookieName()), ""));
         SessionStore.Session here = mine(exchange.request());
+        long now = System.currentTimeMillis();
         return store.list(here.userId()).entrySet().stream()
+                .filter(e -> !over(e.getValue(), now))   // stores keep them for a while
                 .sorted(Comparator.comparingLong((Map.Entry<String, SessionStore.Session> e) -> e.getValue().created()).reversed())
                 .map(e -> new Active(e.getKey(), Instant.ofEpochMilli(e.getValue().created()), Instant.ofEpochMilli(e.getValue().used()),
                         e.getValue().remembered(), e.getKey().equals(own)))
@@ -335,7 +346,9 @@ public class Sessions implements Authenticator, Filter {
     /** The session of this request, which has to be a live one. */
     private SessionStore.Session mine(Request request) {
         if (session(request, false).isEmpty()) throw new Unauthorized("login required");
-        return store.get(key(cookie(request, cookieName())));
+        SessionStore.Session here = store.get(key(cookie(request, cookieName())));
+        if (here == null) throw new Unauthorized("login required");   // ended just now by another request
+        return here;
     }
 
     /** {@link Users#logoutAll}. */

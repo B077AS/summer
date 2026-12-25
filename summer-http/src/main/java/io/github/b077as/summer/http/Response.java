@@ -33,6 +33,7 @@ public final class Response {
     public Response status(int status) {
         if (status < 200 || status > 599) throw new IllegalArgumentException("status must be 200..599 (1xx is engine-managed): " + status);
         this.status = status;
+        this.socket = null;                                  // whoever sets a status after webSocket(...) wants that instead
         return this;
     }
 
@@ -51,7 +52,7 @@ public final class Response {
 
     public Response contentType(String value) { return setHeader("Content-Type", value); }
 
-    public Response body(byte[] body) { this.body = body == null ? EMPTY : body; streamWriter = null; file = null; return this; }
+    public Response body(byte[] body) { this.body = body == null ? EMPTY : body; streamWriter = null; file = null; socket = null; return this; }
 
     /**
      * Streams the body with {@code Transfer-Encoding: chunked} (HTTP/1.1) or until the connection closes (HTTP/1.0).
@@ -64,7 +65,7 @@ public final class Response {
     public Response stream(long contentLength, BodyWriter writer) {
         endless = false;
         if (writer == null) throw new NullPointerException("writer");
-        this.streamWriter = writer; this.streamLength = contentLength; this.body = EMPTY; this.file = null;
+        this.streamWriter = writer; this.streamLength = contentLength; this.body = EMPTY; this.file = null; this.socket = null;
         return this;
     }
 
@@ -75,7 +76,7 @@ public final class Response {
      */
     public Response file(Path path) throws IOException {
         if (!Files.isRegularFile(path)) throw new IOException("not a regular file: " + path);
-        this.fileLength = Files.size(path); this.file = path; this.body = EMPTY; this.streamWriter = null;
+        this.fileLength = Files.size(path); this.file = path; this.body = EMPTY; this.streamWriter = null; this.socket = null;
         return this;
     }
 
@@ -114,7 +115,7 @@ public final class Response {
 
     /**
      * Turns this request into a WebSocket. The handshake, including the origin check, happens when the handler returns;
-     * a request that fails it gets an error response. HTTP/1.1 only.
+     * a request that fails it gets an error response. HTTP/1.1 only. A status, body, stream or file set after this takes its place.
      */
     public Response webSocket(SocketHandler handler) {
         int longest = handler.maxMessageBytes();

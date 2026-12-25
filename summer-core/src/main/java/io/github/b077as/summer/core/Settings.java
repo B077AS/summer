@@ -1,5 +1,6 @@
 package io.github.b077as.summer.core;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -136,7 +137,10 @@ public final class Settings {
         /** Adds this file's layer, then its imports: a later layer wins, so an import overrides the file that imports it. */
         private void read(Reader r, String source, Path base, List<Map<String, Value>> into, int depth) throws IOException {
             Properties p = new Properties();
-            p.load(r);
+            BufferedReader text = new BufferedReader(r);
+            text.mark(1);
+            if (text.read() != 0xFEFF) text.reset();    // PowerShell and others begin a UTF-8 file with it: it would be part of the first key
+            p.load(text);
             Map<String, Value> layer = new LinkedHashMap<>();
             for (String k : p.stringPropertyNames().stream().sorted().toList()) put(layer, k, p.getProperty(k), source, false);
             into.add(layer);

@@ -1,5 +1,7 @@
 package io.github.b077as.summer.core;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -12,7 +14,7 @@ public record Page<T>(List<T> items, int number, int size, long total) {
     public Page {
         if (size < 1) throw new IllegalArgumentException("a page holds at least one item");
         number = Math.max(1, number);
-        items = List.copyOf(items);
+        items = Collections.unmodifiableList(new ArrayList<>(items));     // not List.copyOf: a column may hold null
     }
 
     /** Cuts a page out of a list that is already whole. A number past the end gives an empty page. */

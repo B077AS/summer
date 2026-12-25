@@ -24,6 +24,12 @@ class InProcessTest {
         assertEquals(0, InProcess.request(Method.HEAD, "/").send(x -> x.response().text("hello")).body().length);
     }
 
+    @Test void whatCannotHaveABodyHasNoneHereEither() {
+        for (int status : new int[] {204, 304}) {
+            assertEquals("", InProcess.get("/").send(x -> x.response().status(status).text("hello")).text());
+        }
+    }
+
     @Test void targetMustBeOriginForm() {
         assertThrows(IllegalArgumentException.class, () -> InProcess.get("no-slash"));
     }

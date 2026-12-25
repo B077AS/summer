@@ -109,9 +109,10 @@ public class Tokens implements Authenticator, Filter {
         String address = Web.address(request, proxies);
         Logins.Verified verified = logins.check(login, password, address, null, "token");
         User user = verified.user();
-        if (totp.isPresent()) secondFactor(totp.get(), user, code, address);
+        boolean coded = totp.isPresent() && secondFactor(totp.get(), user, code, address);
         Issued issued = issue(user);
-        if (!logins.still(verified)) {
+        // nor may a second factor have been set up meanwhile: that ended every other login, and would have missed this one
+        if (!logins.still(verified) || totp.isPresent() && !coded && totp.get().enrolled(user.id())) {
             store.revoke(issued.refreshToken().substring(0, issued.refreshToken().indexOf('.')), System.currentTimeMillis());
             throw new Unauthorized("wrong login or password");
         }
@@ -119,16 +120,18 @@ public class Tokens implements Authenticator, Filter {
         return issued;
     }
 
-    private void secondFactor(Totp second, User user, String code, String address) {
+    /** Whether there was one to check. */
+    private boolean secondFactor(Totp second, User user, String code, String address) {
         if (!second.enrolled(user.id())) {
             if (second.required()) throw new Unauthorized("set up a second factor first");
-            return;
+            return false;
         }
         if (code == null || code.isEmpty()) throw new Unauthorized("a code is required");
         if (!second.verify(user.id(), code)) {
             Audit.publish(events, new SecurityEvent.LoginFailed(Audit.clean(user.id()), "code", address));
             throw new Unauthorized("wrong code");
         }
+        return true;
     }
 
     /** Tokens for a user you have identified some other way. */
@@ -136,6 +139,7 @@ public class Tokens implements Authenticator, Filter {
         String login = Secrets.random(16);
         String secret = Secrets.random(32);
         Issued issued = issued(user.id(), login + "." + secret);
+        users.started(login);
         store.create(login, user.id(), Secrets.sha256(secret), System.currentTimeMillis() + refreshMillis);
         return issued;
     }

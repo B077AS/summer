@@ -12,11 +12,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
+import java.security.InvalidKeyException;
 import java.security.KeyFactory;
 import java.security.KeyStore;
 import java.security.PrivateKey;
+import java.security.Signature;
+import java.security.SignatureException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -31,6 +35,8 @@ import java.util.List;
 final class TlsContexts {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
     private static final char[] INTERNAL = "summer-internal".toCharArray();   // only protects entries inside an in-memory keystore
+
+    private static final byte[] TEST = "summer".getBytes(StandardCharsets.US_ASCII);
 
     private final TlsConfig cfg;
     private volatile SSLContext current;
@@ -48,8 +54,9 @@ final class TlsContexts {
 
     /** @return true if the files changed and the context was replaced */
     boolean reloadIfChanged() {
+        long[] now = null;
         try {
-            long[] now = stamps();
+            now = stamps();
             if (java.util.Arrays.equals(now, stamps)) return false;
             SSLContext fresh = build();
             current = fresh;
@@ -58,7 +65,8 @@ final class TlsContexts {
             return true;
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
             LOG.log(System.Logger.Level.ERROR, "TLS reload failed, keeping the previous certificate: " + e);
-            try { stamps = stamps(); } catch (IOException ignored) { }   // do not retry the same broken files every tick
+            // do not retry the same broken files every tick; what was written since they were read is news, though
+            if (now != null) stamps = now;
             return false;
         }
     }
@@ -80,24 +88,30 @@ final class TlsContexts {
         KeyStore all = KeyStore.getInstance("PKCS12");
         all.load(null, null);
         int n = 0;
+        List<X509Certificate> leaves = new ArrayList<>();
         for (TlsConfig.KeySource src : cfg.keys) {
             if (src.keyStore() != null) {
                 KeyStore ks = loadKeyStore(src.keyStore(), src.keyStorePassword());
                 for (Enumeration<String> e = ks.aliases(); e.hasMoreElements(); ) {
                     String alias = e.nextElement();
                     if (!ks.isKeyEntry(alias)) continue;
-                    all.setKeyEntry(String.format("%03d-%s", n++, alias), ks.getKey(alias, src.keyStorePassword()), INTERNAL, ks.getCertificateChain(alias));
+                    Certificate[] chain = ks.getCertificateChain(alias);
+                    all.setKeyEntry(String.format("%03d-%s", n++, alias), ks.getKey(alias, src.keyStorePassword()), INTERNAL, chain);
+                    if (chain != null && chain.length > 0 && chain[0] instanceof X509Certificate leaf) leaves.add(leaf);
                 }
             } else {
                 Certificate[] chain = readCertificates(src.pemCertChain()).toArray(new Certificate[0]);
                 if (chain.length == 0) throw new IOException("no certificate in " + src.pemCertChain());
-                all.setKeyEntry(String.format("%03d-pem", n++), readPrivateKey(src.pemKey(), chain[0]), INTERNAL, chain);
+                PrivateKey key = readPrivateKey(src.pemKey(), chain[0]);
+                if (!belongTogether(key, chain[0])) throw new IOException(src.pemKey() + " is not the key of the certificate in " + src.pemCertChain());
+                all.setKeyEntry(String.format("%03d-pem", n++), key, INTERNAL, chain);
+                if (chain[0] instanceof X509Certificate leaf) leaves.add(leaf);
             }
         }
         if (n == 0) throw new IOException("the configured key sources contain no private key");
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(all, INTERNAL);
-        KeyManager[] kms = {new SniKeyManager((X509ExtendedKeyManager) kmf.getKeyManagers()[0])};
+        KeyManager[] kms = {new SniKeyManager((X509ExtendedKeyManager) kmf.getKeyManagers()[0], leaves)};
 
         TrustManager[] tms = null;
         if (cfg.clientAuth != TlsConfig.ClientAuth.NONE) {
@@ -118,6 +132,30 @@ final class TlsContexts {
         SSLContext ctx = SSLContext.getInstance("TLS");
         ctx.init(kms, tms, null);
         return ctx;
+    }
+
+    /**
+     * Two files are renewed one after the other: a new certificate with the old key would load, and then fail every handshake.
+     */
+    private static boolean belongTogether(PrivateKey key, Certificate leaf) throws GeneralSecurityException {
+        String algorithm = switch (leaf.getPublicKey().getAlgorithm()) {
+            case "RSA" -> "SHA256withRSA";
+            case "EC" -> "SHA256withECDSA";
+            case "EdDSA" -> "EdDSA";
+            default -> null;
+        };
+        if (algorithm == null) return true;
+        Signature signature = Signature.getInstance(algorithm);
+        try {
+            signature.initSign(key);
+            signature.update(TEST);
+            byte[] signed = signature.sign();
+            signature.initVerify(leaf.getPublicKey());
+            signature.update(TEST);
+            return signature.verify(signed);
+        } catch (InvalidKeyException | SignatureException e) {         // not even of the same kind or size
+            return false;
+        }
     }
 
     private static KeyStore loadKeyStore(Path path, char[] password) throws IOException, GeneralSecurityException {

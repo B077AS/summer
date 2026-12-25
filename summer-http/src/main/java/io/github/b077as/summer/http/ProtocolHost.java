@@ -189,11 +189,15 @@ final class ProtocolHost implements Protocol.Host {
         return to;
     }
 
-    /** Holds a body to the length that was announced: nothing more goes out, and a short one does not end the stream. */
+    /**
+     * Holds a body to the length that was announced: nothing more goes out, and a short one does not end the stream.
+     * Nothing goes out after the end either, whoever kept this and on whatever thread.
+     */
     private static final class Exact extends OutputStream {
         private final OutputStream out;
         private final long declared;
         private long written;
+        private boolean ended;
 
         Exact(OutputStream out, long declared) {
             this.out = out;
@@ -202,15 +206,22 @@ final class ProtocolHost implements Protocol.Host {
 
         @Override public void write(int b) throws IOException { write(new byte[] {(byte) b}, 0, 1); }
 
-        @Override public void write(byte[] b, int off, int len) throws IOException {
+        @Override public synchronized void write(byte[] b, int off, int len) throws IOException {
+            open();
             written += len;
             if (declared >= 0 && written > declared) throw new IOException("more than the declared " + declared + " bytes written");
             out.write(b, off, len);
         }
 
-        @Override public void flush() throws IOException { out.flush(); }
+        @Override public synchronized void flush() throws IOException {
+            open();
+            out.flush();
+        }
 
-        @Override public void close() throws IOException {
+        private void open() throws IOException { if (ended) throw new IOException("this response has ended"); }
+
+        @Override public synchronized void close() throws IOException {
+            ended = true;
             if (declared >= 0 && written != declared) throw new IOException("declared " + declared + " bytes but wrote " + written);
             out.close();
         }

@@ -3,6 +3,7 @@ package io.github.b077as.summer.processor;
 import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.data.DataException;
 import io.github.b077as.summer.data.Db;
+import io.github.b077as.summer.data.Pool;
 import io.github.b077as.summer.data.Repo;
 import io.github.b077as.summer.data.Transaction;
 import org.junit.jupiter.api.Test;
@@ -48,6 +49,23 @@ class MultiDbTest {
     }
 
     private static String memory(String name) { return "jdbc:h2:mem:" + name + System.nanoTime() + ";DB_CLOSE_DELAY=-1"; }
+
+    /** It said that the work had failed, and had kept it. */
+    @Test void ifTheDatabaseThatWasOnlyReadIsGoneNothingIsWritten() throws Exception {
+        try (Pool one = Pool.of(memory("one"), "", "", 2); Pool two = Pool.of(memory("two"), "", "", 2)) {
+            Db main = Db.of(one);
+            Db other = Db.of(two);
+            main.sql("create table t (x int)").update();
+            assertThrows(DataException.class, () -> Transaction.run(() -> {
+                main.sql("insert into t values (1)").update();
+                other.sql("select 1").one(Long.class);
+                try (var c = two.getConnection(); var s = c.createStatement()) {
+                    s.execute("shutdown immediately");
+                }
+            }));
+            assertEquals(0, main.sql("select count(*) from t").one(Long.class));
+        }
+    }
 
     @SuppressWarnings("unchecked")
     @Test void eachDatabaseHasItsOwnTablesAndRepositories() throws Exception {

@@ -185,6 +185,21 @@ final class PageJson {
         return hiddenIn(type.asType(), name);
     }
 
+    /** The same for a path such as {@code user.pin}, whose types need not be records. */
+    boolean secret(TypeMirror owner, String name) {
+        if (!(owner instanceof DeclaredType d)) return name.equals("passwordHash");
+        TypeElement type = (TypeElement) d.asElement();
+        if (hidden(type, name)) return true;
+        String capital = Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        for (Element member : env.getElementUtils().getAllMembers(type)) {
+            String called = member.getSimpleName().toString();
+            boolean read = member instanceof ExecutableElement m && m.getParameters().isEmpty()
+                    && (called.equals(name) || called.equals("get" + capital) || called.equals("is" + capital));
+            if ((read || member.getKind() == ElementKind.FIELD && called.equals(name)) && marked(member)) return true;
+        }
+        return false;
+    }
+
     private boolean hiddenIn(TypeMirror type, String name) {
         for (TypeMirror parent : env.getTypeUtils().directSupertypes(type)) {
             if (!(parent instanceof DeclaredType d)) continue;

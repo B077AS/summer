@@ -41,10 +41,16 @@ public class JdbcSecondFactorStore implements SecondFactorStore {
     }
 
     @Override public void put(String userId, Factor factor) {
-        remove(userId);
+        int confirmed = factor.confirmed() ? 1 : 0;
         jdbc.with(connection -> {
-            Jdbc.update(connection, "INSERT INTO summer_factors (user_id, secret, confirmed, step) VALUES (?, ?, ?, ?)",
-                    userId, factor.secret(), factor.confirmed() ? 1 : 0, factor.step());
+            Jdbc.update(connection, "DELETE FROM summer_recovery WHERE user_id = ?", userId);
+            // changed in place, so that two at once do not both insert; the one that comes second to that changes it after all
+            String change = "UPDATE summer_factors SET secret = ?, confirmed = ?, step = ? WHERE user_id = ?";
+            if (Jdbc.update(connection, change, factor.secret(), confirmed, factor.step(), userId) == 0
+                    && !Jdbc.insert(connection, "INSERT INTO summer_factors (user_id, secret, confirmed, step) VALUES (?, ?, ?, ?)",
+                    userId, factor.secret(), confirmed, factor.step())) {
+                Jdbc.update(connection, change, factor.secret(), confirmed, factor.step(), userId);
+            }
             for (String code : factor.recovery()) {
                 Jdbc.update(connection, "INSERT INTO summer_recovery (user_id, code) VALUES (?, ?)", userId, code);
             }

@@ -17,8 +17,10 @@ import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.ElementFilter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.function.Function;
 import java.util.regex.PatternSyntaxException;
@@ -65,6 +67,7 @@ final class Validators {
         if (method != null) return method;
         method = "form_" + forms.size();
         forms.put(name, method);
+        graph.read.add(record);
         if (!graph.canSee(record)) graph.error(at, record.getQualifiedName() + " is not visible to the generated wiring: make it public");
 
         StringBuilder read = new StringBuilder();
@@ -100,7 +103,7 @@ final class Validators {
             read.append("var ").append(local).append(" = ").append(value).append(";\n");
             boolean primitive = t.getKind().isPrimitive();
             if (primitive && t.getKind() != TypeKind.BOOLEAN) read.append("b.required(").append(key).append(", ").append(local).append(");\n");
-            String lambda = lambda(t, at, field);
+            String lambda = lambda(t, at, field, nullable(c.getAnnotationMirrors()));
             if (lambda != null) {
                 // a primitive is boxed here, and known to be there once ok()
                 String boxed = primitive ? graph.types.boxedClass((PrimitiveType) t).getQualifiedName().toString() : writer.type(t);
@@ -122,9 +125,11 @@ final class Validators {
      * A lambda checking a value of type {@code t}, or null if nothing about it can be checked. {@code name} is the
      * field name errors are reported under, empty for a body.
      */
-    String lambda(TypeMirror t, Element at, String name) {
+    String lambda(TypeMirror t, Element at, String name) { return lambda(t, at, name, false); }
+
+    private String lambda(TypeMirror t, Element at, String name, boolean optional) {
         StringBuilder out = new StringBuilder();
-        emit(out, "value_", t, t, WiringWriter.quote(name), name.isEmpty(), at);
+        emit(out, "value_", t, List.of(t), WiringWriter.quote(name), name.isEmpty(), optional, at);
         return out.isEmpty() ? null : "(value_, check_) -> {\n" + out + "}";
     }
 
@@ -164,10 +169,13 @@ final class Validators {
         return wanted != null && graph.types.isAssignable(graph.types.erasure(t), graph.types.erasure(wanted.asType()));
     }
 
-    /** What is said about a value where its type is written, as {@code T} perhaps, and where {@code T} was given. */
-    private List<AnnotationMirror> annotations(TypeMirror t, TypeMirror written, Element at) {
-        List<AnnotationMirror> all = new ArrayList<>(written.getAnnotationMirrors());
-        for (AnnotationMirror m : t.getAnnotationMirrors()) {
+    /** What is said about a value wherever its type is written, as {@code T} perhaps, and where {@code T} was given. */
+    private List<AnnotationMirror> annotations(TypeMirror t, List<TypeMirror> written, Element at) {
+        List<AnnotationMirror> said = new ArrayList<>();
+        for (TypeMirror each : written) said.addAll(each.getAnnotationMirrors());
+        said.addAll(t.getAnnotationMirrors());
+        List<AnnotationMirror> all = new ArrayList<>();
+        for (AnnotationMirror m : said) {
             AnnotationMirror same = null;
             for (AnnotationMirror known : all) if (known.getAnnotationType().toString().equals(m.getAnnotationType().toString())) same = known;
             if (same == null) all.add(m);
@@ -180,9 +188,13 @@ final class Validators {
 
     private static TypeMirror bound(TypeMirror t) { return t instanceof WildcardType w ? w.getExtendsBound() : t; }
 
-    /** A type argument as it was written, if {@code written} is the same type as the one it is an argument of. */
-    private static TypeMirror argument(TypeMirror written, int i, List<? extends TypeMirror> actual) {
-        return written instanceof DeclaredType d && d.getTypeArguments().size() == actual.size() ? d.getTypeArguments().get(i) : actual.get(i);
+    /** A type argument as it was written, wherever {@code written} is the same type as the one it is an argument of. */
+    private static List<TypeMirror> argument(List<TypeMirror> written, int i, List<? extends TypeMirror> actual) {
+        List<TypeMirror> out = new ArrayList<>();
+        for (TypeMirror each : written) {
+            if (each instanceof DeclaredType d && d.getTypeArguments().size() == actual.size()) out.add(d.getTypeArguments().get(i));
+        }
+        return out;
     }
 
     /** {@code t} as the collection or map it is, so that a class of its own says what it holds. */
@@ -198,14 +210,14 @@ final class Validators {
     }
 
     /**
-     * @param t       the type with nothing left to fill in
-     * @param written the same as the source has it, where the annotations are
+     * @param t        the type with nothing left to fill in
+     * @param source   the same as the source has it, where the annotations are: on a field, its getter and its setter
+     * @param optional it may be missing
      */
-    private void emit(StringBuilder out, String value, TypeMirror t, TypeMirror written, String path, boolean top, Element at) {
+    private void emit(StringBuilder out, String value, TypeMirror t, List<TypeMirror> source, String path, boolean top, boolean optional, Element at) {
         t = bound(t);
-        written = bound(written);
         if (t == null || t.getKind() == TypeKind.TYPEVAR) return;
-        if (written == null) written = t;
+        List<TypeMirror> written = source.stream().map(Validators::bound).filter(java.util.Objects::nonNull).toList();
         List<AnnotationMirror> annotations = annotations(t, written, at);
         AnnotationMirror length = find(annotations, "Length");
         AnnotationMirror range = find(annotations, "Range");
@@ -225,7 +237,7 @@ final class Validators {
             if (annotations.stream().anyMatch(Validators::constraint)) {
                 graph.error(at, "a constraint on an Optional is about nothing: write it inside, as in Optional<@Length(max = 5) String>");
             }
-            emit(inner, unwrapped, arguments.getFirst(), argument(written, 0, arguments), path, false, at);
+            emit(inner, unwrapped, arguments.getFirst(), argument(written, 0, arguments), path, false, false, at);
             if (!inner.isEmpty()) {
                 out.append("if (").append(value).append(" != null && ").append(value).append(".isPresent()) {\nvar ").append(unwrapped)
                         .append(" = ").append(value).append(".get();\n").append(inner).append("}\n");
@@ -267,35 +279,51 @@ final class Validators {
         DeclaredType container = collection ? as(t, "java.util.Collection") : map ? as(t, "java.util.Map") : null;
         List<? extends TypeMirror> held = container == null ? List.of() : container.getTypeArguments();
         // List<@Length(max = 3) T> says it of T where it is written, and the type it is an argument of has as many
-        TypeMirror source = arguments.size() == held.size() ? written : container;
+        List<TypeMirror> holders = arguments.size() == held.size() ? written : container == null ? List.of() : List.of(container);
         if (collection && held.size() == 1 || array) {
             String element = "v" + ++variables;
             String index = "i" + variables;
             StringBuilder each = new StringBuilder();
             TypeMirror one = array ? ((ArrayType) t).getComponentType() : held.getFirst();
-            TypeMirror oneWritten = !array ? argument(source, 0, held) : written instanceof ArrayType a ? a.getComponentType() : one;
-            emit(each, element, one, oneWritten, path + " + \"[\" + " + index + " + \"]\"", false, at);
+            List<TypeMirror> oneWritten = !array ? argument(holders, 0, held) : written.stream().filter(w -> w instanceof ArrayType)
+                    .map(w -> ((ArrayType) w).getComponentType()).toList();
+            emit(each, element, one, oneWritten, path + " + \"[\" + " + index + " + \"]\"", false, false, at);
             if (!each.isEmpty()) {
                 inner.append("int ").append(index).append(" = 0;\nfor (var ").append(element).append(" : ").append(value).append(") {\n")
                         .append(each).append(index).append("++;\n}\n");
             }
         } else if (map && held.size() == 2) {
-            if (constrained(held.get(0)) || constrained(argument(source, 0, held))) {
+            if (constrained(held.get(0)) || argument(holders, 0, held).stream().anyMatch(this::constrained)) {
                 String key = "v" + ++variables;
                 StringBuilder keys = new StringBuilder();
-                emit(keys, key, held.get(0), argument(source, 0, held), path, false, at);
+                emit(keys, key, held.get(0), argument(holders, 0, held), path, false, false, at);
                 inner.append("for (var ").append(key).append(" : ").append(value).append(".keySet()) {\n").append(keys).append("}\n");
             }
             String element = "v" + ++variables;
             StringBuilder each = new StringBuilder();
-            emit(each, element, held.get(1), argument(source, 1, held), path, false, at);
+            emit(each, element, held.get(1), argument(holders, 1, held), path, false, false, at);
             if (!each.isEmpty()) inner.append("for (var ").append(element).append(" : ").append(value).append(".values()) {\n").append(each).append("}\n");
-        } else if (!text && !collection && !map && !array && structured(t)) {
-            inner.append(method((DeclaredType) t, at)).append('(').append(value).append(", ").append(path).append(", check_);\n");
+        } else if (!text && !collection && !map && !array) {
+            String otherwise = "";
+            for (TypeElement sub : subtypes(t)) {
+                if (!graph.canSee(sub) && !carries(sub.asType(), new HashSet<>())) continue;
+                DeclaredType as = as(sub, (DeclaredType) t);
+                String narrowed = "v" + ++variables;
+                // through Object: javac refuses to ask for a subtype that these type arguments rule out
+                String cast = as.getTypeArguments().isEmpty() ? "" : "(" + writer.type(as) + ") (Object) ";
+                inner.append(otherwise).append("if ((Object) ").append(value).append(" instanceof ").append(sub.getQualifiedName()).append(' ').append(narrowed)
+                        .append(") ").append(method(as, written.stream().map(w -> (TypeMirror) as(sub, w)).toList(), at)).append('(').append(cast)
+                        .append(narrowed).append(", ").append(path).append(", check_);\n");
+                otherwise = "else ";
+            }
+            if (structured(t) && (otherwise.isEmpty() || !graph.types.asElement(t).getModifiers().contains(Modifier.ABSTRACT))) {
+                inner.append(otherwise).append(method((DeclaredType) t, written, at)).append('(').append(value).append(", ").append(path)
+                        .append(", check_);\n");
+            }
         }
 
         if (top && inner.isEmpty()) return;
-        if (nullable(annotations)) {
+        if (optional || nullable(annotations)) {
             if (!inner.isEmpty()) out.append("if (").append(value).append(" != null) {\n").append(inner).append("}\n");
         } else if (inner.isEmpty()) {
             // the field name is only put together for a failure
@@ -317,35 +345,104 @@ final class Validators {
                 && !name.startsWith("java.") && !name.startsWith("javax.") && !name.startsWith(Routes.HTTP);
     }
 
+    /** The classes a value of a sealed type, or of one with {@code @JsonSubTypes}, may be: a subclass before its superclass. */
+    private List<TypeElement> subtypes(TypeMirror t) {
+        if (!(graph.types.asElement(t) instanceof TypeElement base) || base.getQualifiedName().toString().startsWith("java.")) return List.of();
+        List<TypeElement> out = new ArrayList<>();
+        for (TypeElement sub : Schemas.subtypes(base)) {
+            if (sub.equals(base) || !structured(sub.asType()) || out.contains(sub)) continue;
+            int at = 0;
+            while (at < out.size() && !graph.types.isSubtype(graph.types.erasure(sub.asType()), graph.types.erasure(out.get(at).asType()))) at++;
+            out.add(at, sub);
+        }
+        return out;
+    }
+
+    /** {@code Ok<String>}, for {@code Ok<T> implements Result<T>} and a {@code Result<String>}. */
+    private DeclaredType as(TypeElement sub, TypeMirror base) {
+        DeclaredType parent = as(sub.asType(), graph.types.erasure(base).toString());
+        TypeMirror[] arguments = new TypeMirror[sub.getTypeParameters().size()];
+        for (int i = 0; i < arguments.length; i++) {
+            arguments[i] = graph.types.getWildcardType(null, null);
+            for (int k = 0; parent != null && base instanceof DeclaredType d && k < d.getTypeArguments().size() && k < parent.getTypeArguments().size(); k++) {
+                if (graph.types.isSameType(parent.getTypeArguments().get(k), sub.getTypeParameters().get(i).asType())) arguments[i] = d.getTypeArguments().get(k);
+            }
+        }
+        return graph.types.getDeclaredType(sub, arguments);
+    }
+
+    /** True if a constraint is said somewhere inside a value of this type. */
+    private boolean carries(TypeMirror type, Set<String> seen) {
+        TypeMirror t = bound(type);
+        if (t == null) return false;
+        if (constrained(t)) return true;
+        if (t instanceof ArrayType a) return carries(a.getComponentType(), seen);
+        if (!(t instanceof DeclaredType d)) return false;
+        if (d.getTypeArguments().stream().anyMatch(a -> carries(a, seen))) return true;
+        if (!seen.add(graph.types.erasure(t).toString())) return false;
+        if (subtypes(t).stream().anyMatch(s -> carries(s.asType(), seen))) return true;
+        for (TypeElement c = structured(t) ? (TypeElement) d.asElement() : null; c != null && !c.getQualifiedName().toString().startsWith("java."); c = parent(c)) {
+            for (VariableElement field : ElementFilter.fieldsIn(c.getEnclosedElements())) if (!skipped(field) && carries(field.asType(), seen)) return true;
+        }
+        return false;
+    }
+
+    private static boolean skipped(VariableElement field) {
+        return field.getModifiers().contains(Modifier.STATIC) || field.getModifiers().contains(Modifier.TRANSIENT);
+    }
+
     /** The validator of one record or class; written once, so that a type may contain itself. */
-    private String method(DeclaredType t, Element at) {
+    private String method(DeclaredType t, List<TypeMirror> source, Element at) {
         String type = writer.type(t);
-        String written = type + " " + t;   // with its annotations: Box<@Length(max = 3) String> is checked unlike Box<String>
+        // Box<@Length(max = 3) T>, in a type that has the T
+        List<TypeMirror> said = source.stream().filter(w -> w instanceof DeclaredType d && d.asElement().equals(t.asElement())
+                && d.getTypeArguments().stream().anyMatch(this::constrained)).toList();
+        String written = type + " " + t + " " + said;   // with its annotations: Box<@Length(max = 3) String> is checked unlike Box<String>
         String known = methods.get(written);
         if (known != null) return known;
         String name = "check_" + methods.size();
         methods.put(written, name);
         TypeElement e = (TypeElement) t.asElement();
+        graph.read.add(e);
         if (!graph.canSee(e)) graph.error(at, e.getQualifiedName() + " is not visible to the generated wiring: make it public");
         StringBuilder body = new StringBuilder();
+        Set<String> fields = new HashSet<>();
         for (TypeElement c = e; c != null && !c.getQualifiedName().toString().startsWith("java."); c = parent(c)) {
+            for (ExecutableElement setter : ElementFilter.methodsIn(c.getEnclosedElements())) {
+                if (!setter(setter) || !constrained(setter.getParameters().getFirst().asType())) continue;
+                if (ElementFilter.fieldsIn(c.getEnclosedElements()).stream().noneMatch(f -> !skipped(f) && setter(setter, f))) {
+                    graph.error(at, c.getSimpleName() + "." + setter.getSimpleName() + " has a constraint and no field of its name and type to check");
+                }
+            }
             for (VariableElement field : ElementFilter.fieldsIn(c.getEnclosedElements())) {
-                if (field.getModifiers().contains(Modifier.STATIC) || field.getModifiers().contains(Modifier.TRANSIENT)) continue;
+                if (skipped(field)) continue;
+                boolean hidden = !fields.add(field.getSimpleName().toString());
                 ExecutableElement accessor = accessor(c, field);
-                TypeMirror declared = field.asType();
-                if (accessor == null) {
-                    if (constrained(declared)) graph.error(at, c.getSimpleName() + "." + field.getSimpleName() + " has a constraint but no getter");
+                List<TypeMirror> declared = new ArrayList<>(List.of(field.asType()));
+                if (accessor != null) declared.add(accessor.getReturnType());
+                for (ExecutableElement m : ElementFilter.methodsIn(c.getEnclosedElements())) {
+                    if (setter(m, field)) declared.add(m.getParameters().getFirst().asType());
+                }
+                boolean unread = unread(e, field, accessor);
+                boolean optional = unread || nullable(field.getAnnotationMirrors())
+                        || accessor != null && nullable(accessor.getAnnotationMirrors());
+                boolean direct = !hidden && field.getModifiers().contains(Modifier.PUBLIC);
+                if (accessor == null && !direct) {
+                    if (!unread && declared.stream().anyMatch(d -> carries(d, new HashSet<>()))) {
+                        graph.error(at, c.getSimpleName() + "." + field.getSimpleName() + " has a constraint but no getter of its type");
+                    }
                     continue;
                 }
+                for (TypeMirror each : said) declared.add(graph.types.asMemberOf((DeclaredType) each, field));
                 TypeMirror actual = graph.types.asMemberOf(t, field);
                 String value = "v" + ++variables;
                 String path = "(path_.isEmpty() ? \"" + field.getSimpleName() + "\" : path_ + \"." + field.getSimpleName() + "\")";
                 StringBuilder check = new StringBuilder();
-                // the one has the type variables filled in, the other the annotations
-                emit(check, value, actual, declared, path, false, at);
+                // the one has the type variables filled in, the others the annotations
+                emit(check, value, actual, declared, path, false, optional, at);
                 if (!check.isEmpty()) {
-                    body.append("{\nvar ").append(value).append(" = value_.").append(accessor.getSimpleName()).append("();\n")
-                            .append(check).append("}\n");
+                    body.append("{\nvar ").append(value).append(" = value_.").append(accessor == null ? field.getSimpleName() : accessor.getSimpleName() + "()")
+                            .append(";\n").append(check).append("}\n");
                 }
             }
         }
@@ -358,13 +455,54 @@ final class Validators {
         return t.getSuperclass() instanceof DeclaredType d && d.asElement() instanceof TypeElement e ? e : null;
     }
 
+    private static boolean setter(ExecutableElement m) {
+        return m.getParameters().size() == 1 && !m.getModifiers().contains(Modifier.STATIC) && m.getSimpleName().toString().matches("set.+");
+    }
+
+    private boolean setter(ExecutableElement m, VariableElement field) {
+        if (!setter(m) || !sameErasure(m.getParameters().getFirst().asType(), field.asType())) return false;
+        String property = Graph.decapitalize(m.getSimpleName().toString().substring(3));
+        String name = field.getSimpleName().toString();
+        return property.equalsIgnoreCase(name) || name.startsWith("is") && property.equalsIgnoreCase(name.substring(2));
+    }
+
+    /** A getter may return a supertype of its field, but not an {@code Optional} of it. */
+    private boolean gives(TypeMirror returned, TypeMirror held) {
+        return graph.types.isSubtype(graph.types.erasure(held), graph.types.erasure(returned))
+                || held instanceof PrimitiveType p && graph.types.isSameType(graph.types.boxedClass(p).asType(), returned);
+    }
+
+    private boolean sameErasure(TypeMirror a, TypeMirror b) { return graph.types.isSameType(graph.types.erasure(a), graph.types.erasure(b)); }
+
+    /** {@code @JsonIgnore} or read-only, there or on an interface: no request can hold it, so none is asked to. */
+    private boolean unread(TypeElement type, VariableElement field, ExecutableElement accessor) {
+        if (unread(field) || accessor != null && unread(accessor)) return true;
+        List<TypeMirror> all = new ArrayList<>(List.of(type.asType()));
+        for (int i = 0; i < all.size(); i++) {
+            for (ExecutableElement m : ElementFilter.methodsIn(graph.types.asElement(all.get(i)).getEnclosedElements())) {
+                boolean same = m.getSimpleName().equals(field.getSimpleName()) || accessor != null && m.getSimpleName().equals(accessor.getSimpleName());
+                if (same && m.getParameters().isEmpty() && unread(m)) return true;
+            }
+            all.addAll(graph.types.directSupertypes(all.get(i)));
+        }
+        return false;
+    }
+
+    private static boolean unread(Element member) {
+        String json = "io.github.b077as.json.annotation.";
+        return Annotations.has(member, json + "JsonIgnore")
+                || Annotations.value(Annotations.find(member, json + "JsonProperty"), "access") instanceof VariableElement access
+                && access.getSimpleName().contentEquals("READ_ONLY");
+    }
+
     private ExecutableElement accessor(TypeElement owner, VariableElement field) {
         String name = field.getSimpleName().toString();
         String capital = Character.toUpperCase(name.charAt(0)) + name.substring(1);
         List<String> wanted = owner.getKind() == ElementKind.RECORD ? List.of(name)
                 : List.of("get" + capital, "is" + capital, name.startsWith("is") ? name : "is" + capital);
         for (ExecutableElement m : ElementFilter.methodsIn(owner.getEnclosedElements())) {
-            if (!m.getParameters().isEmpty() || m.getModifiers().contains(Modifier.STATIC) || !wanted.contains(m.getSimpleName().toString())) continue;
+            if (!m.getParameters().isEmpty() || m.getModifiers().contains(Modifier.STATIC) || !wanted.contains(m.getSimpleName().toString())
+                    || !gives(m.getReturnType(), field.asType())) continue;
             if (m.getModifiers().contains(Modifier.PUBLIC) || !m.getModifiers().contains(Modifier.PRIVATE) && graph.samePackage(m)) return m;
         }
         return null;

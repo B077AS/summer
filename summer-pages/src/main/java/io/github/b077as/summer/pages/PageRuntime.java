@@ -51,6 +51,7 @@ public final class PageRuntime {
             case Collection<?> c -> !c.isEmpty();
             case Map<?, ?> m -> !m.isEmpty();
             case Page<?> p -> !p.items().isEmpty();
+            case Object[] a -> a.length > 0;
             default -> true;
         };
     }
@@ -58,9 +59,15 @@ public final class PageRuntime {
     public static <T> T or(T first, Supplier<? extends T> fallback) { return truthy(first) ? first : fallback.get(); }
 
     public static boolean eq(Object a, Object b) {
-        if (a instanceof Number x && b instanceof Number y) return decimal(x).compareTo(decimal(y)) == 0;
+        if (a instanceof Number x && b instanceof Number y) {
+            if (endless(x) || endless(y)) return x.doubleValue() == y.doubleValue();
+            return decimal(x).compareTo(decimal(y)) == 0;
+        }
         return Objects.equals(a, b);
     }
+
+    /** Infinity or NaN, as from {@code sum / 0.0}: no digits to compare or to add. */
+    private static boolean endless(Number n) { return (n instanceof Double || n instanceof Float) && !Double.isFinite(n.doubleValue()); }
 
     private static BigDecimal decimal(Number n) {
         return switch (n) {
@@ -78,7 +85,11 @@ public final class PageRuntime {
     @SuppressWarnings("unchecked")
     private static Integer compare(Object a, Object b) {
         if (a == null || b == null) return null;
-        if (a instanceof Number x && b instanceof Number y) return decimal(x).compareTo(decimal(y));
+        if (a instanceof Number x && b instanceof Number y) {
+            if (!endless(x) && !endless(y)) return decimal(x).compareTo(decimal(y));
+            double p = x.doubleValue(), q = y.doubleValue();
+            return Double.isNaN(p) || Double.isNaN(q) ? null : (Integer) Double.compare(p, q);
+        }
         return ((Comparable<Object>) a).compareTo(b);
     }
 
@@ -103,7 +114,7 @@ public final class PageRuntime {
     static boolean vast(Number n) { return n instanceof BigDecimal d && Math.abs((long) d.scale()) > 1000; }
 
     public static BigDecimal decimals(char op, Number a, Number b) {
-        if (a == null || b == null) return null;
+        if (a == null || b == null || endless(a) || endless(b)) return null;
         BigDecimal x = decimal(a), y = decimal(b);
         if (vast(x) || vast(y)) return null;
         if (y.signum() == 0 && (op == '/' || op == '%')) return null;

@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 final class Mime {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss Z", Locale.ROOT);
     private static final byte[] CRLF = {'\r', '\n'};
+    private static final String SPACES = " ".repeat(50);
 
     /** A header, its value already folded. */
     record Header(String name, String value) { }
@@ -104,12 +105,21 @@ final class Mime {
         if (plain.length() > 60) plain = plain.substring(plain.length() - 60);
         String out = "filename=\"" + plain + "\"";
         if (plain.equals(name)) return out;
-        StringBuilder encoded = new StringBuilder();
+        List<String> encoded = new ArrayList<>();
+        StringBuilder line = new StringBuilder();
         for (byte b : name.getBytes(StandardCharsets.UTF_8)) {
-            if (Character.isLetterOrDigit(b) || b == '.' || b == '-' || b == '_') encoded.append((char) b);
-            else encoded.append('%').append(String.format("%02X", b & 0xff));
+            if (line.length() > 700) {          // a line of a message holds 998 characters: RFC 2231 goes on in the next
+                encoded.add(line.toString());
+                line.setLength(0);
+            }
+            if (Character.isLetterOrDigit(b) || b == '.' || b == '-' || b == '_') line.append((char) b);
+            else line.append('%').append(String.format("%02X", b & 0xff));
         }
-        return out + ";\r\n filename*=utf-8''" + encoded;
+        if (encoded.isEmpty()) return out + ";\r\n filename*=utf-8''" + line;
+        encoded.add(line.toString());
+        StringBuilder all = new StringBuilder(out);
+        for (int i = 0; i < encoded.size(); i++) all.append(";\r\n filename*").append(i).append("*=").append(i == 0 ? "utf-8''" : "").append(encoded.get(i));
+        return all.toString();
     }
 
     private static Entity multipart(String kind, List<Entity> parts) {
@@ -172,7 +182,8 @@ final class Mime {
 
     /** Free text: as it is where that is safe, folded at spaces, else as encoded words. */
     static String unstructured(String value, int used) {
-        if (!value.chars().allMatch(c -> c >= 32 && c < 127 || c == '\t') || value.contains("=?")) return encodedWords(value);
+        // a line is folded before a word, so a long run of spaces would make a line longer than a message may have
+        if (!value.chars().allMatch(c -> c >= 32 && c < 127 || c == '\t') || value.contains("=?") || value.contains(SPACES)) return encodedWords(value);
         StringBuilder out = new StringBuilder();
         int column = used;
         String[] words = value.split(" ", -1);
@@ -214,7 +225,7 @@ final class Mime {
     // ------------------------------------------------------------------ plain text from HTML
 
     private static final Pattern HREF = Pattern.compile("(?is)\\bhref\\s*=\\s*([\"'])(.*?)\\1");
-    private static final Pattern ENTITY = Pattern.compile("&(#x?[0-9a-fA-F]{1,6}|amp|lt|gt|quot|apos|nbsp);");
+    private static final Pattern ENTITY = Pattern.compile("&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|amp|lt|gt|quot|apos|nbsp);");
 
     /**
      * What a reader without HTML is shown: the text, links with their addresses. One pass, never back: patterns for whole
@@ -235,7 +246,7 @@ final class Mime {
                 continue;
             }
             boolean comment = html.startsWith("<!--", i);
-            int end = html.indexOf(comment ? "-->" : ">", i);
+            int end = comment ? html.indexOf("-->", i) : tagEnd(html, i);
             if (end < 0) break;              // a browser shows nothing of it either
             String tag = html.substring(i + 1, end);
             i = end + (comment ? 3 : 1);
@@ -268,6 +279,24 @@ final class Mime {
         }
         String s = ENTITY.matcher(out).replaceAll(m -> java.util.regex.Matcher.quoteReplacement(entity(m.group(1))));
         return trimmed(s).replaceAll("\n{3,}", "\n\n").strip();
+    }
+
+    /** The {@code >} that ends a tag, not one in a quoted value; -1 when there is none. */
+    private static int tagEnd(String html, int from) {
+        char quote = 0;
+        char last = 0;
+        for (int i = from + 1; i < html.length(); i++) {
+            char c = html.charAt(i);
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '>') {
+                return i;
+            } else if ((c == '"' || c == '\'') && last == '=') {
+                quote = c;
+            }
+            if (c > ' ') last = c;
+        }
+        return -1;
     }
 
     /** Without the space around line ends. A pattern would look at a long run of spaces once from each of them. */

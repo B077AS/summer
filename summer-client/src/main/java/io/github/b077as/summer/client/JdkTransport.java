@@ -33,7 +33,13 @@ final class JdkTransport implements Transport {
     public Received exchange(Sent sent) throws IOException, InterruptedException {
         HttpRequest.Builder request = HttpRequest.newBuilder(sent.uri()).method(sent.method(),
                 sent.body() == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(sent.body()));
-        for (int i = 0; i < sent.headers().size(); i++) request.header(sent.headers().nameAt(i), sent.headers().valueAt(i));
+        for (int i = 0; i < sent.headers().size(); i++) {
+            String name = sent.headers().nameAt(i);
+            String value = sent.headers().valueAt(i);
+            // the JDK would send a "?" for each other character
+            if (value.chars().anyMatch(c -> c > 0x7e)) throw new IllegalArgumentException("the JDK's client sends ASCII headers only: " + name);
+            request.header(name, value);
+        }
         // HttpRequest.timeout stops counting once the response headers arrive, so the deadline is kept here instead
         CompletableFuture<HttpResponse<byte[]>> call = client.sendAsync(request.build(), info -> new Limited(sent.maxBytes()));
         HttpResponse<byte[]> response;

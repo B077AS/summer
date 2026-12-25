@@ -176,6 +176,10 @@ class StoresTest {
             assertEquals(1, together(20, i -> () -> factors.get(i % 2).spend("ann", "code")).stream().filter(x -> x).count());
             assertEquals(1, together(20, i -> () -> factors.get(i % 2).use("ann", 2)).stream().filter(x -> x).count());
 
+            // setting one up in two tabs: one of them counts, and neither fails
+            together(20, i -> () -> { factors.get(i % 2).put("bob", new Factor("s" + i, false, 0, Set.of("c" + i))); return true; });
+            assertTrue(factors.getFirst().get("bob").isPresent());
+
             var resets = List.of(new JdbcResetStore(a, true), new JdbcResetStore(b, true));
             together(20, i -> () -> { resets.get(i % 2).put("ann", "t" + i, now + 60_000); return true; });
 

@@ -29,8 +29,10 @@ import javax.lang.model.util.ElementFilter;
 import java.lang.annotation.Annotation;
 import java.time.DayOfWeek;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -69,13 +71,13 @@ final class ScheduledJobs {
     /** The jobs of one component, with those it inherits. */
     static List<Found> of(Graph graph, Node component) {
         List<Found> out = new ArrayList<>();
-        List<String> seen = new ArrayList<>();
+        Set<String> seen = new HashSet<>();   // the schedule nearest to the component counts
         TypeElement type = component.typeElement;
-        for (TypeElement t = type; t != null && !t.getQualifiedName().contentEquals("java.lang.Object"); t = parent(t)) {
+        for (TypeElement t : Graph.lineage(type)) {
             for (ExecutableElement m : ElementFilter.methodsIn(t.getEnclosedElements())) {
-                if (!seen.add(m.getSimpleName() + "/" + m.getParameters().size())) continue;
-                if (isScheduled(m)) repeating(graph, component, m, out);
-                else if (BESIDE.stream().anyMatch(a -> m.getAnnotation(a) != null)) {
+                if (isScheduled(m)) {
+                    if (seen.add(m.getSimpleName() + "/" + m.getParameters().size())) repeating(graph, component, m, out);
+                } else if (BESIDE.stream().anyMatch(a -> m.getAnnotation(a) != null)) {
                     graph.error(m, "this does nothing without a schedule: add @Every, @Daily, @Weekly, @Monthly or @Cron");
                 }
             }
@@ -84,10 +86,6 @@ final class ScheduledJobs {
         if (data != null) oneShot(graph, component, data, out);
         else if (type.getAnnotation(Job.class) != null) graph.error(type, "@Job on a class is for a OneShot; a schedule goes on a method");
         return out;
-    }
-
-    private static TypeElement parent(TypeElement t) {
-        return t.getSuperclass() instanceof DeclaredType d ? (TypeElement) d.asElement() : null;
     }
 
     private static void repeating(Graph graph, Node component, ExecutableElement m, List<Found> out) {

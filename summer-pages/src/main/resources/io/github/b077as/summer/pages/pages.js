@@ -53,16 +53,19 @@
   document.addEventListener("submit", event => {
     const form = event.target;
     if (!dialog || !dialog.contains(form) || event.defaultPrevented) return;
-    if (form.hasAttribute("hx-post") || form.getAttribute("method") === "dialog") return;
-    const url = new URL(form.getAttribute("action") || location.href, location.href);
+    // the button's formaction, formmethod and formenctype come first. Not form.method: a field named "method" hides it
+    const told = name => event.submitter?.getAttribute("form" + name) ?? form.getAttribute(name) ?? "";
+    const method = told("method").toLowerCase();
+    if (form.hasAttribute("hx-post") || method === "dialog") return;
+    const url = new URL(told("action") || location.href, location.href);
     if (url.origin !== location.origin) return;
     event.preventDefault();
     const data = new FormData(form, event.submitter);
-    if (form.method === "get") {
+    if (method !== "post") {
       url.search = new URLSearchParams(data).toString();
       load(url, {});
     } else {
-      load(url, { method: "POST", body: form.enctype === "multipart/form-data" ? data : new URLSearchParams(data) });
+      load(url, { method: "POST", body: told("enctype").toLowerCase() === "multipart/form-data" ? data : new URLSearchParams(data) });
     }
   });
 })();

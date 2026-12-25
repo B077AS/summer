@@ -4,6 +4,7 @@ import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.WebSocket;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -19,12 +20,18 @@ class StompTest {
     private static final class Fake implements WebSocket {
         final List<String> sent = new ArrayList<>();
         boolean closed;
+        boolean broken;
+        int tries;
 
         @Override public Request request() { return null; }
 
         @Override public String protocol() { return "v12.stomp"; }
 
-        @Override public void send(String text) { sent.add(text); }
+        @Override public void send(String text) throws IOException {
+            tries++;
+            if (broken) throw new IOException("gone");
+            sent.add(text);
+        }
 
         @Override public void send(byte[] binary) { }
 
@@ -96,6 +103,22 @@ class StompTest {
             stomp.message(socket, "SUBSCRIBE\n" + bad + "\n\n\0");
             assertTrue(socket.last().startsWith("ERROR\n") && socket.closed, bad);
         }
+    }
+
+    /** While a subscription was being checked, sending to the same client failed: it then stayed in the topic for ever. */
+    @Test void whoIsGoneFollowsNothing() throws Exception {
+        Fake a = connected();
+        stomp.message(a, "SUBSCRIBE\nid:1\ndestination:/topic/x\n\n\0");
+        stomp.authorize(destination -> {
+            a.broken = true;
+            stomp.send("/topic/x", "one more");
+        });
+        stomp.message(a, "SUBSCRIBE\nid:2\ndestination:/topic/y\n\n\0");
+        stomp.closed(a, 1006, "");
+        int before = a.tries;
+        stomp.send("/topic/x", "hi");
+        stomp.send("/topic/y", "hi");
+        assertEquals(before, a.tries);
     }
 
     @Test void noTextBecomesASecondFrame() throws Exception {

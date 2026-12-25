@@ -49,6 +49,7 @@ class OpenIdTest {
     private volatile UnaryOperator<String> tamper = UnaryOperator.identity();
     private volatile KeyPair signWith;
     private volatile boolean down;
+    private volatile String odd;
     private final java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
 
     @BeforeEach void provider() throws Exception {
@@ -61,6 +62,11 @@ class OpenIdTest {
             if (down) {
                 asked.incrementAndGet();
                 exchange.response().status(500);
+                return;
+            }
+            if (path.equals(odd)) {
+                asked.incrementAndGet();
+                exchange.response().contentType("text/html").body("<h1>Back soon</h1>");
                 return;
             }
             String body = switch (path) {
@@ -145,6 +151,22 @@ class OpenIdTest {
             }
             assertEquals(503, InProcess.get("/login/openid").send(h).status());
             assertEquals(1, asked.get());
+        }
+    }
+
+    /** A page about maintenance, with status 200. */
+    @Test void aProviderThatAnswersWithSomethingElseIsLikeOneThatIsDown() throws Exception {
+        try (Container app = start(compile("OpenIdLogin.class"))) {
+            Handler h = app.get(Handler.class);
+            odd = "/.well-known/openid-configuration";
+            for (int i = 0; i < 3; i++) assertEquals(503, InProcess.get("/login/openid").send(h).status());
+            assertEquals(1, asked.get());
+        }
+        try (Container app = start(compile("OpenIdLogin.class"))) {
+            Handler h = app.get(Handler.class);
+            odd = "/token";
+            Pending pending = begin(h, null);
+            assertEquals(401, back(h, pending, answer(pending.state)).status());
         }
     }
 

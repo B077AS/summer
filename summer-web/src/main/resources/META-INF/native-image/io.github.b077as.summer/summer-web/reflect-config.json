@@ -1,4 +1,5 @@
 [
   {"name": "io.github.b077as.summer.web.Invalid$Violation", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true},
-  {"name": "io.github.b077as.summer.web.Client", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true}
+  {"name": "io.github.b077as.summer.web.Client", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true, "allRecordComponents": true},
+  {"condition": {"typeReachable": "io.github.b077as.summer.jackson.JacksonCodec"}, "name": "io.github.b077as.summer.jackson.JacksonCodec$HidesHash", "allDeclaredMethods": true}
 ]

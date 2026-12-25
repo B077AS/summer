@@ -1,7 +1,9 @@
 package io.github.b077as.summer.processor;
 
 import io.github.b077as.json.processor.NativeHints;
+import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Converters;
+import io.github.b077as.summer.core.Default;
 
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
@@ -364,8 +366,9 @@ final class Routes {
         StringBuilder out = new StringBuilder();
         for (String part : new String[]{prefix, path}) {
             if (part.isEmpty() || part.equals("/")) continue;
-            if (!part.startsWith("/")) out.append('/');
-            out.append(part);
+            boolean slash = part.startsWith("/");
+            if (!out.isEmpty() && out.charAt(out.length() - 1) == '/') out.append(slash ? part.substring(1) : part);   // "/api/" and "/x"
+            else out.append(slash ? "" : "/").append(part);
         }
         return out.isEmpty() ? "/" : out.toString();
     }
@@ -374,6 +377,10 @@ final class Routes {
         if (method.getModifiers().contains(Modifier.PRIVATE) || method.getModifiers().contains(Modifier.STATIC)
                 || (!method.getModifiers().contains(Modifier.PUBLIC) && !graph.samePackage(method))) {
             graph.error(method, what + " method must be a visible instance method: not private or static, and public outside the application's package");
+            return false;
+        }
+        if (graph.throwsMore(method)) {
+            graph.error(method, what + " method cannot throw Throwable: say Exception");
             return false;
         }
         return true;
@@ -506,6 +513,11 @@ final class Routes {
         String name = p.getSimpleName().toString();
         TypeMirror t = p.asType();
         String raw = graph.types.erasure(t).toString();
+        if (p.getAnnotation(Config.class) != null || p.getAnnotation(Default.class) != null) {
+            graph.error(p, "@Config and @Default do nothing on a parameter of a route: the client sends this value. Take a setting in the constructor, "
+                    + "and Optional for a value that may be missing");
+            return null;
+        }
         AnnotationMirror header = annotation(p, WEB + "Header");
         AnnotationMirror cookie = annotation(p, WEB + "Cookie");
         if (header != null || cookie != null) {

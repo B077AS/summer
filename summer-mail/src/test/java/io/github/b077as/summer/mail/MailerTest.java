@@ -112,6 +112,24 @@ class MailerTest {
         }
     }
 
+    /** Closing a TLS socket waits for the thread that writes to it, and that one waited for the server. */
+    @Test void aServerThatStopsReadingIsGivenUpOn() throws Exception {
+        try (FakeSmtp server = new FakeSmtp(dir)) {
+            server.deaf = true;
+            Mailer mailer = mailer(server.port(), "starttls", "app", "secret", server.certificate.toString(), Duration.ofSeconds(1));
+            var sent = new java.util.concurrent.CompletableFuture<String>();
+            Thread.ofVirtual().start(() -> {
+                try {
+                    sent.complete(mailer.send(Mail.to("a@example.com").subject("s").text("t").attach("a.bin", new byte[20_000_000])));
+                } catch (RuntimeException e) {
+                    sent.completeExceptionally(e);
+                }
+            });
+            var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> sent.get(15, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(e.getCause() instanceof MailException m && !m.permanent(), String.valueOf(e.getCause()));
+        }
+    }
+
     @Test void laterTriesAgainWhenTheServerIsBusy() throws Exception {
         try (FakeSmtp server = new FakeSmtp(dir)) {
             server.busy.set(1);
@@ -140,7 +158,7 @@ class MailerTest {
 
     @Test void nothingTypedByAUserAddsAHeaderOrARecipient() {
         for (String bad : new String[] {"a@example.com\r\nBcc: x@evil.test", "a@example.com>\r\nRCPT TO:<x@evil.test", "a@b.test, c@d.test",
-                "Name\n<a@example.com>", "<a@example.com> <b@example.com>", "a b@example.com", "no-at-sign", "a@", "@b.test", "a@[127.0.0.1]"}) {
+                "a@" + "\u00e9".repeat(10_000) + ".se", "Name\n<a@example.com>", "<a@example.com> <b@example.com>", "a b@example.com", "no-at-sign", "a@", "@b.test", "a@[127.0.0.1]"}) {
             assertThrows(IllegalArgumentException.class, () -> Mail.to(bad), bad);
         }
         Mail mail = Mail.to("a@example.com");
@@ -166,6 +184,34 @@ class MailerTest {
         assertTrue(raw.contains("Content-ID: <logo>") && raw.contains("filename*=utf-8''r%C3%A9sum%C3%A9.pdf"), raw);
         assertTrue(raw.contains("List-Unsubscribe-Post: List-Unsubscribe=One-Click"));
         assertFalse(raw.replace("\r\n", "").contains("\n"), "no bare line feed");
+    }
+
+    /** A form lets a visitor type both. A server may refuse, or cut, a line of more than 998 characters. */
+    @Test void noNameOrSubjectMakesALineTooLong() {
+        Mailer mailer = capturing("", "", "");
+        String name = "\u00e9".repeat(700) + ".pdf";
+        mailer.send(Mail.to("a@example.com").subject("a" + " ".repeat(2000) + "b").text("t").attach(name, new byte[3]));
+        String raw = mailer.sent().getFirst().raw();
+        for (String line : raw.split("\r\n")) assertTrue(line.length() <= 998, () -> line.length() + ": " + line.substring(0, 60));
+        StringBuilder parts = new StringBuilder();
+        var part = Pattern.compile("filename\\*(\\d+)\\*=([^;\r]*)").matcher(raw);
+        for (int i = 0; part.find(); i++) {
+            assertEquals(i, Integer.parseInt(part.group(1)));
+            parts.append(part.group(2));
+        }
+        assertEquals("utf-8''" + name, java.net.URLDecoder.decode(parts.toString(), StandardCharsets.UTF_8));
+        String subject = raw.substring(raw.indexOf("Subject: ") + 9, raw.indexOf("Message-ID: "));
+        var decoded = new java.io.ByteArrayOutputStream();
+        var word = Pattern.compile("=\\?utf-8\\?B\\?([^?]*)\\?=").matcher(subject);
+        while (word.find()) decoded.writeBytes(Base64.getDecoder().decode(word.group(1)));
+        assertEquals("a" + " ".repeat(2000) + "b", decoded.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test void textFromHtmlTakesWhatABrowserTakes() {
+        assertEquals("a&#abc;b A A", Mime.plain("<p>a&#abc;b &#65; &#X41;</p>"));      // once a NumberFormatException, and nothing was sent
+        assertEquals("before after see (https://x.se/)",
+                Mime.plain("<p>before <img alt=\"5 > 4\" src='a.png'>after <a title='a > b' href=\"https://x.se/\">see</a></p>"));
+        assertEquals("don't stop", Mime.plain("<p don't>don't <b>stop</b></p>"));
     }
 
     @Test void theDkimSignatureVerifies() throws Exception {

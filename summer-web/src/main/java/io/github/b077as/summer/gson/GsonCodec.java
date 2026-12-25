@@ -29,6 +29,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -46,13 +47,26 @@ public class GsonCodec implements JsonCodec {
     private final Gson gson;
 
     public GsonCodec(Optional<Gson> gson) {
-        this.gson = gson.orElseGet(GsonCodec::standard).newBuilder().addSerializationExclusionStrategy(new HidesHash()).create();
+        HidesHash hides = new HidesHash();
+        this.gson = gson.orElseGet(GsonCodec::standard).newBuilder().addSerializationExclusionStrategy(hides).registerTypeAdapterFactory(hides).create();
     }
 
     /** An application's own Gson keeps password hashes to itself too. */
-    private static final class HidesHash implements ExclusionStrategy {
+    private static final class HidesHash implements ExclusionStrategy, TypeAdapterFactory {
+        /** The superclasses of every {@link PasswordHolder} seen: a field is asked about by the class that declares it. */
+        private final Set<Class<?>> holders = ConcurrentHashMap.newKeySet();
+
         @Override public boolean shouldSkipField(FieldAttributes field) {
-            return field.getName().equals("passwordHash") && PasswordHolder.class.isAssignableFrom(field.getDeclaringClass());
+            return field.getName().equals("passwordHash") && (PasswordHolder.class.isAssignableFrom(field.getDeclaringClass())
+                    || holders.contains(field.getDeclaringClass()));
+        }
+
+        /** Makes nothing: Gson asks here first, before it looks at the fields of the type. */
+        @Override public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type) {
+            if (PasswordHolder.class.isAssignableFrom(type.getRawType())) {
+                for (Class<?> c = type.getRawType().getSuperclass(); c != null; c = c.getSuperclass()) holders.add(c);
+            }
+            return null;
         }
 
         @Override public boolean shouldSkipClass(Class<?> type) { return false; }
@@ -138,8 +152,18 @@ public class GsonCodec implements JsonCodec {
             } catch (JsonParseException | IllegalStateException | NumberFormatException | UnsupportedOperationException
                     | java.time.DateTimeException e) {
                 throw new BadRequest("invalid " + key);
+            } catch (RuntimeException e) {
+                throw refused(e, "invalid " + key);
             }
         };
+    }
+
+    /**
+     * What to throw for a value the constructor of a record did not take. Gson wraps that in a plain RuntimeException, whose
+     * message quotes the values and so must not reach a log either.
+     */
+    private static RuntimeException refused(RuntimeException e, String detail) {
+        return e.getClass() == RuntimeException.class ? new BadRequest(detail) : e;
     }
 
     @Override public Object read(byte[] json, Type type) {
@@ -155,6 +179,8 @@ public class GsonCodec implements JsonCodec {
             throw new BadRequest("the body is not UTF-8");
         } catch (IOException | JsonParseException | IllegalStateException | NumberFormatException | java.time.DateTimeException e) {
             throw new BadRequest("invalid JSON body");
+        } catch (RuntimeException e) {
+            throw refused(e, "invalid JSON body");
         }
         if (value == null) throw new BadRequest("a JSON body is required");
         return value;

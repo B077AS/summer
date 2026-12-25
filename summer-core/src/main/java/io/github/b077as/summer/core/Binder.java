@@ -93,7 +93,14 @@ public final class Binder {
             return List.copyOf(out);
         }
         String source = joined == null ? "default" : settings.source(key);
-        if (joined == null) joined = otherwise == null ? "" : settings.resolveText(otherwise);
+        if (joined == null) {
+            try {
+                joined = otherwise == null ? "" : settings.resolveText(otherwise);
+            } catch (Settings.Unresolved e) {
+                problems.add(key + ": " + e.getMessage() + " (default)");
+                return List.of();
+            }
+        }
         if (!joined.isBlank()) for (String part : joined.split(",")) add(out, convert(key, part.strip(), converter, source));
         return List.copyOf(out);
     }

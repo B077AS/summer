@@ -128,7 +128,7 @@ public final class HttpServer implements AutoCloseable {
      */
     void writeBody(Response response, java.io.OutputStream out) throws IOException {
         if (!response.endless()) {
-            response.streamWriter().writeTo(out);
+            try { response.streamWriter().writeTo(out); } finally { Thread.interrupted(); }     // as after a handler
             return;
         }
         Thread self = Thread.currentThread();
@@ -141,7 +141,7 @@ public final class HttpServer implements AutoCloseable {
         } finally {
             synchronized (eventStreams) {
                 eventStreams.remove(self);
-                if (draining) Thread.interrupted();        // ours: the end of the response still has to be written
+                Thread.interrupted();                      // ours or the writer's: the end of the response still has to be written
             }
         }
     }
@@ -205,7 +205,13 @@ public final class HttpServer implements AutoCloseable {
      */
     private void route(SocketChannel ch, int n) {
         TlsConnection secure = null;
+        Swept waiting = new Swept() {                                           // nothing was asked yet: there is nothing to wait for at shutdown
+            @Override public void sweep(long now) { if (draining) closeQuietly(ch); }
+            @Override public void abort() { closeQuietly(ch); }
+        };
+        swept.add(waiting);
         try {
+            if (closed) throw new java.nio.channels.ClosedChannelException();   // close() may have looked through swept before that
             ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
             ch.configureBlocking(true);
             long deadline = System.nanoTime() + cfg.headerTimeoutNanos;
@@ -221,8 +227,10 @@ public final class HttpServer implements AutoCloseable {
                 SocketAddress claimed;
                 try { claimed = ProxyHeader.read(in); }
                 catch (IOException e) {
-                    proxyRefused.increment();
-                    LOG.log(System.Logger.Level.WARNING, "refusing {0}: invalid PROXY header: {1}", peer, e.getMessage());
+                    if (!draining) {
+                        proxyRefused.increment();
+                        LOG.log(System.Logger.Level.WARNING, "refusing {0}: invalid PROXY header: {1}", peer, e.getMessage());
+                    }
                     closeQuietly(ch); connectionClosed(); return;
                 }
                 if (claimed != null) remote = claimed;
@@ -238,6 +246,7 @@ public final class HttpServer implements AutoCloseable {
             ch.socket().setSoTimeout(0);
             if (first == 0x16) {
                 secure = new TlsConnection(this, cfg, ch, new byte[]{(byte) first}, remote);
+                swept.add(secure);                                              // before the other one goes
             } else {
                 ch.configureBlocking(false);
                 loops[Math.floorMod(n, loops.length)].add(ch, new byte[]{(byte) first}, remote);
@@ -246,6 +255,8 @@ public final class HttpServer implements AutoCloseable {
             closeQuietly(ch);
             connectionClosed();
             return;
+        } finally {
+            swept.remove(waiting);
         }
         if (secure != null) secure.run();                                     // closes and counts for itself
     }
@@ -295,8 +306,7 @@ public final class HttpServer implements AutoCloseable {
             } finally {
                 if (sweeping != null) swept.remove(sweeping);
                 closeQuietly(ch);
-                notifyClosed(remote);
-                connectionClosed();
+                try { notifyClosed(remote); } finally { connectionClosed(); }
             }
         });
     }
@@ -327,8 +337,7 @@ public final class HttpServer implements AutoCloseable {
             } finally {
                 swept.remove(session);
                 closeQuietly(ch);
-                notifyClosed(remote);
-                connectionClosed();
+                try { notifyClosed(remote); } finally { connectionClosed(); }
             }
         });
     }
@@ -391,8 +400,8 @@ public final class HttpServer implements AutoCloseable {
         synchronized (eventStreams) { eventStreams.forEach(Thread::interrupt); }
         try { serverChannel.close(); } catch (IOException ignored) { }
         for (EventLoop l : loops) l.wakeup();
-        long deadline = System.nanoTime() + cfg.shutdownGrace.toNanos();
-        while (connections.get() > 0 && System.nanoTime() < deadline) {
+        long start = System.nanoTime();
+        while (connections.get() > 0 && System.nanoTime() - start < cfg.shutdownGraceNanos) {
             try { Thread.sleep(20); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
         closed = true;

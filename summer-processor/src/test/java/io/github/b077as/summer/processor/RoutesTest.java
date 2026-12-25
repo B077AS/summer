@@ -59,6 +59,17 @@ class RoutesTest {
         }
     }
 
+    @Test void aPrefixMayEndInASlash() throws Exception {
+        Compile c = compile("@Controller(\"/api/\") public class Api { @Get(\"/x\") String x() { return \"x\"; } @Get(\"y\") String y() { return \"y\"; }"
+                + " @Get String all() { return \"all\"; } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals("x", InProcess.get("/api/x").send(h).text());
+            assertEquals("y", InProcess.get("/api/y").send(h).text());
+            assertEquals("all", InProcess.get("/api/").send(h).text());
+        }
+    }
+
     @Test void clientMistakesGetAStatusAndNothingInternal() throws Exception {
         Compile c = compile(API).expectSuccess();
         try (Container app = c.app("t.MainWiring").start()) {
@@ -130,6 +141,23 @@ class RoutesTest {
             assertEquals(400, InProcess.get("/bad/x").send(h).status());
             assertEquals(404, InProcess.get("/nothing").send(h).status());
             assertEquals(405, InProcess.post("/boom").send(h).status());
+        }
+    }
+
+    @Test void aCatchIsNotAskedAboutItsOwnFailure() throws Exception {
+        Compile c = compile("@Controller public class Api { private int calls;"
+                + " @Get(\"/calls\") String calls() { return calls + \"\"; }"
+                + " @Get(\"/boom\") String boom() { throw new IllegalStateException(\"bug\"); }"
+                + " @Get(\"/other\") String other() { throw new IllegalArgumentException(\"bug\"); }"
+                + " @Catch NotFound again(IllegalStateException e) { calls++; throw e; }"
+                + " @Catch NotFound another(IllegalArgumentException e) { calls++; throw new UnsupportedOperationException(); }"
+                + " @Catch NotFound last(UnsupportedOperationException e) { return new NotFound(\"last\"); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals(500, InProcess.get("/boom").send(h).status());
+            assertEquals("1", InProcess.get("/calls").send(h).text());
+            assertEquals(404, InProcess.get("/other").send(h).status(), "what it throws can still be caught by another");
+            assertEquals("2", InProcess.get("/calls").send(h).text());
         }
     }
 

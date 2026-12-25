@@ -95,6 +95,16 @@ class ConfigTest {
         assertTrue(out.endsWith("shop 9 from-profile"), out);
     }
 
+    @Test void aDefaultOnTheFieldOfAClassWithSettersCounts() throws Exception {
+        Compile c = new Compile(dir).sources("t", "@App public class Main { }",
+                "@Config(\"x\") public class Cfg { @Default(\"5\") private int size; private int plain = 7; public void setSize(int s) { size = s; }"
+                        + " public void setPlain(int p) { plain = p; } public String show() { return size + \" \" + plain; } }",
+                "@Component public class Report implements java.util.function.Supplier<String> { final Cfg c; public Report(Cfg c) { this.c = c; }"
+                        + " public String get() { return c.show(); } }").expectSuccess();
+        assertEquals("5 7", report(c, c.app("t.MainWiring")));
+        assertEquals("6 7", report(c, c.app("t.MainWiring").property("x.size", "6")));
+    }
+
     @Test void reportsEveryProblemAtOnceWithoutValues() throws Exception {
         Compile c = compile();
         c.resource("application.properties", """

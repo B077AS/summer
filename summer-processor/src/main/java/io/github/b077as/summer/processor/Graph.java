@@ -59,6 +59,8 @@ final class Graph {
     final List<Node> ordered = new ArrayList<>();
     final List<Node.Value> values = new ArrayList<>();
     private final Map<TypeElement, Node> configNodes = new HashMap<>();
+    /** Types beside the components that the wiring is written from: it is out of date when one changes. */
+    final Set<TypeElement> read = new LinkedHashSet<>();
     private boolean failed;
 
     Graph(ProcessingEnvironment env, TypeElement app) {
@@ -143,6 +145,7 @@ final class Graph {
             return;
         }
         if (!presentOnClassPath(t)) return;
+        if (module && t.getAnnotation(PerRequest.class) != null) error(t, "a @Module is a singleton: put @PerRequest on its @Provide methods");
 
         List<ExecutableElement> provides = ElementFilter.methodsIn(t.getEnclosedElements()).stream()
                 .filter(m -> m.getAnnotation(Provide.class) != null).toList();
@@ -274,6 +277,10 @@ final class Graph {
         if (!presentOnClassPath(m)) return;
         TypeElement type = (TypeElement) ((DeclaredType) returns).asElement();
         if (!visible(type, m)) return;
+        if (type.getAnnotation(Config.class) != null) {
+            error(m, type.getSimpleName() + " is a @Config type, so it is bound from properties and this method would never be called");
+            return;
+        }
         Provide provide = m.getAnnotation(Provide.class);
         Node b = new Node();
         b.kind = Node.Kind.PROVIDE;
@@ -316,16 +323,16 @@ final class Graph {
         }
         if (when.property().isEmpty() && !when.is().isEmpty()) error(e, "@When(is = ...) needs property = ...");
         List<TypeMirror> missing = classValues(e, "When", "missing");
-        if (!missing.isEmpty()) b.missing = missing.getFirst();
+        b.missing.addAll(missing);
     }
 
     /** A {@code missing = X.class} default steps aside when anything else provides X. */
     private void applyMissing() {
         List<Node> dropped = new ArrayList<>();
         for (Node fallback : components) {
-            if (fallback.missing == null) continue;
             for (Node other : components) {
-                if (other == fallback || other.missing != null || !types.isAssignable(other.type, types.erasure(fallback.missing))) continue;
+                if (other == fallback || !other.missing.isEmpty()
+                        || fallback.missing.stream().noneMatch(x -> types.isAssignable(other.type, types.erasure(x)))) continue;
                 if (!other.conditions.isEmpty()) {
                     error(fallback.element, "@When(missing = ...) is decided at build time, but " + other.describe()
                             + " only exists under a startup condition");
@@ -396,8 +403,7 @@ final class Graph {
 
     private void lifecycle(Node b, TypeElement type) {
         Set<String> seen = new LinkedHashSet<>();
-        TypeElement t = type;
-        while (t != null && !t.getQualifiedName().contentEquals("java.lang.Object")) {
+        for (TypeElement t : lineage(type)) {
             for (ExecutableElement m : ElementFilter.methodsIn(t.getEnclosedElements())) {
                 boolean start = m.getAnnotation(Start.class) != null;
                 boolean stop = m.getAnnotation(Stop.class) != null;
@@ -422,9 +428,22 @@ final class Graph {
                 else if (start && b.scope == Node.Scope.REQUEST) error(m, "@Start is not called on per-request components: use the constructor");
                 else (start ? b.starts : b.stops).add(m);
             }
-            TypeMirror parent = t.getSuperclass();
-            t = parent.getKind() == TypeKind.DECLARED ? (TypeElement) ((DeclaredType) parent).asElement() : null;
         }
+    }
+
+    /** The type, its superclasses without {@code Object}, then every interface they have. */
+    static List<TypeElement> lineage(TypeElement type) {
+        List<TypeElement> out = new ArrayList<>();
+        for (TypeElement t = type; t != null && !t.getQualifiedName().contentEquals("java.lang.Object"); ) {
+            out.add(t);
+            t = t.getSuperclass() instanceof DeclaredType parent ? (TypeElement) parent.asElement() : null;
+        }
+        for (int i = 0; i < out.size(); i++) {
+            for (TypeMirror t : out.get(i).getInterfaces()) {
+                if (t instanceof DeclaredType d && d.asElement() instanceof TypeElement e && !out.contains(e)) out.add(e);
+            }
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------ visibility
@@ -449,7 +468,17 @@ final class Graph {
         return false;
     }
 
+    /** The generated code passes on an {@code Exception}, not a {@code Throwable}. */
+    boolean throwsMore(ExecutableElement m) {
+        return m.getThrownTypes().stream().anyMatch(x -> List.of("java.lang.Exception", "java.lang.Error").stream()
+                .noneMatch(known -> types.isAssignable(x, elements.getTypeElement(known).asType())));
+    }
+
     private boolean accessible(Element member, Element at, String what) {
+        if (member instanceof ExecutableElement m && throwsMore(m)) {
+            error(at, "the " + what + " " + member + " cannot throw Throwable: say Exception");
+            return false;
+        }
         if (!member.getModifiers().contains(Modifier.PRIVATE) && (member.getModifiers().contains(Modifier.PUBLIC) || samePackage(member))) return true;
         error(at, "the " + what + " " + member + " is not visible from " + app.getSimpleName() + "Wiring: make it public");
         return false;
@@ -1030,6 +1059,10 @@ final class Graph {
             if (b == to) return true;
             if (!seen.add(b)) continue;
             if (b.module != null) todo.add(b.module);
+            if (b.server != null) todo.add(b.server);
+            todo.addAll(b.controllers);
+            todo.addAll(b.before);
+            todo.addAll(b.resolvers.values());
             for (Node.Dep d : b.deps) todo.addAll(d.resolved);
         }
         return false;

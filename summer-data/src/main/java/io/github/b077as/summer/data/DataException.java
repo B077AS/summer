@@ -53,7 +53,7 @@ public class DataException extends RuntimeException {
     }
 
     /** A batch's own message has the values in it; what the database said is behind it. */
-    private static SQLException behind(SQLException e) {
+    static SQLException behind(SQLException e) {
         if (!(e instanceof BatchUpdateException)) return e;
         return e.getNextException() != null ? e.getNextException() : e.getCause() instanceof SQLException why ? why : e;
     }

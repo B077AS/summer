@@ -49,17 +49,21 @@ final class LostWakeups {
 
     private static void tick() {
         while (true) {
-            if (ACTIVE.isEmpty()) LockSupport.park();
-            LockSupport.parkNanos(EVERY_NANOS);
-            for (LostWakeups connection : ACTIVE) {
-                Thread writing = connection.writer;
-                if (writing != null) {
-                    LockSupport.unpark(writing);
-                } else {
-                    ACTIVE.remove(connection);
-                    if (connection.writer != null) ACTIVE.add(connection);     // a write began meanwhile
+            try {
+                if (ACTIVE.isEmpty()) LockSupport.park();
+                LockSupport.parkNanos(EVERY_NANOS);
+                for (LostWakeups connection : ACTIVE) {
+                    Thread writing = connection.writer;
+                    if (writing != null) {
+                        LockSupport.unpark(writing);
+                    } else {
+                        ACTIVE.remove(connection);
+                        if (connection.writer != null) ACTIVE.add(connection);     // a write began meanwhile
+                    }
+                    LockSupport.unpark(connection.reader);
                 }
-                LockSupport.unpark(connection.reader);
+            } catch (Throwable e) {
+                // out of memory, say: without this thread connections would hang, so it goes on
             }
         }
     }

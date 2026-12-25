@@ -190,6 +190,78 @@ class PagesTest {
         rejected("Class<?> type", "{type}", "cannot print a Class");
     }
 
+    /** Two directives on one element of which only one was carried out: the other's condition was forgotten without a word. */
+    @Test void noConditionIsSilentlyLeftOut() throws Exception {
+        rejected("Color c, boolean ok", "<div sm-match=\"c\"><b sm-case=\"RED\" sm-if=\"ok\">secret</b><b sm-else>x</b></div>", "sm-case and sm-if on one element");
+        rejected("Color c, boolean ok", "<div sm-match=\"c\"><b sm-case=\"RED\">x</b><b sm-else sm-if=\"ok\">secret</b></div>", "sm-else and sm-if on one element");
+        rejected("Color c, List<String> l", "<div sm-match=\"c\"><b sm-case=\"RED\" sm-each=\"x : l\">secret</b><b sm-else>x</b></div>", "sm-case and sm-each");
+        rejected("List<String> l, boolean ok", "<p sm-each=\"x : l\">{x}</p><p sm-empty sm-if=\"ok\">secret</p>", "sm-empty and sm-if on one element");
+        rejected("List<String> l, boolean ok", "<p sm-if=\"ok\">a</p><p sm-else sm-each=\"x : l\">secret</p>", "sm-else and sm-each on one element");
+        rejected("boolean ok", "<p SM-IF=\"ok\">secret</p>", "unknown attribute SM-IF");
+        assertEquals("<div></div>", demo("Color c, boolean ok", "<div sm-match=\"c\"><block sm-else><b sm-if=\"ok\">secret</b></block></div>", null, false));
+    }
+
+    @Test void aMissingValueDoesNotMakeALinkLeaveTheSite() throws Exception {
+        String template = "<a href=\"/{a}/{b}\">x</a><form action=\"/{a}{b}/{b}\"></form><script src=\"/{a}/{b}.js\"></script>";
+        assertEquals("<a href=\"/evil.com\">x</a><form action=\"/evil.com/evil.com\"></form><script src=\"/evil.com.js\"></script>",
+                demo("String a, String b", template, null, "evil.com"));
+        assertEquals("<a href=\"/c/d\">x</a><form action=\"/cd/d\"></form><script src=\"/c/d.js\"></script>", demo("String a, String b", template, "c", "d"));
+        for (String address : List.of("//{a}/x.js", "https://{a}/x.js", "HTTPS://cdn.{a}", "https://{a}:8080/x.js")) {
+            rejected("String a", "<script src=\"" + address + "\"></script>", "starts with a fixed path");
+        }
+        rejected("String a", "<base href=\"//{a}/\">", "starts with a fixed path");
+        assertEquals("<script src=\"https://cdn.example.com/a.js\"></script>", demo("String a", "<script src=\"https://cdn.example.com/{a}.js\"></script>", "a"));
+    }
+
+    @Test void aComponentGetsTextAndMayHoldItsOwnKind() throws Exception {
+        String box = "<params title=\"\"/><div title=\"{title}\"><slot/></div>";
+        Compile c = compile(Map.of("demo", "<sm-box title=\"&#233; &#xE9; {name} &amp;lt; &nbsp;&apos;\"><sm-box>{name}</sm-box></sm-box>", "components/box", box),
+                "@View(\"demo\") public record Demo(String name) { }").expectSuccess();
+        assertEquals("<div title=\"\u00e9 \u00e9 a &amp;lt; \u00a0&#39;\"><div title=\"\">a</div></div>", html(c, "Demo", "a"));
+        Compile named = compile(Map.of("demo", "<sm-box title=\"Caf&eacute;\"/>", "components/box", box), "@View(\"demo\") public record Demo(String name) { }");
+        assertTrue(!named.ok && named.errors().contains("instead of &eacute;"), named.errors());
+        for (var recursive : List.of(Map.of("demo", "<sm-box/>", "components/box", "<sm-box/>"),
+                Map.of("demo", "<sm-a/>", "components/a", "<sm-box><sm-a/></sm-box>", "components/box", box))) {
+            Compile r = compile(recursive, "@View(\"demo\") public record Demo(String name) { }");
+            assertTrue(!r.ok && r.errors().contains("a component includes itself"), r.errors());
+        }
+    }
+
+    @Test void numbersWithoutAnEndAndValuesOfOtherKindsAreNoError() throws Exception {
+        assertEquals("true|false|||false|true", demo("double a, double b, java.math.BigDecimal d", "{a / b > 1}|{a / b < 1}|{d + a / b}|{d * (b / b)}|{b / b == b / b}|{a / b == a / b}",
+                1.0, 0.0, new java.math.BigDecimal("2")));
+        assertEquals("|", demo("Double r, String[] none", "<b sm-if=\"r > 1 or r <= 1\">x</b>|<b sm-if=\"none\">x</b>", Double.NaN, new String[0]));
+        rejected("java.time.LocalDate d", "{d > '2024-01-01'}", "two values of the same kind");
+        rejected("java.time.LocalDate d, java.time.LocalDateTime t", "{d < t}", "two values of the same kind");
+        assertEquals("true|true", demo("java.time.LocalDate d, java.time.LocalDate e, String s", "{d < e}|{s < 'b'}",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 2), "a"));
+    }
+
+    @Test void aPathToAHiddenFieldIsNotSentEither() throws Exception {
+        for (String field : List.of("passwordHash", "token", "own")) {
+            Compile c = compile(Map.of("demo", "<script>\n// @page row." + field + "\nconst x = '';\n</script>"),
+                    "public interface Account { @io.github.b077as.json.annotation.JsonIgnore String token(); }",
+                    "public record Row(String passwordHash, String token, @io.github.b077as.json.annotation.JsonIgnore String own) implements Account { }",
+                    "@View(\"demo\") public record Demo(Row row) { }");
+            assertTrue(!c.ok && c.errors().contains("templates/demo.html:2: // @page: row." + field + " is hidden from JSON"), c.errors());
+        }
+        Compile bean = compile(Map.of("demo", "<script>\n// @page bean.pin\nconst x = '';\n</script>"),
+                "public class Bean { @io.github.b077as.json.annotation.JsonIgnore public String getPin() { return \"\"; } }",
+                "@View(\"demo\") public record Demo(Bean bean) { }");
+        assertTrue(!bean.ok && bean.errors().contains("is hidden from JSON"), bean.errors());
+    }
+
+    /** An e-mail written by a job has no request to take the zone from. */
+    @Test void aPageOutsideARequestIsInTheSameTimeZone() throws Exception {
+        Compile c = compile(Map.of("demo", "{at | time:'HH:mm'}"), "@View(\"demo\") public record Demo(java.time.Instant at) { }").expectSuccess();
+        Object page = c.type("t.Demo").getDeclaredConstructors()[0].newInstance(java.time.Instant.parse("2026-01-01T12:00:00Z"));
+        for (String[] zone : new String[][] {{"Asia/Tokyo", "21:00"}, {"America/New_York", "07:00"}}) {
+            try (Container app = c.app("t.MainWiring").property("pages.zone", zone[0]).start()) {
+                assertEquals(zone[1], app.get(io.github.b077as.summer.core.PageRenderer.class).html(page, java.util.Locale.ENGLISH).strip());
+            }
+        }
+    }
+
     /** What the compiler cannot tell is looked at when the page is written. */
     @Test void noWholeObjectIsPrinted() throws Exception {
         Compile c = compile(Map.of("demo", "{thing or 'none'}"), "public record Account(String name, String passwordHash) { }",

@@ -211,6 +211,35 @@ class TlsTest {
             assertEquals("https://example.com:8443/a/b?x=1", r.header("location"));
             assertEquals("no-store", r.header("cache-control"));
         }
+        try (Raw c = new Raw(s.port())) {                                // as a proxy asks
+            Raw.Resp r = c.send("GET http://example.com/a?x=1 HTTP/1.1\r\nHost: example.com\r\n\r\n").read();
+            assertEquals("https://example.com/a?x=1", r.header("location"));
+        }
+    }
+
+    @Test void aRefusalAfterASocketIsWhatHttp2AnswersToo() throws Exception {
+        HttpServer s = start(x -> {
+            x.response().webSocket(new SocketHandler() { });
+            if (x.request().rawPath().equals("/refused")) x.response().status(403).text("no");
+        }, basic());
+        try (HttpClient client = HttpClient.newBuilder().sslContext(certs.client(null)).version(HttpClient.Version.HTTP_2).build()) {
+            for (String path : new String[] {"/refused", "/socket"}) {
+                HttpResponse<String> r = client.send(HttpRequest.newBuilder(URI.create("https://localhost:" + s.port() + path)).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(HttpClient.Version.HTTP_2, r.version());
+                assertEquals(path.equals("/refused") ? 403 : 426, r.statusCode());
+            }
+        }
+    }
+
+    @Test void aHandlerThatLeavesItsThreadInterruptedIsAnsweredAllTheSame() throws Exception {
+        HttpServer s = start(x -> {
+            Thread.currentThread().interrupt();
+            x.response().text("x");
+        }, basic());
+        try (Raw c = Raw.tls(s.port(), certs.client(null), "localhost")) {
+            for (int i = 0; i < 2; i++) assertEquals("x", c.send(Raw.get("/")).read().text());
+        }
     }
 
     @Test void plaintextPolicyRejectAndRedirectWithoutAHost() throws Exception {
@@ -364,8 +393,52 @@ class TlsTest {
         assertEquals("CN=localhost", servedSubject(s.port(), "a.b.wild.test"), "a wildcard does not cover two labels");
     }
 
-    private String servedSubject(int port, String sni) throws Exception {
-        try (Raw c = Raw.tls(port, TestCerts.trustAll(), sni)) {
+    /** The JDK asks for a certificate of one kind of key after another, and took the first answer it got. */
+    @Test void theCertificateFollowsTheSniNameWhateverItsKindOfKey() throws Exception {
+        certs.rsaKeypair("rsa", "CN=rsa.test", "dns:rsa.test");
+        TlsConfig.Builder ecFirst = TlsConfig.builder().keyStore(certs.file("server.p12"), TestCerts.PW).keyStore(certs.file("rsa.p12"), TestCerts.PW);
+        TlsConfig.Builder rsaFirst = TlsConfig.builder().keyStore(certs.file("rsa.p12"), TestCerts.PW).keyStore(certs.file("server.p12"), TestCerts.PW);
+        HttpServer ec = start(WHO, ecFirst.build()), rsa = start(WHO, rsaFirst.build());
+        for (String version : new String[] {"TLSv1.3", "TLSv1.2"}) {
+            for (HttpServer s : new HttpServer[] {ec, rsa}) {
+                assertEquals("CN=rsa.test", servedSubject(s.port(), "rsa.test", version), version);
+                assertEquals("CN=localhost", servedSubject(s.port(), "localhost", version), version);
+            }
+            assertEquals("CN=localhost", servedSubject(ec.port(), "unknown.example", version), "the default is the first");
+            assertEquals("CN=rsa.test", servedSubject(rsa.port(), "unknown.example", version), "the default is the first");
+            assertEquals("CN=rsa.test", servedSubject(rsa.port(), null, version), "also without a name");
+        }
+    }
+
+    /** One site with a certificate of each kind: a client that can only use the second still gets it. */
+    @Test void aSiteMayHaveACertificateForEachKindOfKey() throws Exception {
+        certs.rsaKeypair("server-rsa", "CN=localhost,O=RSA", "dns:localhost,ip:127.0.0.1");
+        HttpServer s = start(WHO, TlsConfig.builder().keyStore(certs.file("server-rsa.p12"), TestCerts.PW).keyStore(certs.file("server.p12"), TestCerts.PW).build());
+        for (String sni : new String[] {"localhost", null}) {
+            for (String suite : new String[] {"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"}) {
+                try (SSLSocket c = (SSLSocket) TestCerts.trustAll().getSocketFactory().createSocket("127.0.0.1", s.port())) {
+                    var p = c.getSSLParameters();
+                    if (sni != null) p.setServerNames(List.of(new javax.net.ssl.SNIHostName(sni)));
+                    p.setProtocols(new String[] {"TLSv1.2"});
+                    p.setCipherSuites(new String[] {suite});
+                    c.setSSLParameters(p);
+                    c.startHandshake();
+                    assertEquals(suite, c.getSession().getCipherSuite(), "name " + sni);
+                }
+            }
+        }
+    }
+
+    @Test void theDefaultCertificateMayHaveNamesOfAnyKind() throws Exception {
+        certs.otherNameKeypair("domain");
+        HttpServer s = start(WHO, TlsConfig.builder().keyStore(certs.file("domain.p12"), TestCerts.PW).keyStore(certs.file("other.p12"), TestCerts.PW).build());
+        for (String sni : new String[] {null, "localhost", "unknown.test"}) {
+            assertTrue(servedSubject(s.port(), sni, "TLSv1.3").contains("O=Domain"), "name " + sni);
+        }
+    }
+
+    private String servedSubject(int port, String sni, String... protocols) throws Exception {
+        try (Raw c = Raw.tls(port, TestCerts.trustAll(), sni, protocols)) {
             return ((java.security.cert.X509Certificate) ((SSLSocket) c.socket).getSession().getPeerCertificates()[0]).getSubjectX500Principal().getName();
         }
     }
@@ -401,6 +474,29 @@ class TlsTest {
         assertFalse(s.reloadTls(), "a broken file must not replace the working context");
         assertEquals("CN=other.test", servedSubject(s.port(), "localhost"), "still serving the last good certificate");
         assertFalse(s.reloadTls(), "and the same broken file is not retried every tick");
+    }
+
+    /** Certificate and key are two files, written one after the other: between them there is no pair to serve. */
+    @Test void aCertificateWithoutItsKeyKeepsTheOldOne() throws Exception {
+        Path cert = dir.resolve("half.pem"), key = dir.resolve("half-key.pem");
+        Files.copy(certs.file("server.pem"), cert, StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(certs.file("server-key.pem"), key, StandardCopyOption.REPLACE_EXISTING);
+        HttpServer s = start(WHO, TlsConfig.builder().pem(cert, key).reloadInterval(Duration.ZERO).build());
+        Files.copy(certs.file("other.pem"), cert, StandardCopyOption.REPLACE_EXISTING);
+        Files.setLastModifiedTime(cert, FileTime.fromMillis(System.currentTimeMillis() + 5000));
+        assertFalse(s.reloadTls());
+        assertEquals("CN=localhost", servedSubject(s.port(), "localhost"));
+        Files.copy(certs.file("other-key.pem"), key, StandardCopyOption.REPLACE_EXISTING);
+        Files.setLastModifiedTime(key, FileTime.fromMillis(System.currentTimeMillis() + 5000));
+        assertTrue(s.reloadTls());
+        assertEquals("CN=other.test", servedSubject(s.port(), "localhost"));
+
+        IOException atStart = assertThrows(IOException.class, () -> start(WHO, TlsConfig.builder().pem(certs.file("server.pem"), certs.file("other-key.pem")).build()));
+        assertTrue(atStart.getMessage().contains("is not the key"), atStart.getMessage());
+        certs.rsaKeypair("pair", "CN=pair", "dns:pair");
+        certs.writePem("pair", "pair.pem", "pair-key.pem");
+        assertThrows(IOException.class, () -> start(WHO, TlsConfig.builder().pem(certs.file("server.pem"), certs.file("pair-key.pem")).build()));
+        start(WHO, TlsConfig.builder().pem(certs.file("pair.pem"), certs.file("pair-key.pem")).build());
     }
 
     @Test void theSweeperReloadsOnItsOwnWhenAnIntervalIsConfigured() throws Exception {
@@ -467,6 +563,57 @@ class TlsTest {
             assertTrue(s.timeouts() >= 1);
             while (s.activeConnections() > 0 && System.nanoTime() < end) Thread.sleep(50);
             assertEquals(0, s.activeConnections());
+        }
+    }
+
+    /** In TLS 1.2 the JDK waits for the client's close_notify, and a client that owed it kept its connection for ever. */
+    @Test void aClientThatDoesNotSayGoodbyeIsCutOff() throws Exception {
+        HttpServer s = start(WHO, basic(), b -> b.writeTimeout(Duration.ofMillis(500)));
+        for (String version : new String[] {"TLSv1.2", "TLSv1.3"}) {
+            try (Raw c = Raw.tls(s.port(), certs.client(null), "localhost", version)) {
+                assertEquals(200, c.send("GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n").read().status());
+                for (int i = 0; i < 60 && s.activeConnections() > 0; i++) Thread.sleep(50);
+                assertEquals(0, s.activeConnections(), version);
+            }
+        }
+    }
+
+    @Test void continueWaitsForTheResponsesBeforeIt() throws Exception {
+        HttpServer s = start(ECHO, basic());
+        try (Raw c = Raw.tls(s.port(), certs.client(null), "localhost")) {
+            c.send(Raw.get("/first") + "POST /second HTTP/1.1\r\nHost: t\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n");
+            assertEquals("GET /first body=0", c.read().text());
+            assertEquals("POST /second body=1", c.send("x").read().text());
+        }
+    }
+
+    /** Closing at once would reset the connection, and the client would see that instead of the 413. */
+    @Test void aClientBusyUploadingStillGetsTheRefusalOverTls() throws Exception {
+        HttpServer s = start(ECHO, basic());
+        for (String version : new String[] {"TLSv1.3", "TLSv1.2"}) {
+            try (Raw c = Raw.tls(s.port(), certs.client(null), "localhost", version)) {
+                c.send("POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 20000000\r\n\r\n");
+                for (int i = 0; i < 200; i++) c.send(new byte[100_000]);       // it looks for an answer only after all this
+                assertEquals(413, c.read().status(), version);
+            }
+            try (Raw c = Raw.tls(s.port(), certs.client(null), "localhost", version)) {
+                assertEquals(400, c.send("nonsense\r\n\r\n").read().status());
+                for (int i = 0; i < 100 && s.activeConnections() > 0; i++) Thread.sleep(50);
+                assertEquals(0, s.activeConnections(), version + ": it does not wait for ever for the client to close");
+            }
+        }
+    }
+
+    @Test void aClientThatKeepsReadingMayTakeLongerThanTheWriteTimeoutOverTls() throws Exception {
+        byte[] big = new byte[20_000_000];
+        HttpServer s = start(x -> x.response().body(big), basic(), b -> b.writeTimeout(Duration.ofMillis(700)));
+        try (Raw c = Raw.tls(s.port(), certs.client(null), "localhost")) {
+            c.send(Raw.get("/big")).readHead();
+            byte[] part = new byte[1_000_000];
+            for (int i = 0; i < 20; i++) {
+                assertEquals(part.length, c.stream().readNBytes(part, 0, part.length), "part " + i);
+                Thread.sleep(100);
+            }
         }
     }
 

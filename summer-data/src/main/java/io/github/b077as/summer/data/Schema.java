@@ -387,15 +387,22 @@ final class Schema {
         Map<String, Set<String>> out = new LinkedHashMap<>();
         String schema = c.getSchema();
         try (ResultSet tables = meta.getTables(c.getCatalog(), schema, "%", new String[] {"TABLE", "BASE TABLE"})) {
-            while (tables.next()) out.put(tables.getString("TABLE_NAME").toLowerCase(Locale.ROOT), new LinkedHashSet<>());
+            while (tables.next()) if (in(tables, schema)) out.put(tables.getString("TABLE_NAME").toLowerCase(Locale.ROOT), new LinkedHashSet<>());
         }
         try (ResultSet columns = meta.getColumns(c.getCatalog(), schema, "%", "%")) {
             while (columns.next()) {
+                if (!in(columns, schema)) continue;
                 Set<String> of = out.get(columns.getString("TABLE_NAME").toLowerCase(Locale.ROOT));
                 if (of != null) of.add(columns.getString("COLUMN_NAME").toLowerCase(Locale.ROOT));
             }
         }
         return out;
+    }
+
+    /** The driver takes the schema for a pattern, in which {@code _} is any character. */
+    private static boolean in(ResultSet described, String schema) throws SQLException {
+        String theirs = described.getString("TABLE_SCHEM");
+        return schema == null || theirs == null || theirs.equals(schema);
     }
 
     private static long count(Connection c, String sql) throws SQLException {
@@ -646,7 +653,10 @@ final class Schema {
                 if (!done) c.rollback();
                 c.setAutoCommit(true);
             }
-            if (sqlite) execute(c, "pragma foreign_keys = on");
+            if (sqlite) {
+                execute(c, "pragma legacy_alter_table = off");
+                execute(c, "pragma foreign_keys = on");
+            }
         }
     }
 
@@ -951,7 +961,7 @@ final class Schema {
             refused.add(t.name + " was not made by Summer and SQLite would have to rebuild it: write a change file");
             return;
         }
-        rebuild(c, t, columns, renamedColumns, renamedConstants, afterChanges ? last : first);
+        rebuild(c, t, old, columns, renamedColumns, renamedConstants, afterChanges ? last : first);
     }
 
     /** The name the table has now, before any statement of this run. */
@@ -973,7 +983,7 @@ final class Schema {
     private static int length(String type) { return Integer.parseInt(type.substring(type.indexOf('(') + 1, type.indexOf(')'))); }
 
     /** SQLite alters very little: a new table, the rows copied over, the old one dropped. */
-    private void rebuild(Connection c, Table t, Set<String> columns, Map<String, String> renamedColumns,
+    private void rebuild(Connection c, Table t, Table old, Set<String> columns, Map<String, String> renamedColumns,
                          Map<String, Map<String, String>> renamedConstants, List<Step> to) throws SQLException {
         rebuilt = true;
         // columns somebody added by hand come along as they are
@@ -987,9 +997,30 @@ final class Schema {
             while (r.next()) {
                 String name = r.getString("name").toLowerCase(Locale.ROOT);
                 if (made.columns.containsKey(name) || renamedColumns.containsValue(name)) continue;
-                if (drop && t.owned) continue;
-                made.columns.put(name, new Column(name, r.getString("type"), false, r.getString("dflt_value"), List.of(), true));
+                if (drop && old.columns.containsKey(name)) continue;
+                String otherwise = r.getString("dflt_value");       // an expression comes without the brackets it needs
+                made.columns.put(name, new Column(name, r.getString("type"), false, otherwise == null ? null : "(" + otherwise + ")", List.of(), true));
             }
+        }
+        // so do the indexes and triggers of others, which go with the old table
+        List<String> theirs = new ArrayList<>();
+        String now = currentName(t.name);
+        try (PreparedStatement s = c.prepareStatement("select name, sql from sqlite_master where type in ('index', 'trigger') and sql is not null and lower(tbl_name) = ?")) {
+            s.setString(1, now);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) {
+                    String sql = r.getString(2);
+                    if (old.indexes.containsKey(r.getString(1)) || t.indexes.containsKey(r.getString(1))) continue;
+                    if (old.columns.keySet().stream().anyMatch(x -> !made.columns.containsKey(x) && !renamedColumns.containsValue(x) && mentions(sql, x))) continue;
+                    String renamed = renamed(sql, now, t.name);
+                    for (var column : renamedColumns.entrySet()) renamed = renamed(renamed, column.getValue(), column.getKey());
+                    theirs.add(renamed);
+                }
+            }
+        }
+        if (to == last) {       // and the indexes that a change file makes before that
+            Pattern index = Pattern.compile("(?is)create\\s+(unique\\s+)?index\\b.*?\\bon\\s+[\"`]?" + Pattern.quote(t.name) + "\\b.*");
+            for (String sql : data) if (index.matcher(sql).matches()) theirs.add(sql);
         }
         List<String> into = new ArrayList<>();
         List<String> from = new ArrayList<>();
@@ -1011,8 +1042,19 @@ final class Schema {
         to.add(on(t.name, create(made, next)));
         to.add(on(t.name, "insert into " + q(next) + " (" + String.join(", ", into) + ") select " + String.join(", ", from) + " from " + q(t.name)));
         to.add(on(t.name, "drop table " + q(t.name)));
+        // or a view that reads the table would stop the rename
+        to.add(on(t.name, "pragma legacy_alter_table = on"));
         to.add(on(t.name, "alter table " + q(next) + " rename to " + q(t.name)));
+        to.add(on(t.name, "pragma legacy_alter_table = off"));
+        for (String sql : theirs) to.add(on(t.name, sql));
         t.indexes.values().forEach(i -> last.add(addIndex(t, i)));
+    }
+
+    /** The statement with another name in place of this one, but not inside a text. */
+    private static String renamed(String sql, String from, String to) {
+        if (from.equals(to)) return sql;
+        return Pattern.compile("(?i)'[^']*'|\\b" + Pattern.quote(from) + "\\b").matcher(sql)
+                .replaceAll(m -> java.util.regex.Matcher.quoteReplacement(m.group().startsWith("'") ? m.group() : to));
     }
 
     // ---- change files

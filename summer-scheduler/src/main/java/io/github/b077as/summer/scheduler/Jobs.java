@@ -54,6 +54,8 @@ public class Jobs implements AutoCloseable {
     private static final int DEATHS = 5;
     /** Rows read beyond what is asked for, since some may wait for a lock or go to another instance. */
     private static final int SPARE = 50;
+    /** Whatever {@code scheduler.max-running} allows: what is left over is read in the next look. */
+    private static final int MOST_AT_ONCE = 1000;
     private static final String UNREADABLE = "its schedule cannot be read";
     private static final int LONGEST_SCHEDULE = 500;
     private static final int REMEMBERED = 10_000;
@@ -476,7 +478,7 @@ public class Jobs implements AutoCloseable {
             Instant now = now();
             if (!schedule.toString().equals(draft.schedule) || draft.due == null) {
                 draft.schedule = schedule.toString();
-                draft.due = schedule.first(now, zone);
+                draft.due = first(definition, now);
                 draft.planned = null;
                 draft.attempts = 0;
                 draft.revision++;   // another instance may be running it by the old schedule: the new time stands
@@ -485,6 +487,17 @@ public class Jobs implements AutoCloseable {
             }
             if (options.startup()) draft.requested = true;
         });
+    }
+
+    /** As {@link #next}, without its days off if they cannot be told: that must not keep the application from starting. */
+    private Instant first(Definition definition, Instant now) {
+        try {
+            return definition.schedule().first(now, zone);
+        } catch (RuntimeException e) {
+            if (!(definition.schedule() instanceof Adjusted adjusted)) throw e;
+            LOG.log(Level.ERROR, "the first time of " + definition.name() + " is found without its days off", e);
+            return adjusted.withoutDaysOff().first(now, zone);
+        }
     }
 
     /** With {@link SkipMissed}, moves a time that has passed on to the next one, unless a run is busy with it. */
@@ -498,6 +511,8 @@ public class Jobs implements AutoCloseable {
     /** To the next time by the schedule, without a run. */
     private void moveOn(Definition definition, Draft draft, Instant now) {
         draft.due = upcoming(definition, draft.row(), true, now);
+        draft.owner = null;     // one that died in the run that is skipped
+        draft.leaseUntil = null;
         draft.planned = null;
         draft.attempts = 0;
         draft.revision++;
@@ -590,9 +605,10 @@ public class Jobs implements AutoCloseable {
     void repeat(JobStore given, String name, Object key, String schedule, Object data) {
         String id = key(key);
         String stored = write(data);
-        if (schedule.length() > LONGEST_SCHEDULE) throw new IllegalArgumentException("a schedule is at most " + LONGEST_SCHEDULE + " characters");
+        if (schedule.length() > LONGEST_SCHEDULE) throw tooLong();
         Schedule wanted = Adjusted.bound(Schedule.parse(schedule), daysOff::get);
-        String written = wanted.toString();
+        String written = wanted.toString();     // may be longer: 9:00 is written 09:00
+        if (written.length() > LONGEST_SCHEDULE) throw tooLong();
         ask(given, into -> {
             for (int tries = 0; ; tries++) {
                 Optional<JobRow> row = into.read(name, id);
@@ -611,6 +627,8 @@ public class Jobs implements AutoCloseable {
             }
         });
     }
+
+    private static IllegalArgumentException tooLong() { return new IllegalArgumentException("a schedule is at most " + LONGEST_SCHEDULE + " characters"); }
 
     /** A write that keeps losing is in a transaction that cannot see the winner's row: say so instead of spinning. */
     private static void contended(String name, int tries) {
@@ -763,14 +781,14 @@ public class Jobs implements AutoCloseable {
         active.addAll(definitions.keySet());
         for (JobRow control : store.controls(definitions.keySet())) {
             if (control.paused()) active.remove(control.name());
-            if (control.requested() && control.free(now)) candidates.put(control.name() + "\n", control);
+            if (control.free(now) && (control.requested() || diedBesideTheSchedule(control, now))) candidates.put(control.name() + "\n", control);
         }
         if (free <= 0) return new Pass(List.of(), false, false, false);
         // a backlog waiting for a lock that is held would otherwise fill the batch, and nothing else would get a turn
         Set<String> locked = locked(now);
         List<String> ready = new ArrayList<>(active);
         ready.removeIf(name -> locked.contains(definitions.get(name).options().lockName()));
-        int limit = free + SPARE;
+        int limit = Math.min(free, MOST_AT_ONCE) + SPARE;
         List<JobRow> due = new ArrayList<>();
         // each rank is asked for by itself, so that a long queue of unimportant work cannot hide what is important
         for (int rank : ready.stream().map(this::rank).distinct().sorted(Comparator.reverseOrder()).toList()) {
@@ -825,6 +843,11 @@ public class Jobs implements AutoCloseable {
             missed = true;
         }
         return new Pass(claims, due.size() == limit && (moved || !claims.isEmpty()) && claims.size() < free, missed, moved);
+    }
+
+    /** A run that somebody asked for, on an instance that is gone: the next time by the schedule says nothing of it. */
+    private static boolean diedBesideTheSchedule(JobRow control, Instant now) {
+        return control.owner() != null && control.due() != null && control.due().isAfter(now);
     }
 
     private int rank(String name) { return definitions.get(name).options().rank(); }
@@ -893,7 +916,7 @@ public class Jobs implements AutoCloseable {
         if (!repeats(definition, row)) {
             draft.due = null;
         } else {
-            draft.due = upcoming(definition, row, true, now);
+            draft.due = upcoming(definition, row, false, now);
             draft.planned = null;
             draft.attempts = 0;
         }
@@ -1079,7 +1102,9 @@ public class Jobs implements AutoCloseable {
                 retry = again != null;
                 if (!repeats) {
                     draft.due = again;
-                } else if (!options.overlapping()) {
+                } else if (options.overlapping()) {
+                    draft.attempts = 0;     // the next run is not another try of this one
+                } else {
                     Instant next = upcoming(definition, row, claim.scheduled, now);
                     retry = again != null && next != null && again.isBefore(next);
                     draft.due = retry ? again : next;

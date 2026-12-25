@@ -61,7 +61,8 @@ final class KeySet {
     List<Key> find(String id, String algorithm) {
         Fetched now = current;
         long time = System.nanoTime();
-        if (now == null || time - now.at >= refresh) now = fetch(now, now == null);
+        boolean useless = now == null || time - now.at >= refresh + maxStale;   // too old even while somebody else fetches
+        if (useless || time - now.at >= refresh) now = fetch(now, useless);
         List<Key> found = matching(now, id, algorithm);
         if (found.isEmpty()) {
             now = fetch(now, true);   // perhaps the issuer has a new key

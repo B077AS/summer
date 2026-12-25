@@ -241,6 +241,36 @@ class WebSocketTest {
         }
     }
 
+    /** close() gave a client two seconds for everything that was still on its way. */
+    @Test void whatWasSentBeforeTheCloseArrives() throws Exception {
+        byte[] big = new byte[32 << 20];
+        HttpServer s = HttpServer.start(ServerConfig.builder().port(0).host("127.0.0.1").build(), x -> x.response().webSocket(new SocketHandler() {
+            @Override public void open(WebSocket socket) throws IOException {
+                socket.send(big);
+                socket.close(3000, "");
+            }
+        }));
+        servers.add(s);
+        try (Raw c = new Raw(s.port())) {
+            open(c);
+            Thread.sleep(3_000);
+            assertEquals(10 + big.length, c.stream().readNBytes(10 + big.length).length);
+            assertEquals(3000, closeCode(c.stream()));
+            assertEquals(-1, c.stream().read(), "and then two seconds for the answer");
+        }
+    }
+
+    @Test void oddExtensionsAreJustNotAgreedTo() throws Exception {
+        HttpServer s = start(ServerConfig.builder());
+        for (String offer : new String[] {";", ",", "", ";,;", "permessage-deflate; server_max_window_bits=10", "x; y=;"}) {
+            try (Raw c = new Raw(s.port())) {
+                Raw.Resp head = c.send(upgrade("Sec-WebSocket-Extensions: " + offer + "\r\n")).readHead();
+                assertEquals(101, head.status(), offer);
+                assertEquals(null, head.header("sec-websocket-extensions"), offer);
+            }
+        }
+    }
+
     @Test void silentClientsArePingedThenDropped() throws Exception {
         HttpServer s = start(ServerConfig.builder().idleTimeout(Duration.ofSeconds(1)));
         try (Raw c = new Raw(s.port())) {

@@ -166,6 +166,30 @@ class StartTest {
         assertFalse(stays(c, "close", "--summer.keep-alive=true"));
     }
 
+    /** As when it is told to stop while it is closing already: Java would not wait for that. */
+    @Test void anExitWhileTheApplicationClosesWaitsForIt() throws Exception {
+        Compile c = compile("""
+                @App public class Main {
+                    void main(String[] args) throws Exception {
+                        Container app = Summer.run(args);
+                        Thread.ofPlatform().daemon().start(app::close);
+                        Thread.sleep(300);
+                        System.out.println("main ended");
+                        System.exit(0);
+                    }
+                }
+                """, """
+                @Component public class Slow {
+                    @Stop public void stop() throws Exception {
+                        Thread.sleep(1500);
+                        java.nio.file.Files.writeString(java.nio.file.Path.of("closed.txt"), "");
+                    }
+                }
+                """);
+        assertFalse(stays(c));
+        assertTrue(Files.exists(c.out.resolve("closed.txt")), "cut off");
+    }
+
     @Test void aComponentCanKeepTheProgramUp() throws Exception {
         String reader = "@Component public class Reader { @Start public void start() { Container.keepRunning(); } ";
         assertTrue(stays(compile("@App " + MAIN, reader + "}")));

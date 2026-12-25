@@ -7,8 +7,10 @@ import java.nio.channels.CancelledKeyException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.locks.LockSupport;
 
@@ -25,8 +27,11 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
     private static final int PROGRESS = 16 * 1024;
+    private static final int AT_ONCE = 256 * 1024;
+    private static final long LINGER_NANOS = 2_000_000_000L;
 
-    private record Item(Request request, byte[] errorBytes, boolean closeAfter) {}
+    /** {@code held}: what it has taken from the connection's share. */
+    private record Item(Request request, byte[] errorBytes, boolean closeAfter, long held) {}
 
     private static final AtomicIntegerFieldUpdater<Connection> QUEUED = AtomicIntegerFieldUpdater.newUpdater(Connection.class, "queued");
     private static final AtomicIntegerFieldUpdater<Connection> CLOSED = AtomicIntegerFieldUpdater.newUpdater(Connection.class, "closed");
@@ -40,7 +45,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     SelectionKey key;
     private volatile SocketAddress remote;
 
-    private boolean peerClosed;        // loop thread
+    private volatile boolean peerClosed;
     private int preface;               // loop thread: bytes of the HTTP/2 preface seen at the start, -1 once it is something else
 
     private volatile ConcurrentLinkedQueue<Item> queue;   // created by the (single) producer, the loop thread, on the first request
@@ -48,6 +53,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     private volatile int closed;
     private volatile boolean paused;   // not reading: as much is waiting for the handler as may
     private volatile Thread writer;
+    private volatile long lingerSince; // nanoTime when the last answer was sent and only the client's close is awaited; 0 = not
     volatile long lastActive = System.nanoTime();
 
     /** {@code remoteOverride}: the client address announced by a PROXY header, or null to use the TCP peer. */
@@ -75,6 +81,9 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
 
     // =================================================================== loop thread: input
 
+    /** Loop thread. Nothing once a handler has handed the socket on: reading would then block, and the loop with it. */
+    synchronized int read(ByteBuffer buf) throws IOException { return isClosed() ? 0 : channel.read(buf); }
+
     /** Loop thread: new bytes arrived (they are only valid for the duration of this call). */
     void onData(byte[] data, int off, int end) {
         lastActive = System.nanoTime();
@@ -90,14 +99,14 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         }
         assembler.onData(data, off, end);
         if (queued > 0 && share.held() > cfg.maxBodyBytes && !assembler.isClosing()) {
-            paused = true;
             key.interestOpsAnd(~SelectionKey.OP_READ);
-            if (queued == 0) resume();                             // the handler was done before it could see that
+            paused = true;                                         // only now: a handler that sees it switches reading on again
+            resume();                                              // the handler may have made room before it could see that
         }
     }
 
     /** Reads again if that was stopped and there is room. Any thread. */
-    private void resume() {
+    private synchronized void resume() {
         if (!paused || queued > 0 && share.held() > cfg.maxBodyBytes) return;
         assembler.restartClock();
         paused = false;
@@ -126,8 +135,23 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
 
     @Override public void request(Request r, boolean closeAfter) {
         if (queued >= cfg.maxPipeline) { close(); return; }        // pipeline abuse: a client that queues without reading
-        enqueue(new Item(r, null, closeAfter));
+        long head = queued == 0 ? 0 : headSize(r);                 // a connection may have many of these waiting
+        if (head > 0 && !share.take(head)) {
+            assembler.stop();
+            share.free(r.body().length);
+            rejected(new ParseException(503, "too much request data in memory"));
+            return;
+        }
+        enqueue(new Item(r, null, closeAfter, head + r.body().length));
         server.requests.increment();
+    }
+
+    /** About what the head of a request takes on the heap. */
+    private static long headSize(Request r) {
+        long size = 512 + r.target().length();
+        Headers h = r.headers();
+        for (int i = 0; i < h.size(); i++) size += 96 + h.nameAt(i).length() + h.valueAt(i).length();
+        return size;
     }
 
     @Override public void rejected(ParseException e) {
@@ -135,7 +159,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         server.parseErrors.increment();
         server.notifyRejected(remote(), e);
         try { key.interestOpsAnd(~SelectionKey.OP_READ); } catch (RuntimeException ignored) { }   // stop buffering what an attacker sends
-        enqueue(new Item(null, ResponseWriter.error(e.status), true));
+        enqueue(new Item(null, ResponseWriter.error(e.status), true, 0));
     }
 
     /**
@@ -154,7 +178,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
             case IDLE -> { if (queued == 0 && now - lastActive > cfg.idleTimeoutNanos) close(); }
             case HEAD -> { long s = assembler.phaseStartNanos(); if (s != 0 && now - s > cfg.headerTimeoutNanos) timeout("header"); }
             case BODY -> { if (now - assembler.phaseStartNanos() > cfg.bodyTimeoutNanos) timeout("body"); }
-            case CLOSED -> { }
+            case CLOSED -> { if (lingerSince != 0 && (server.isDraining() || now - lingerSince > LINGER_NANOS)) close(); }
         }
     }
 
@@ -164,7 +188,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         if (queued > 0) {                                            // in its turn, after the responses that are still due
             assembler.stop();
             key.interestOpsAnd(~SelectionKey.OP_READ);
-            enqueue(new Item(null, ResponseWriter.error(408), true));
+            enqueue(new Item(null, ResponseWriter.error(408), true, 0));
             return;
         }
         writeRawQuietly(ResponseWriter.error(408));
@@ -201,13 +225,12 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
             while (true) {
                 Item it = queue.poll();
                 if (it != null && !isClosed()) {
-                    long body = it.request == null ? 0 : it.request.body().length;
-                    boolean ours = share.handOver(body);
+                    boolean ours = share.handOver(it.held);
                     if (paused) resume();
                     try {
                         run(it);
                     } finally {
-                        if (ours) server.memory.free(body);
+                        if (ours) server.memory.free(it.held);
                     }
                 }
                 if (QUEUED.decrementAndGet(this) == 0) break;
@@ -223,10 +246,22 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
 
     private void run(Item it) throws IOException {
         if (it.request == null) {                                    // parser error answer
-            try { write(new ByteBuffer[]{ByteBuffer.wrap(it.errorBytes)}); } finally { close(); }
+            write(new ByteBuffer[]{ByteBuffer.wrap(it.errorBytes)});
+            linger();
             return;
         }
         if (server.sender.handle(it.request, it.closeAfter, this)) close();
+    }
+
+    /**
+     * Says that this was the last answer, and reads on for a moment. Closing while the client still sends would reset the
+     * connection, and a client busy uploading would see that instead of the 413.
+     */
+    private void linger() throws IOException {
+        channel.shutdownOutput();
+        lingerSince = System.nanoTime();
+        key.interestOpsOr(SelectionKey.OP_READ);
+        loop.wakeup();
     }
 
     // ---- ResponseSender.Out
@@ -236,19 +271,41 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
      * so the common case of a small response costs one gathering write and no selector interaction.
      */
     @Override public void write(ByteBuffer[] bufs) throws IOException {
-        long deadline = System.nanoTime() + cfg.writeTimeoutNanos;
+        long moved = 0, deadline = System.nanoTime() + cfg.writeTimeoutNanos;
         while (true) {
             if (isClosed()) throw new ClosedChannelException();
-            channel.write(bufs);
+            long n = writeSome(bufs);
             if (!bufs[bufs.length - 1].hasRemaining()) return;
+            if (n > 0) { moved += n; continue; }
+            if (moved >= PROGRESS && !loop.isCurrentThread()) { moved = 0; deadline = System.nanoTime() + cfg.writeTimeoutNanos; }
             awaitWritable(deadline);
         }
+    }
+
+    /**
+     * Not everything at once: the JDK copies all it is given, whether the socket takes it or not, so a large body would be
+     * copied again for every piece that a slow client reads.
+     */
+    private long writeSome(ByteBuffer[] bufs) throws IOException {
+        int room = AT_ONCE;
+        for (int i = 0; i < bufs.length; i++) {
+            ByteBuffer b = bufs[i];
+            if (b.remaining() > room) {
+                int end = b.limit();
+                b.limit(b.position() + room);
+                try { return channel.write(bufs, 0, i + 1); } finally { b.limit(end); }
+            }
+            room -= b.remaining();
+        }
+        return channel.write(bufs);
     }
 
     /** Handler thread: the socket leaves the selector loop and becomes blocking code on a thread of its own. */
     @Override public void upgrade(byte[] head, SocketHandler handler, Request request, WsUpgrade.Accepted accepted) {
         SocketAddress peer = remote();
-        CLOSED.set(this, 1);                 // as far as the loop goes; the socket lives on
+        synchronized (this) {                // not while the loop reads
+            CLOSED.set(this, 1);             // as far as the loop goes; the socket lives on
+        }
         share.close();
         key.cancel();                        // before the 101 leaves: the client sends nothing until it has that
         loop.wakeup();
@@ -262,7 +319,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
             if (n > 0) {
                 pos += n;
                 // more time for real progress only, not for a client that takes a few bytes now and then
-                if (pos - mark >= PROGRESS) { mark = pos; deadline = System.nanoTime() + cfg.writeTimeoutNanos; }
+                if (pos - mark >= PROGRESS && !loop.isCurrentThread()) { mark = pos; deadline = System.nanoTime() + cfg.writeTimeoutNanos; }
                 continue;
             }
             if (fc.size() < size) throw new IOException("file shrank while being sent");
@@ -272,12 +329,26 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
 
     private void awaitWritable(long deadline) throws IOException {
         long left = deadline - System.nanoTime();
-        if (left <= 0) { server.timeouts.increment(); server.notifyTimedOut(remote(), "write"); throw new IOException("write timeout (client is not reading)"); }
+        if (left <= 0) {
+            server.timeouts.increment();
+            // half a response is out: nothing may follow it, whatever a BodyWriter does with the exception
+            try { server.notifyTimedOut(remote(), "write"); } finally { close(); }
+            throw new IOException("write timeout (client is not reading)");
+        }
+        if (loop.isCurrentThread()) {        // an inline handler: the loop cannot tell itself that the socket is writable
+            try (Selector own = Selector.open()) {
+                channel.register(own, SelectionKey.OP_WRITE);
+                own.select(Math.max(1, TimeUnit.NANOSECONDS.toMillis(left)));
+            }
+            return;
+        }
+        boolean interrupted = Thread.interrupted();      // with that set, parking returns at once, over and over
         writer = Thread.currentThread();
         key.interestOpsOr(SelectionKey.OP_WRITE);
         loop.wakeup();
         LockSupport.parkNanos(this, left);
         writer = null;
+        if (interrupted) Thread.currentThread().interrupt();
         if (isClosed()) throw new ClosedChannelException();
     }
 
@@ -296,7 +367,6 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         try { channel.close(); } catch (IOException ignored) { }
         Thread w = writer;
         if (w != null) LockSupport.unpark(w);
-        server.notifyClosed(remote);
-        server.connectionClosed();
+        try { server.notifyClosed(remote); } finally { server.connectionClosed(); }
     }
 }

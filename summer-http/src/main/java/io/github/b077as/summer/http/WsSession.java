@@ -34,6 +34,7 @@ final class WsSession implements WebSocket, Swept {
     static final int PING = 0x9;
     static final int PONG = 0xa;
     private static final int MAX_EMPTY_FRAGMENTS = 100;
+    private static final int KEPT_BUFFER = 8 * 1024;          // what a quiet socket may hold on to between messages
     private static final byte[] TAIL = {0, 0, (byte) 0xff, (byte) 0xff};
 
     /** A rule of the protocol or a limit was broken: close with this code. */
@@ -56,6 +57,7 @@ final class WsSession implements WebSocket, Swept {
     private final Runnable abort;
     private final Deflater deflater;              // null without permessage-deflate
     private final Inflater inflater;
+    private final RequestMemory.Share share;      // of what arrives: the message being collected, and the one being handled
 
     private final LostWakeups wakeups = new LostWakeups();
     private final ReentrantLock lock = new ReentrantLock();
@@ -67,7 +69,8 @@ final class WsSession implements WebSocket, Swept {
 
     private volatile boolean dead;
     private volatile long writeStart;
-    private volatile long closingSince;
+    private volatile long closingSince;           // since close() was called; once our close frame is written, since then
+    private volatile boolean goodbyeSent;
     private volatile long lastHeard = System.nanoTime();
     private volatile long messageSince;           // a frame or a fragmented message is arriving
     private volatile boolean pinged;
@@ -91,6 +94,7 @@ final class WsSession implements WebSocket, Swept {
         this.maxMessageBytes = own == 0 ? cfg.maxMessageBytes : own;
         this.protocol = accepted.protocol();
         this.abort = abort;
+        this.share = new RequestMemory.Share(server == null ? null : server.memory);       // null when the frames alone are tested
         this.deflater = accepted.deflate() ? new Deflater(Deflater.DEFAULT_COMPRESSION, true) : null;
         this.inflater = accepted.deflate() ? new Inflater(true) : null;
     }
@@ -149,6 +153,7 @@ final class WsSession implements WebSocket, Swept {
                 Thread.currentThread().interrupt();
             }
             dead = true;
+            share.close();
             if (deflater != null) {
                 lock.lock();
                 try {
@@ -236,7 +241,11 @@ final class WsSession implements WebSocket, Swept {
         if (size == 0 && !fin && ++emptyFragments > MAX_EMPTY_FRAGMENTS) throw new Violation(1008, "too many empty fragments");
         // grows with what arrives, not with what was announced
         for (int left = (int) size, at = 0; left > 0; ) {
-            if (length == message.length) message = Arrays.copyOf(message, Math.max(1024, Math.min(maxMessageBytes, message.length * 2 + Math.min(left, 65536))));
+            if (length == message.length) {
+                int longer = Math.max(1024, Math.min(maxMessageBytes, message.length * 2 + Math.min(left, 65536)));
+                take(longer - message.length);
+                message = Arrays.copyOf(message, longer);
+            }
             int n = in.read(message, length, Math.min(left, message.length - length));
             if (n < 0) throw new EOFException("closed inside a frame");
             for (int i = 0; i < n; i++) message[length + i] ^= mask[(at + i) & 3];
@@ -288,14 +297,37 @@ final class WsSession implements WebSocket, Swept {
         validated = from.position();
     }
 
+    /** All connections together may only hold so much of what clients send, as with the bodies of requests. */
+    private void take(long bytes) throws Violation {
+        if (!share.take(bytes)) throw new Violation(1013, "too much data in memory");
+    }
+
     private void deliver() throws Violation {
-        byte[] bytes = compressed ? inflate() : Arrays.copyOf(message, length);
+        long before = share.held();
+        byte[] bytes;
+        if (compressed) {
+            bytes = inflate();
+        } else {
+            if (message.length <= KEPT_BUFFER) take(length);     // else the buffer goes, and its share is that of the copy
+            bytes = Arrays.copyOf(message, length);
+        }
         int type = kind;
         kind = 0;
         length = 0;
         emptyFragments = 0;
         messageSince = 0;
-        if (message.length > 65536) message = new byte[0];
+        if (message.length > KEPT_BUFFER) {
+            before -= message.length;
+            message = new byte[0];
+        }
+        try {
+            handle(type, bytes);
+        } finally {
+            share.free(share.held() - before);
+        }
+    }
+
+    private void handle(int type, byte[] bytes) throws Violation {
         if (!isOpen()) return;                                   // we have said goodbye: only the client's close counts now
         if (type == TEXT) {
             if (compressed) {                                    // validated is still 0
@@ -311,7 +343,9 @@ final class WsSession implements WebSocket, Swept {
     private byte[] inflate() throws Violation {
         byte[] in = Arrays.copyOf(message, length + TAIL.length);
         System.arraycopy(TAIL, 0, in, length, TAIL.length);
-        byte[] out = new byte[Math.min(maxMessageBytes, Math.max(512, length * 3))];
+        int size = Math.min(maxMessageBytes, Math.max(512, length * 3));
+        take(size);
+        byte[] out = new byte[size];
         int n = 0;
         inflater.reset();
         inflater.setInput(in);
@@ -323,7 +357,9 @@ final class WsSession implements WebSocket, Swept {
                         if (inflater.inflate(more) > 0) throw new Violation(1009, "message too large");
                         break;
                     }
-                    out = Arrays.copyOf(out, (int) Math.min(maxMessageBytes, out.length * 2L));
+                    size = (int) Math.min(maxMessageBytes, out.length * 2L);
+                    take(size - out.length);
+                    out = Arrays.copyOf(out, size);
                 }
                 int got = inflater.inflate(out, n, out.length - n);
                 n += got;
@@ -453,6 +489,10 @@ final class WsSession implements WebSocket, Swept {
                 writeStart = System.nanoTime();
                 wakeups.write(out, next, 0, next.length);
                 writeStart = 0;
+                if ((next[0] & 0x0f) == CLOSE) {
+                    closingSince = System.nanoTime();
+                    goodbyeSent = true;
+                }
                 lock.lock();
                 try {
                     queuedBytes -= next.length;
@@ -488,8 +528,10 @@ final class WsSession implements WebSocket, Swept {
     // ---- sweeper
 
     @Override public void sweep(long now) {
+        // two seconds for the client's answer, but what was sent before close() has to leave first
+        long patience = goodbyeSent ? TimeUnit.SECONDS.toNanos(2) : cfg.writeTimeoutNanos;
         long closing = closingSince;
-        if (closing != 0 && now - closing > TimeUnit.SECONDS.toNanos(2)) {
+        if (closing != 0 && now - closing > patience) {
             abort();
             return;
         }

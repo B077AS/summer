@@ -272,6 +272,21 @@ class OpenApiTest {
 
     private static final String GET = "@Get(\"/a\") public String a() { return \"\"; }";
 
+    /** The Javadoc of a route may hold a long listing. */
+    @Test void aLongListingInACommentIsRead() {
+        String code = "a line of code;\n".repeat(2000);
+        assertTrue(Javadoc.parse("Reads. {@code " + code + "}").description().contains("a line of code;"));
+        assertTrue(Javadoc.parse("Reads. {@code " + code).description().contains("a line of code;"));
+        assertEquals("`a{b}c`", Javadoc.parse("{@code a{b}c}").summary());
+    }
+
+    @Test void anAnnotatedStringIsStillText() throws Exception {
+        Compile c = new Compile(dir.resolve("text")).sources("t", MAIN, IMPORTS
+                + "@Controller public class Api { @Get(\"/x\") @io.github.b077as.summer.data.Nullable String x() { return null; } }").expectSuccess();
+        Object description = Json77.builder().build().read(Files.readString(c.out.resolve("META-INF/summer/openapi/t.MainWiring.json")), Object.class);
+        assertTrue(OpenApiTest.<Map<?, ?>>at(description, "paths", "/x", "get", "responses", "200", "content").containsKey("text/plain"));
+    }
+
     @Test void mistakesDoNotBuild() throws IOException {
         fails("is written twice: in Javadoc and in the annotations of ThingDocs", "/** One. */ " + GET, "@Doc(\"Two\") void a();");
         fails("is written twice", "/** One. More. */ " + GET, null, "Things.a.md", "Other");

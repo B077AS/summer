@@ -2,8 +2,11 @@ package io.github.b077as.summer.processor;
 
 import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.core.Events;
+import io.github.b077as.summer.core.Provider;
 import io.github.b077as.summer.core.RequestScope;
 import io.github.b077as.summer.core.Settings;
+import io.github.b077as.summer.core.Summer;
+import io.github.b077as.summer.core.Wiring;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -143,6 +146,55 @@ class WiringTest {
         assertEquals(List.of("closed"), c.type("t.Probe").getField("SEEN").get(null));
     }
 
+    /** Writes down when it is made and closed. */
+    private static AutoCloseable closing(List<String> log, String name, Error error) {
+        log.add("new " + name);
+        return () -> {
+            log.add("close " + name);
+            if (error != null) throw error;
+        };
+    }
+
+    @Test void anErrorWhileStoppingDoesNotKeepTheOthersOpen() throws Exception {
+        List<String> log = new ArrayList<>();
+        Container app = Summer.builder((Wiring) c -> {
+            c.add("pool", closing(log, "pool", null), AutoCloseable.class);
+            c.add("broken", closing(log, "broken", new AssertionError("broken")), AutoCloseable.class);
+        }).start();
+        app.close();
+        assertEquals(List.of("new pool", "new broken", "close broken", "close pool"), log);
+
+        log.clear();
+        Provider<AutoCloseable> first = app.perRequest("first", () -> closing(log, "first", null), WiringTest::close, AutoCloseable.class);
+        Provider<AutoCloseable> second = app.perRequest("second", () -> closing(log, "second", new AssertionError("broken")), WiringTest::close, AutoCloseable.class);
+        RequestScope.run(() -> {
+            first.get();
+            second.get();
+        });
+        assertEquals(List.of("new first", "new second", "close second", "close first"), log);
+    }
+
+    private static void close(AutoCloseable component) {
+        try {
+            component.close();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** One that cannot start is asked for again by each request: what it had opened must not pile up. */
+    @Test void aLazyComponentThatCannotStartIsClosed() {
+        List<String> log = new ArrayList<>();
+        List<Provider<AutoCloseable>> lazy = new ArrayList<>();
+        try (Container app = Summer.builder((Wiring) c -> lazy.add(c.lazy("remote", () -> closing(log, "remote", null),
+                component -> c.onStart("remote", () -> { if (log.size() < 5) throw new IllegalStateException("not reachable"); }), AutoCloseable.class))).start()) {
+            for (int i = 0; i < 2; i++) assertThrows(IllegalStateException.class, () -> lazy.getFirst().get());
+            assertEquals(List.of("new remote", "close remote", "new remote", "close remote"), log);
+            assertSame(lazy.getFirst().get(), app.get(AutoCloseable.class));
+        }
+        assertEquals(List.of("new remote", "close remote"), log.subList(4, log.size()));
+    }
+
     /** Requests are still answered while the application stops, and what they publish must not fail them. */
     @Test void eventsPublishedWhileStoppingAreStillHeard() throws Exception {
         Compile c = compile("@Component public class Heard { public final java.util.List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>(); }",
@@ -247,6 +299,40 @@ class WiringTest {
         try (Container app = c.app("t.MainWiring").start()) {
             assertEquals(true, c.value(app, "t.Selfish"));
             assertEquals(true, c.value(app, "t.Ping"));
+        }
+    }
+
+    /** The router asks for the controllers, so a controller can only take a handle to it. */
+    @Test void aProviderClosesACycleThroughTheRouter() throws Exception {
+        String web = "import io.github.b077as.summer.web.*; import io.github.b077as.summer.http.Handler; ";
+        Compile c = compile(web + "@Component public class Loop implements java.util.function.Supplier<Handler> { private final Provider<Handler> router;"
+                        + " public Loop(Provider<Handler> router) { this.router = router; } public Handler get() { return router.get(); } }",
+                web + "@Controller public class Api { public Api(Loop loop) { } @Get(\"/x\") String x() { return \"\"; } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals(app.get(io.github.b077as.summer.http.Handler.class), c.value(app, "t.Loop"));
+        }
+    }
+
+    @Test void lifecycleMethodsOfAnInterfaceAreCalled() throws Exception {
+        Compile c = compile("public interface Loud { Log log(); @Start default void hello() { log().add(\"hello\"); }"
+                        + " @On default void heard(Integer i) { log().add(\"i\" + i); } @Stop default void bye() { log().add(\"bye\"); } }",
+                "@Component public record Voice(Log log) implements Loud { }");
+        List<?> lines;
+        try (Container app = c.app("t.MainWiring").start()) {
+            lines = (List<?>) c.value(app, "t.Log");
+            app.events().publish(3);
+        }
+        assertEquals(List.of("hello", "i3", "bye"), lines);
+    }
+
+    /** Both the module's condition and the method's count, for a static method too. */
+    @Test void aStaticDefaultInAConditionalModuleStepsAside() throws Exception {
+        Compile c = compile("public interface A { }", "public interface B { }", "public record Fallback() implements A { }",
+                "@Module @When(missing = B.class) public class Defaults { @Provide @When(missing = A.class) public static A fallback() { return new Fallback(); } }",
+                "@Component public class Own implements A { }",
+                "@Component public class User implements java.util.function.Supplier<A> { private final A a; public User(A a) { this.a = a; } public A get() { return a; } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals("Own", c.value(app, "t.User").getClass().getSimpleName());
         }
     }
 

@@ -8,7 +8,6 @@ import io.github.b077as.summer.http.Status;
 
 import java.lang.reflect.Type;
 import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -122,7 +121,7 @@ public final class Call {
         }
         if (media.equals("application/x-www-form-urlencoded")) {
             refuseOtherSites();
-            var fields = Urls.query(new String(request().body(), StandardCharsets.UTF_8));
+            var fields = Urls.form(request().body());
             if (fields.size() > router.options.maxFormParts()) throw new BadRequest("too many form fields");
             return form = new Form(fields, Map.of());
         }
@@ -151,7 +150,7 @@ public final class Call {
         String media = mediaType();
         for (BodyCodec codec : router.codecs) {
             if (!codec.mediaType().equalsIgnoreCase(media)) continue;
-            if (media.equals("text/plain")) refuseOtherSites();
+            if (media.equals("text/plain") || media.equals("application/x-www-form-urlencoded") || media.equals("multipart/form-data")) refuseOtherSites();
             return codec.read(request().body(), type);
         }
         if (!media.equals("application/json") && !(media.startsWith("application/") && media.endsWith("+json"))) {

@@ -114,6 +114,11 @@ public class TrustedIssuer implements Authenticator, Filter {
                 || claims.get("typ") instanceof String kind && OTHER_KINDS.contains(kind.toLowerCase(Locale.ROOT))) {
             throw Jose.invalid();
         }
+        // some mark an ID token with nothing but the nonce of the login; an access token that has one says what it is for
+        if (claims.containsKey("nonce") && !"at+jwt".equals(type) && !claims.containsKey("typ") && !claims.containsKey("scope")
+                && !claims.containsKey("scp")) {
+            throw Jose.invalid();
+        }
         String subject = Jose.subject(claims, issuer, audience, System.currentTimeMillis() / 1000);
         if (users.isPresent()) return users.get().byClaims(Map.copyOf(claims.entrySet().stream()
                 .filter(e -> e.getValue() != null).collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue))));
@@ -123,9 +128,12 @@ public class TrustedIssuer implements Authenticator, Filter {
     private User user(String subject, Map<String, Object> claims) {
         Set<String> permissions = new LinkedHashSet<>();
         for (String claim : new String[]{"scope", "scp"}) permissions.addAll(strings(claims.get(claim)));
-        Object at = claims;
-        for (String step : rolesClaim.isEmpty() ? new String[0] : rolesClaim.split("\\.")) {
-            at = at instanceof Map<?, ?> map ? map.get(step) : null;
+        Object at = claims.get(rolesClaim);   // the name itself may have dots: https://shop.example/roles
+        if (at == null) {
+            at = claims;
+            for (String step : rolesClaim.isEmpty() ? new String[0] : rolesClaim.split("\\.")) {
+                at = at instanceof Map<?, ?> map ? map.get(step) : null;
+            }
         }
         Set<String> roles = rolesClaim.isEmpty() ? Set.of() : Set.copyOf(strings(at));
         Set<String> scopes = Set.copyOf(permissions);

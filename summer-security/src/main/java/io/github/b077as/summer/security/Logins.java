@@ -105,7 +105,11 @@ public class Logins {
             LOG.log(System.Logger.Level.WARNING, "security: there are bcrypt hashes, so set security.login.bcrypt=true: until then "
                     + "the time a login takes can tell which accounts exist");
         }
-        boolean right = Passwords.verify(password, stored != null ? stored : DECOY);
+        // a database may find this user under spellings that key() does not take for one, such as the digits of another script:
+        // those share one more count, and what is past it is answered like a wrong password
+        String other = user == null || login.chars().allMatch(c -> c < 0x80) ? null : "\u0001login:" + user.id();
+        boolean spent = other != null && attempts.attempt(other, network, device) > 0;
+        boolean right = Passwords.verify(password, stored != null ? stored : DECOY) && !spent;
         times.took(stored != null ? stored : DECOY, System.nanoTime() - started);
         if (stored == null || !right) {
             pad(started);
@@ -113,6 +117,7 @@ public class Logins {
             throw new Unauthorized("wrong login or password");
         }
         attempts.succeeded(counted, network, device);
+        if (other != null) attempts.succeeded(other, network, device);
         boolean cut = stored.startsWith("$2") && password.getBytes(StandardCharsets.UTF_8).length > 72;
         return !cut && Passwords.needsRehash(stored) ? rehash(user, stored, password) : new Verified(user, stored, password);
     }

@@ -33,6 +33,9 @@ import java.util.List;
 final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, Runnable, Swept {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
+    private static final int PIECE = 64 * 1024;
+    private static final long LINGER_NANOS = 2_000_000_000L;
+
     private record Item(Request request, byte[] errorBytes, boolean closeAfter) {}
 
     private final HttpServer server;
@@ -51,6 +54,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     private volatile boolean handshaking = true;
     private volatile boolean blockedInRead;
     private volatile long writeStart;          // nanoTime while a write is in progress, else 0
+    private volatile long lingerSince;         // nanoTime when the last answer was sent and only the client's close is awaited; 0 = not
     private volatile long lastActive = System.nanoTime();
     private boolean opened;
     private boolean h2;
@@ -128,7 +132,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
             while (!pending.isEmpty()) {
                 if (pending.size() > cfg.maxPipeline) return;          // pipeline abuse
                 Item it = pending.poll();
-                if (it.request == null) { write(new ByteBuffer[]{ByteBuffer.wrap(it.errorBytes)}); return; }
+                if (it.request == null) { write(new ByteBuffer[]{ByteBuffer.wrap(it.errorBytes)}); linger(); return; }
                 if (server.sender.handle(it.request, it.closeAfter, this)) return;
                 share.free(it.request.body().length);
                 if (socket != null) return;
@@ -136,6 +140,14 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
             }
             if (assembler.isClosing() || server.isDraining() && assembler.isIdle()) return;
         }
+    }
+
+    /** As in {@link Connection}: a client busy uploading would see a reset instead of the answer. The sweeper ends it. */
+    private void linger() throws IOException {
+        lingerSince = System.nanoTime();
+        ssl.shutdownOutput();
+        ByteBuffer unwanted = ByteBuffer.allocate(8192);
+        while (raw.read(unwanted.clear()) >= 0) { }                    // as it comes, still encrypted
     }
 
     // ---- RequestAssembler.Sink (called from onData on this same thread)
@@ -148,7 +160,9 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         pending.add(new Item(null, ResponseWriter.error(e.status), true));
     }
 
+    /** Only when no earlier response is due, or the client would take it for a part of that one (as in {@link Connection}). */
     @Override public void sendContinue() {
+        if (!pending.isEmpty()) return;
         try { write(new ByteBuffer[]{ByteBuffer.wrap(ResponseWriter.CONTINUE)}); } catch (IOException e) { abort(); }
     }
 
@@ -168,8 +182,15 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
                 out.write(all);
             } else {
                 for (ByteBuffer b : bufs) {
-                    if (b.hasArray()) { out.write(b.array(), b.arrayOffset() + b.position(), b.remaining()); b.position(b.limit()); }
-                    else { byte[] tmp = new byte[b.remaining()]; b.get(tmp); out.write(tmp); }
+                    byte[] all;
+                    int at = 0, left = b.remaining();
+                    if (b.hasArray()) { all = b.array(); at = b.arrayOffset() + b.position(); b.position(b.limit()); }
+                    else { all = new byte[left]; b.get(all); }
+                    for (int n; left > 0; at += n, left -= n) {
+                        n = Math.min(left, PIECE);
+                        out.write(all, at, n);
+                        writeStart = System.nanoTime();                // the client reads: more time, as for a file
+                    }
                 }
             }
             out.flush();
@@ -198,7 +219,12 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
 
     /** Sweeper thread: enforce absolute deadlines. */
     @Override public void sweep(long now) {
-        if (closed) return;
+        if (closed) {                                                  // but closeConnection may be waiting for the client's close_notify (TLS 1.2)
+            long since = writeStart;
+            if (since != 0 && now - since > cfg.writeTimeoutNanos) abort();
+            return;
+        }
+        if (lingerSince != 0) { if (server.isDraining() || now - lingerSince > LINGER_NANOS) abort(); return; }
         if (handshaking) { if (now - acceptedAt > cfg.headerTimeoutNanos) { server.timeouts.increment(); server.notifyTimedOut(remote, "handshake"); abort(); } return; }
         Protocol.Session h = http2;
         if (h != null) { h.sweep(now); return; }
@@ -225,7 +251,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         boolean wasClosed = closed;
         closed = true;
         if (ssl != null && !wasClosed && !handshaking) {
-            writeStart = System.nanoTime();                            // a peer that never reads our close_notify must not hang us: the sweeper aborts
+            writeStart = System.nanoTime();                            // a peer that never reads or answers our close_notify must not hang us: the sweeper aborts
             try { ssl.close(); } catch (IOException ignored) { } finally { writeStart = 0; }
         }
         try { raw.close(); } catch (IOException ignored) { }

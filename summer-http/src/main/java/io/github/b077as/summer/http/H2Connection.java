@@ -101,7 +101,7 @@ final class H2Connection implements Protocol.Session, Swept {
     /** The connection's window opened. One sender is woken, and wakes the next if it leaves some: a client that opens it byte by byte must not wake them all. */
     private final Condition windowOpened = state.newCondition();
     private final Condition sent = state.newCondition();
-    private int sending;                             // streams with Stream.sending; guarded by state
+    private volatile int sending;                    // streams with Stream.sending; guarded by state for writes
     private final ReentrantLock writing = new ReentrantLock();
     private final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
     /** Ids that are over, true if we reset them: frames for those are ignored, as the client may not know yet. */
@@ -569,14 +569,14 @@ final class H2Connection implements Protocol.Session, Swept {
         try {
             if (s.released) return;
             s.released = true;
-            working--;
-            buffered -= s.buffered;
             if (s.dispatched) {
                 s.sending = true;
-                sending++;
+                sending++;                       // before it stops counting as work: the sweeper looks without the lock
             } else {
                 s.share.close();
             }
+            working--;
+            buffered -= s.buffered;
         } finally {
             state.unlock();
         }
@@ -639,16 +639,18 @@ final class H2Connection implements Protocol.Session, Swept {
             } finally {
                 if (cfg.listener != null) server.notifyCompleted(request, sent.status(), System.nanoTime() - start);
             }
-        } catch (IOException | RuntimeException e) {
-            LOG.log(System.Logger.Level.DEBUG, "response for " + request + " was not sent: " + e);
+        } catch (Throwable e) {                   // an Error of a BodyWriter too, or the client would wait for the rest for ever
+            LOG.log(e instanceof IOException ? System.Logger.Level.DEBUG : System.Logger.Level.WARNING,
+                    "response for " + request + " was not sent: " + e);
             if (!s.reset && !closed) giveUp(s, H2Error.INTERNAL_ERROR);
         } finally {
-            returned(s);
             lastActive = System.nanoTime();
+            returned(s);
         }
     }
 
     private void respond(Stream s, Request request, Response response) throws IOException {
+        if (s.reset) throw new IOException("the stream is gone");       // nothing may follow a reset
         int status = response.status();
         boolean head = request.method() == Method.HEAD;
         boolean bodiless = status == 204 || status == 304;
@@ -723,6 +725,7 @@ final class H2Connection implements Protocol.Session, Swept {
         private final byte[] buffer = new byte[CHUNK];
         private int n;
         private long written;
+        private volatile boolean ended;
 
         Body(Stream stream, long declared) {
             this.stream = stream;
@@ -732,6 +735,8 @@ final class H2Connection implements Protocol.Session, Swept {
         @Override public void write(int b) throws IOException { write(new byte[] {(byte) b}, 0, 1); }
 
         @Override public void write(byte[] b, int off, int len) throws IOException {
+            // somebody kept the stream after its writer returned: DATA after the end is an error that costs the whole connection
+            if (ended) throw new IOException("the response has ended");
             written += len;
             if (declared >= 0 && written > declared) throw new IOException("more than the declared " + declared + " bytes written");
             while (len > 0) {
@@ -751,6 +756,7 @@ final class H2Connection implements Protocol.Session, Swept {
 
         void end() throws IOException {
             if (declared >= 0 && written != declared) throw new IOException("declared " + declared + " bytes but wrote " + written);
+            ended = true;
             sendData(stream, buffer, 0, n, true);
             n = 0;
         }
@@ -895,6 +901,8 @@ final class H2Connection implements Protocol.Session, Swept {
     }
 
     private void toSocket(byte[] bytes, int offset, int length) throws IOException {
+        // the JDK closes a channel that an interrupted thread writes to, and this one belongs to all streams
+        boolean interrupted = Thread.interrupted();
         writeStart = System.nanoTime();
         try {
             wakeups.write(out, bytes, offset, length);
@@ -904,6 +912,7 @@ final class H2Connection implements Protocol.Session, Swept {
             throw e;
         } finally {
             writeStart = 0;
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
@@ -995,7 +1004,8 @@ final class H2Connection implements Protocol.Session, Swept {
                 Thread.startVirtualThread(() -> giveUp(s, H2Error.CANCEL));
             }
         }
-        boolean idle = working == 0;
+        // a last frame that is still being written is work too: closing now would cut it off
+        boolean idle = working == 0 && sending == 0 && outbox.isEmpty() && !writing.isLocked();
         boolean expired = idle && now - lastActive > cfg.idleTimeoutNanos;
         if (server.isDraining() && !goingAway || expired) {
             goingAway = true;

@@ -382,6 +382,24 @@ class SessionsTest {
         }
     }
 
+    /** MySQL's usual collation finds "ann1" for the digit one of any script, and for letters no list of ours would be sure to have. */
+    @Test void spellingsThatOnlyTheDatabaseTakesForOneShareALimitToo() throws Exception {
+        Compile c = new Compile(dir.resolve("digits")).sources("t", IMPORTS + "@App @Use(FormLogin.class) public class Main { }", IMPORTS + ACCOUNT,
+                IMPORTS + "@Component public class Accounts implements UserStore { private final Account it = new Account(\"7\", Passwords.hash(\"secret\"));"
+                        + " public Optional<Account> byId(String id) { return Optional.of(it); }"
+                        + " public Optional<Account> byLogin(String login) { return login.length() == 4 && login.startsWith(\"ann\")"
+                        + "   && Character.digit(login.charAt(3), 10) == 1 ? Optional.of(it) : Optional.empty(); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").property("security.login.attempts", "3").start()) {
+            Handler h = app.get(Handler.class);
+            String[] ones = {"\u0661", "\u06f1", "\u07c1", "\u0967", "\u09e7"};
+            for (int i = 0; i < 3; i++) assertEquals(401, login(h, "ann" + java.net.URLEncoder.encode(ones[i], java.nio.charset.StandardCharsets.UTF_8), "no").status());
+            for (int i = 3; i < 5; i++) {
+                assertEquals(401, login(h, "ann" + java.net.URLEncoder.encode(ones[i], java.nio.charset.StandardCharsets.UTF_8), "secret").status(), "three guesses were had");
+            }
+            assertEquals(204, login(h, "ann1", "secret").status());
+        }
+    }
+
     @Test void whoIsLockedOutAddsNoRows() throws Exception {
         String url = TestDb.fresh();
         var attempts = new JdbcLoginAttempts(TestDb.at(url), 5, true);
@@ -492,6 +510,55 @@ class SessionsTest {
         }
     }
 
+    /** A user is shown where they are logged in, not where they once were. */
+    @Test void aSessionThatRanOutIsNotListed() throws Exception {
+        Compile c = compile("FormLogin.class", "@Controller public class Own { private final Sessions sessions; public Own(Sessions s) { sessions = s; }"
+                + " @Get(\"/list\") String list() { return sessions.list().stream().map(s -> s.remembered() + \" \" + s.current()).toList().toString(); } }");
+        try (Container app = c.app("t.MainWiring").property("security.session.idle", "400ms").start()) {
+            Handler h = app.get(Handler.class);
+            login(h, "ann", "secret");
+            InProcess.post("/login").header("Content-Type", "application/x-www-form-urlencoded").body("login=ann&password=secret&remember=on").send(h);
+            Thread.sleep(700);
+            String cookie = cookie(login(h, "ann", "secret"));
+            assertEquals("[false true, true false]", InProcess.get("/list").header("Cookie", cookie).send(h).text());
+        }
+    }
+
+    /** The user store ends the session while it is asked: a logout in another window. */
+    @Test void aSessionThatEndsMeanwhileIsALoginRequired() throws Exception {
+        Compile c = compile("FormLogin.class", "@Controller public class Own { private final Sessions sessions; public Own(Sessions s) { sessions = s; }"
+                + " @Get(\"/list\") @Public String list() { return sessions.list().toString(); } }",
+                "@Component public class Store extends MemorySessionStore { private int asked; public Store() { super(50); }"
+                        + " @Override public Session get(String key) { return asked++ == 1 ? null : super.get(key); } }");
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            String cookie = cookie(login(h, "ann", "secret"));
+            assertEquals(401, InProcess.get("/list").header("Cookie", cookie).send(h).status());
+        }
+    }
+
+    private static final String KEYS = "@Component public class Keys implements ApiKeyStore { public Optional<Account> byKeyHash(String hash) { return Optional.empty(); } }";
+
+    /** An open route does not ask who is calling, so a credential it would not take is no reason to refuse. */
+    @Test void anOpenStreamIsOpenWhateverTheCredential() throws Exception {
+        Compile c = compile("{ApiKeys.class, ServerModule.class}", KEYS,
+                "@Controller public class Files { @Get(\"/stream\") @Public void stream(Response r) { r.stream(out -> out.write(new byte[]{'o', 'k'})); }"
+                        + " @Get(\"/plain\") @Public String plain() { return \"ok\"; } }");
+        try (Container app = c.app("t.MainWiring").property("server.port", "0").start()) {
+            int port = app.get(WebServer.class).port().orElseThrow();
+            for (String path : List.of("/plain", "/stream")) {
+                for (String host : List.of("localhost", "www.example.com")) {    // the second is plain HTTP from elsewhere
+                    try (var socket = new java.net.Socket("127.0.0.1", port)) {
+                        socket.setSoTimeout(5_000);
+                        socket.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nX-API-Key: wrong\r\nConnection: close\r\n\r\n").getBytes());
+                        String answer = new String(socket.getInputStream().readAllBytes());
+                        assertTrue(answer.startsWith("HTTP/1.1 200"), path + " " + host + " " + answer);
+                    }
+                }
+            }
+        }
+    }
+
     /** Collects what a socket receives; a close arrives as {@code closed <code>}. */
     private static final class Listener implements WebSocket.Listener {
         final LinkedBlockingQueue<String> received = new LinkedBlockingQueue<>();
@@ -550,6 +617,46 @@ class SessionsTest {
             assertEquals("ann", second.next());
             app.get(Sessions.class).logoutAll("ann");
             assertEquals("closed 1008", second.next());
+        }
+    }
+
+    /** An error in the application's own code (a class that is missing, a stack too deep) ends that look, not all later ones. */
+    @Test void theCheckOfOpenSocketsSurvivesAnError() throws Exception {
+        Compile c = compile("{FormLogin.class, ServerModule.class}", API,
+                "@Component public class Breaks implements Authenticator, java.util.function.Consumer<String> { private volatile boolean now;"
+                        + " public void accept(String what) { now = true; }"
+                        + " public Optional<User> authenticate(Request r) { return r.headers().first(\"X-Bad\") == null ? Optional.empty() : Optional.of(User.of(\"bad\")); }"
+                        + " public Optional<User> recheck(Request r) { if (now && r.headers().first(\"X-Bad\") != null) throw new NoClassDefFoundError(\"t/Missing\"); return authenticate(r); } }",
+                "@Socket(\"/who\") public class Who implements SocketHandler { }");
+        try (Container app = c.app("t.MainWiring").property("server.port", "0").property("security.socket.recheck", "100ms").start()) {
+            int port = app.get(WebServer.class).port().orElseThrow();
+            var bad = new Listener();
+            var ann = new Listener();
+            HttpClient.newHttpClient().newWebSocketBuilder().header("X-Bad", "1").buildAsync(URI.create("ws://127.0.0.1:" + port + "/who"), bad).join();
+            connect(port, "/who", cookieOverTheWire(port), ann);
+            c.change(app, "t.Breaks", "now");
+            assertEquals("closed 1008", bad.next(), "who it is cannot be told");
+            Thread.sleep(300);
+            c.change(app, "t.Accounts", "admin");
+            assertEquals("closed 1008", ann.next());
+        }
+    }
+
+    /** Whoever counts connections in open and closed must not end below zero. */
+    @Test void aSocketThatWasNeverOpenedToTheApplicationIsNotClosedToIt() throws Exception {
+        Compile c = compile("{Security.class, ServerModule.class}",
+                "@Component public class Gone implements Authenticator { public Optional<User> authenticate(Request r) { return Optional.of(User.of(\"ann\")); }"
+                        + " public Optional<User> recheck(Request r) { return Optional.empty(); } }",
+                "@Socket(\"/who\") public class Who implements SocketHandler, java.util.function.Supplier<String> { private final StringBuffer seen = new StringBuffer();"
+                        + " public void open(io.github.b077as.summer.http.WebSocket s) { seen.append(\"open \"); }"
+                        + " public void closed(io.github.b077as.summer.http.WebSocket s, int code, String reason) { seen.append(\"closed \"); }"
+                        + " public String get() { return seen.toString(); } }");
+        try (Container app = c.app("t.MainWiring").property("server.port", "0").start()) {
+            var listener = new Listener();
+            connect(app.get(WebServer.class).port().orElseThrow(), "/who", "a=b", listener);
+            assertEquals("closed 1008", listener.next());
+            Thread.sleep(300);
+            assertEquals("", c.value(app, "t.Who"));
         }
     }
 

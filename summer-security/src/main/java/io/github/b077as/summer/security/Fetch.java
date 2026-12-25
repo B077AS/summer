@@ -35,7 +35,7 @@ final class Fetch {
     URI safe(String address) {
         URI uri = URI.create(address);
         String host = uri.getHost();
-        boolean local = host != null && (host.equals("localhost") || host.startsWith("127.") || host.equals("[::1]"));
+        boolean local = host != null && (host.equals("localhost") || host.matches("127(\\.\\d{1,3}){3}") || host.equals("[::1]"));
         if (host == null || uri.getUserInfo() != null
                 || !("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()) && (local || plainHttp))) {
             throw new IllegalArgumentException("an issuer is talked to over https: " + address);
@@ -66,7 +66,12 @@ final class Fetch {
             throw e;
         }
         if (response.statusCode() != 200) throw new IOException(request.uri() + " answered " + response.statusCode());
-        Map<String, Object> object = JSON.read(new String(response.body(), StandardCharsets.UTF_8), new TypeRef<Map<String, Object>>() { });
+        Map<String, Object> object;
+        try {
+            object = JSON.read(new String(response.body(), StandardCharsets.UTF_8), new TypeRef<Map<String, Object>>() { });
+        } catch (RuntimeException e) {   // a page about maintenance, say
+            throw new IOException(request.uri() + " sent no JSON object", e);
+        }
         if (object == null) throw new IOException(request.uri() + " sent no object");
         return object;
     }

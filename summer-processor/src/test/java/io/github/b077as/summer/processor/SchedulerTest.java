@@ -184,6 +184,19 @@ class SchedulerTest {
         return "@Component public class J { " + annotations + " void run() { } }";
     }
 
+    /** The nearest schedule counts, also from an interface. */
+    @Test void aScheduleIsInheritedOnce() throws Exception {
+        Compile c = new Compile(dir.resolve("inherited")).sources("t", IMPORTS + "@App @Use(Scheduler.class) public class Main { }",
+                IMPORTS + "public abstract class Base { @Every(\"1m\") public void tick() { } @Every(\"1m\") public void tock() { } }",
+                IMPORTS + "public interface Nightly { @Daily(\"03:00\") default void night() { } }",
+                IMPORTS + "@Component public class Own extends Base implements Nightly { @Override @Every(\"2m\") public void tick() { } }").expectSuccess();
+        String wiring = java.nio.file.Files.readString(c.out.resolve("t/MainWiring.java"));
+        for (String job : List.of("\"own.tick\", \"every 2m\"", "\"own.tock\", \"every 1m\"", "\"own.night\", \"daily 03:00\"")) {
+            assertTrue(wiring.contains("component.repeat(" + job), job + " in " + wiring);
+        }
+        assertEquals(4, wiring.split("component\\.repeat\\(").length);
+    }
+
     @Test void mistakesDoNotBuild() throws IOException {
         fails("'25:00' is not a time", job("@Daily(\"25:00\")"));
         fails("'10' is not a duration", job("@Every(\"10\")"));

@@ -29,6 +29,12 @@ public abstract class CurrentTransaction {
      */
     public abstract <C> C with(Object source, Class<C> type, String what, boolean writes);
 
+    /**
+     * What was done with {@link #with} ended in this error. Some errors end the whole transaction, as a deadlock does on MySQL, MariaDB and
+     * H2: then nothing more may be done in it, and nothing committed, even if the caller catches the error and goes on.
+     */
+    public void failed(Object source, Exception error) { }
+
     /** Runs {@code action} once it has committed, and never if it does not. */
     public abstract void onCommit(Runnable action);
 

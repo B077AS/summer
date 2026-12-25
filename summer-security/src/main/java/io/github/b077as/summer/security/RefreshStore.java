@@ -1,5 +1,7 @@
 package io.github.b077as.summer.security;
 
+import java.util.Set;
+
 /**
  * Refresh tokens: one entry for each login, holding the hash of the only token of it that still works. The default keeps
  * them in memory; {@link JdbcStores} in a database.
@@ -17,6 +19,12 @@ public interface RefreshStore {
     String revoke(String login, long now);
 
     void revokeAll(String userId);
+
+    /**
+     * As {@link #revokeAll}, but sparing these logins of the user. A store that does not say how ends them too: nobody then stays logged
+     * in who should not.
+     */
+    default void revokeOthers(String userId, Set<String> logins) { revokeAll(userId); }
 
     /** Ends everybody's. */
     void clear();

@@ -123,6 +123,87 @@ class WebFeaturesTest {
         }
     }
 
+    /** Behind a sealed type, on a getter or a setter, inside a generic type of a generic type, and in a public field. */
+    @Test void constraintsHoldWhereverTheyAreWritten() throws Exception {
+        String json = "import io.github.b077as.json.annotation.*; ";
+        Compile c = compile("public record Item(@Length(max = 3) String code) { }",
+                "public sealed interface Shape permits Circle, Square { }",
+                "public record Circle(@Range(max = 5) int radius, Optional<Shape> inside) implements Shape { }",
+                "public final class Square implements Shape { private @Length(max = 3) String name; public String getName() { return name; } }",
+                "public record Drawing(List<Shape> shapes) { }",
+                "public sealed interface Result<T, E> { record Ok<E, T>(T value) implements Result<T, E> { }"
+                        + " record Bad<A, B, C>(B error) implements Result<A, B> { } record None(Item item) implements Result<String, String> { } }",
+                json + "@JsonSubTypes(@JsonSubTypes.Type(value = Dog.class, name = \"dog\")) public interface Animal { }",
+                "public record Dog(@Length(max = 3) String name) implements Animal { }",
+                "public record Box<T>(T held) { }",
+                "public record Shelf<T>(List<Box<@Length(max = 3) T>> boxes) { }",
+                "public class Bean { private String got; private String set; public Item open;"
+                        + " public @Length(max = 3) String getGot() { return got; } public String getSet() { return set; }"
+                        + " public void setSet(@Length(max = 3) String s) { set = s; } }",
+                "@Controller public class Api {"
+                        + " @Post(\"/shape\") String shape(Shape it) { return \"ok\"; }"
+                        + " @Post(\"/drawing\") String drawing(Drawing it) { return \"ok\"; }"
+                        + " @Post(\"/result\") String result(Result<Item, @Length(max = 3) String> it) { return \"ok\"; }"
+                        + " @Post(\"/animal\") String animal(Animal it) { return \"ok\"; }"
+                        + " @Post(\"/shelf\") String shelf(Shelf<String> it) { return \"ok\"; }"
+                        + " @Post(\"/bean\") String bean(Bean it) { return \"ok\"; } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            String[][] cases = {
+                    {"/shape", "{\"type\":\"Circle\",\"radius\":5}", null},
+                    {"/shape", "{\"type\":\"Circle\",\"radius\":6}", "radius"},
+                    {"/shape", "{\"type\":\"Circle\",\"radius\":5,\"inside\":{\"type\":\"Square\",\"name\":\"abcd\"}}", "inside.name"},
+                    {"/drawing", "{\"shapes\":[{\"type\":\"Square\",\"name\":\"abc\"}]}", null},
+                    {"/drawing", "{\"shapes\":[{\"type\":\"Square\"}]}", "shapes[0].name"},
+                    {"/result", "{\"type\":\"Ok\",\"value\":{\"code\":\"abc\"}}", null},
+                    {"/result", "{\"type\":\"Ok\",\"value\":{\"code\":\"abcd\"}}", "value.code"},
+                    {"/result", "{\"type\":\"Bad\",\"error\":\"abcd\"}", "error"},
+                    {"/animal", "{\"type\":\"dog\",\"name\":\"abcd\"}", "name"},
+                    {"/shelf", "{\"boxes\":[{\"held\":\"abc\"}]}", null},
+                    {"/shelf", "{\"boxes\":[{\"held\":\"abcd\"}]}", "boxes[0].held"},
+                    {"/bean", "{\"got\":\"abc\",\"set\":\"abc\",\"open\":{\"code\":\"abc\"}}", null},
+                    {"/bean", "{\"got\":\"abcd\",\"set\":\"abc\",\"open\":{\"code\":\"abc\"}}", "got"},
+                    {"/bean", "{\"got\":\"abc\",\"set\":\"abcd\",\"open\":{\"code\":\"abc\"}}", "set"},
+                    {"/bean", "{\"got\":\"abc\",\"set\":\"abc\",\"open\":{\"code\":\"abcd\"}}", "open.code"},
+            };
+            for (String[] one : cases) {
+                var result = json(one[0], one[1]).send(h);
+                assertEquals(one[2] == null ? 200 : 400, result.status(), one[0] + one[1] + " " + result.text());
+                if (one[2] != null) assertTrue(result.text().contains("\"field\":\"" + one[2] + "\""), one[1] + " " + result.text());
+            }
+        }
+    }
+
+    @Test void aConstraintNothingCouldCheckDoesNotBuild() throws Exception {
+        for (String[] wrong : new String[][] {
+                {"public class B { private Item item; public String show() { return \"\" + item; } }", "B.item has a constraint but no getter"},
+                {"public class B { private @Length(max = 3) String s; public Optional<String> getS() { return Optional.ofNullable(s); } }",
+                        "B.s has a constraint but no getter"},
+                {"public class B { private String s; public String getS() { return s; } public void setOther(@Length(max = 3) String o) { s = o; } }",
+                        "B.setOther has a constraint and no field"}}) {
+            Compile c = compile("public record Item(@Length(max = 3) String code) { }", wrong[0], "@Controller public class A { @Post void one(B b) { } }");
+            assertFalse(c.ok);
+            assertTrue(c.errors().contains("ERROR A.java:2") && c.errors().contains(wrong[1]), c.errors());
+        }
+        Compile config = compile("@Config(\"x\") public record C(@Range(min = 1) int size) { }");
+        assertFalse(config.ok);
+        assertTrue(config.errors().contains("nothing checks this one"), config.errors());
+    }
+
+    /** json77 never fills these in, so a request that had to hold them could not be made. */
+    @Test void whatNoRequestCanHoldIsNotRequired() throws Exception {
+        String json = "import io.github.b077as.json.annotation.*; ";
+        Compile c = compile(json + "public interface Secret { @JsonIgnore String hash(); }",
+                json + "public record Account(String name, String hash, @JsonIgnore String note,"
+                        + " @JsonProperty(access = JsonProperty.Access.READ_ONLY) String id) implements Secret { }",
+                "@Controller public class A { @Post(\"/a\") String a(Account it) { return it.name(); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals("ann", json("/a", "{\"name\":\"ann\"}").send(h).text());
+            assertEquals(400, json("/a", "{}").send(h).status());
+        }
+    }
+
     @Test void constraintsOnTheWrongTypeFailTheBuild() throws Exception {
         for (String[] wrong : new String[][] {
                 {"@Range(min = 1) String a", "@Range applies to numbers"},
@@ -191,6 +272,12 @@ class WebFeaturesTest {
             assertEquals("[1, 2 3]", InProcess.post("/form").header("Content-Type", "application/x-www-form-urlencoded")
                     .body("a=1&a=2+3").send(h).text());
             assertEquals(415, InProcess.post("/form").header("Content-Type", "application/json").body("{}").send(h).status());
+            // sent without escaping: U+0142 once became "B", its low byte
+            assertEquals("[\u0142 \ud83d\ude00\u00e9/]", InProcess.post("/form").header("Content-Type", "application/x-www-form-urlencoded")
+                    .body("a=\u0142+\ud83d\ude00\u00e9%2F").send(h).text());
+            for (byte[] bad : new byte[][] {{'a', '=', (byte) 0xff}, "a=%\uff14\uff11".getBytes(StandardCharsets.UTF_8), "a=%4".getBytes(StandardCharsets.UTF_8)}) {
+                assertEquals(400, InProcess.post("/form").header("Content-Type", "application/x-www-form-urlencoded").body(bad).send(h).status());
+            }
 
             // another site can submit a form without asking the browser first
             assertEquals(200, multipart(MULTIPART).header("Origin", "https://app.test").send(h).status());
@@ -335,6 +422,24 @@ class WebFeaturesTest {
             assertEquals("Note[text=hi]", InProcess.post("/n").header("Content-Type", "text/plain").header("Accept", "text/plain").body("hi").send(h).text());
             assertEquals("{\"text\":\"hi\"}", InProcess.post("/n").header("Content-Type", "text/plain").header("Accept", "*/*").body("hi").send(h).text());
             assertEquals(403, InProcess.post("/n").header("Content-Type", "text/plain").header("Origin", "https://evil.test").body("hi").send(h).status());
+        }
+    }
+
+    /** What a form of another site can send, whichever format an application reads it with. */
+    @Test void noCodecTakesAFormFromAnotherSite() throws Exception {
+        for (String type : new String[] {"application/x-www-form-urlencoded", "multipart/form-data"}) {
+            try (Container app = compile(
+                    "@Component public class Lines implements BodyCodec {"
+                            + " public String mediaType() { return \"" + type + "\"; }"
+                            + " public byte[] write(Object v) { return String.valueOf(v).getBytes(); }"
+                            + " public Object read(byte[] b, java.lang.reflect.Type t) { return new Note(new String(b)); } }",
+                    "public record Note(String text) { }",
+                    "@Controller public class Api { @Post(\"/n\") Note add(Note note) { return note; } }")
+                    .expectSuccess().app("t.MainWiring").start()) {
+                Handler h = app.get(Handler.class);
+                assertEquals(200, InProcess.post("/n").header("Content-Type", type).body("hi").send(h).status());
+                assertEquals(403, InProcess.post("/n").header("Content-Type", type).header("Origin", "https://evil.test").body("hi").send(h).status(), type);
+            }
         }
     }
 }

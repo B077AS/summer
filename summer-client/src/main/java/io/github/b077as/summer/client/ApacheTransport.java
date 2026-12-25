@@ -47,6 +47,9 @@ public final class ApacheTransport implements Transport.Factory {
             case HTTP_2 -> HttpVersionPolicy.FORCE_HTTP_2;
         };
         PoolingAsyncClientConnectionManagerBuilder manager = PoolingAsyncClientConnectionManagerBuilder.create()
+                // by default the sixth call to a host waits for one of five connections until its time is up
+                .setMaxConnPerRoute(Integer.MAX_VALUE)
+                .setMaxConnTotal(Integer.MAX_VALUE)
                 .setDefaultTlsConfig(TlsConfig.custom().setVersionPolicy(policy).build())
                 .setDefaultConnectionConfig(ConnectionConfig.custom()
                         .setConnectTimeout(Timeout.ofMilliseconds(settings.connectTimeout().toMillis())).build());
@@ -59,6 +62,7 @@ public final class ApacheTransport implements Transport.Factory {
                 .disableRedirectHandling()
                 .disableAutomaticRetries()
                 .disableCookieManagement()
+                .disableContentCompression()     // it would unpack the body and leave the headers saying otherwise
                 .build();
         client.start();
         return new Transport() {

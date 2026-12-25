@@ -563,7 +563,7 @@ final class ApiSpec {
         if (returns.getKind() == TypeKind.VOID) {
             if (!route.takesResponse()) success = 204;
             else if (produces != null) content = map(produces, map("schema", map("type", "string", "contentMediaType", produces)));
-        } else if (returns.toString().endsWith("java.lang.String")) {
+        } else if (graph.types.erasure(returns).toString().equals("java.lang.String")) {
             content = map(produces != null ? produces : "text/plain", map("schema", map("type", "string")));
         } else {
             content = map(produces != null ? produces : "application/json", map("schema", schemas.of(returns)));

@@ -23,6 +23,8 @@ final class EventLoop implements Runnable {
     private final ServerConfig cfg;
     private final HttpServer server;
     private volatile boolean stopped;
+    private volatile boolean ended;
+    private Thread thread;                 // set by itself, and only compared with the current one
     private long lastSweep = System.nanoTime();
 
     EventLoop(ServerConfig cfg, HttpServer server) throws IOException {
@@ -33,11 +35,18 @@ final class EventLoop implements Runnable {
     void add(SocketChannel ch) { add(ch, null, null); }
 
     /** {@code firstBytes} were already read from the socket (protocol sniffing) and are fed to the connection first. */
-    void add(SocketChannel ch, byte[] firstBytes, java.net.SocketAddress remote) { inbox.add(new Incoming(ch, firstBytes, remote)); selector.wakeup(); }
+    void add(SocketChannel ch, byte[] firstBytes, java.net.SocketAddress remote) {
+        inbox.add(new Incoming(ch, firstBytes, remote));
+        selector.wakeup();
+        if (ended) refuseInbox();
+    }
+
+    boolean isCurrentThread() { return Thread.currentThread() == thread; }
     void wakeup() { selector.wakeup(); }
     void stop() { stopped = true; selector.wakeup(); }
 
     @Override public void run() {
+        thread = Thread.currentThread();
         try {
             while (!stopped) {
                 try {
@@ -51,6 +60,17 @@ final class EventLoop implements Runnable {
         } finally {
             for (SelectionKey k : selector.keys()) { Object a = k.attachment(); if (a instanceof Connection c) c.close(); }
             try { selector.close(); } catch (IOException ignored) { }
+            ended = true;
+            refuseInbox();
+        }
+    }
+
+    /** What came too late: nobody else would close it. */
+    private void refuseInbox() {
+        Incoming in;
+        while ((in = inbox.poll()) != null) {
+            try { in.channel().close(); } catch (IOException ignored) { }
+            server.connectionClosed();
         }
     }
 
@@ -94,9 +114,9 @@ final class EventLoop implements Runnable {
         }
     }
 
-    private void onReadable(Connection c) throws IOException {
+    void onReadable(Connection c) throws IOException {
         readBuf.clear();
-        int n = c.channel.read(readBuf);
+        int n = c.read(readBuf);
         if (n < 0) { c.onPeerClosed(); return; }
         if (n > 0) c.onData(readArray, 0, n);
     }

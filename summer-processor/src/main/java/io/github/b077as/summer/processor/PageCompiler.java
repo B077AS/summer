@@ -27,6 +27,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.MatchResult;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Turns the template of a {@code @View} record into a Java class that writes the page. */
@@ -45,6 +47,9 @@ final class PageCompiler {
             "reversed", "ismap", "itemscope", "inert");
     private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    private static final Pattern ENTITY = Pattern.compile("&(?:#([0-9]{1,7})|#[xX]([0-9A-Fa-f]{1,6})|([A-Za-z][A-Za-z0-9]*));");
+    /** An address whose host ends with a value, shown here as NUL. */
+    private static final Pattern HOST = Pattern.compile("(?is)\\s*(?:https?:)?//[^/?#]*\0(?:[/?#:].*)?");
 
     private final ProcessingEnvironment env;
     private final Path output;
@@ -62,7 +67,7 @@ final class PageCompiler {
     /** What names mean where an element stands, and what the caller put inside the component being written. */
     private record Context(Map<String, Value> scope, Map<String, Slot> slots) { }
 
-    private record Slot(List<Node> nodes, Context context, String template) { }
+    private record Slot(List<Node> nodes, Context context, String template, List<String> including) { }
 
     private PageCompiler(ProcessingEnvironment env, Path output) {
         this.env = env;
@@ -208,8 +213,25 @@ final class PageCompiler {
         return new PageExpression(env, context.scope, source, "h", names).messages(messages);
     }
 
-    private String decode(String s) {
-        return s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    private static String decode(String s) {
+        return s.indexOf('&') < 0 ? s : ENTITY.matcher(s).replaceAll(m -> Matcher.quoteReplacement(character(m)));
+    }
+
+    /** What an entity stands for, or the entity itself when it is not one of these. */
+    private static String character(MatchResult entity) {
+        if (entity.group(3) == null) {
+            int code = entity.group(1) != null ? Integer.parseInt(entity.group(1)) : Integer.parseInt(entity.group(2), 16);
+            return code > 0 && Character.isValidCodePoint(code) ? Character.toString(code) : "\uFFFD";
+        }
+        return switch (entity.group(3)) {
+            case "lt" -> "<";
+            case "gt" -> ">";
+            case "quot" -> "\"";
+            case "apos" -> "'";
+            case "amp" -> "&";
+            case "nbsp" -> "\u00a0";
+            default -> entity.group();
+        };
     }
 
     private Value value(String source, Context context, int at) {
@@ -302,6 +324,15 @@ final class PageCompiler {
         return -1;
     }
 
+    /** Refuses directives that this place would not carry out: a condition that is left out shows what it was to hide. */
+    private void only(Element e, String directive, String... others) {
+        for (String other : others) {
+            if (e.attributes().containsKey(other)) {
+                throw new Problem(template, e.line(), directive + " and " + other + " on one element: put one of them on an element inside it");
+            }
+        }
+    }
+
     private void include(List<Node> nodes, Context context) throws IOException {
         for (int i = 0; i < nodes.size(); i++) {
             switch (nodes.get(i)) {
@@ -309,16 +340,20 @@ final class PageCompiler {
                 case Literal l -> out(l.text());
                 case Element e when e.name().equalsIgnoreCase("params") -> { }
                 case Element e when e.attributes().containsKey("sm-each") -> {
+                    only(e, "sm-each", "sm-else", "sm-empty", "sm-case");
                     int empty = following(nodes, i, "sm-empty");
+                    if (empty >= 0) only((Element) nodes.get(empty), "sm-empty", "sm-if", "sm-else", "sm-each", "sm-case");
                     each(e, empty < 0 ? null : (Element) nodes.get(empty), context);
                     if (empty >= 0) i = empty;
                 }
                 case Element e when e.attributes().containsKey("sm-if") && !e.attributes().containsKey("sm-else") -> {
+                    only(e, "sm-if", "sm-empty", "sm-case");
                     line("if (" + condition(e.attributes().get("sm-if"), context, e.line()) + ") {");
                     element(e, context);
                     line("}");
                     for (int next = following(nodes, i, "sm-else"); next >= 0; next = following(nodes, i, "sm-else")) {
                         Element other = (Element) nodes.get(next);
+                        only(other, "sm-else", "sm-each", "sm-empty", "sm-case");
                         String when = other.attributes().containsKey("sm-if")
                                 ? "if (" + condition(other.attributes().get("sm-if"), context, other.line()) + ") " : "";
                         line("else " + when + "{");
@@ -339,7 +374,6 @@ final class PageCompiler {
     }
 
     private void each(Element e, Element empty, Context context) throws IOException {
-        if (e.attributes().containsKey("sm-else")) throw new Problem(template, e.line(), "sm-each and sm-else on one element");
         String spec = e.attributes().get("sm-each");
         int colon = spec == null ? -1 : spec.indexOf(':');
         String[] variables = colon < 0 ? new String[0] : spec.substring(0, colon).split(",");
@@ -385,7 +419,8 @@ final class PageCompiler {
     private void element(Element e, Context context) throws IOException {
         String tag = e.name().toLowerCase(Locale.ROOT);
         for (String attribute : e.attributes().keySet()) {
-            if (attribute.startsWith("sm-") && !DIRECTIVES.contains(attribute) && !attribute.startsWith("sm-class.")) {
+            // SM-IF as well: HTML does not mind the case, so somebody may write it, and it would do nothing
+            if (attribute.regionMatches(true, 0, "sm-", 0, 3) && !DIRECTIVES.contains(attribute) && !attribute.startsWith("sm-class.")) {
                 throw new Problem(template, e.line(), "unknown attribute " + attribute);
             }
         }
@@ -443,11 +478,13 @@ final class PageCompiler {
             if (blank(node)) continue;
             if (!(node instanceof Element child)) throw new Problem(template, node.line(), "sm-match holds only elements with sm-case or sm-else");
             if (child.attributes().containsKey("sm-else")) {
+                only(child, "sm-else", "sm-if", "sm-each", "sm-empty", "sm-case");
                 otherwise = child;
                 continue;
             }
             String wanted = child.attributes().get("sm-case");
             if (wanted == null) throw new Problem(template, child.line(), "sm-match holds only elements with sm-case or sm-else");
+            only(child, "sm-case", "sm-if", "sm-each", "sm-empty");
             Value against;
             if (constants != null) {
                 if (!expressions.isConstant(constants, wanted)) {
@@ -557,10 +594,10 @@ final class PageCompiler {
             throw new Problem(template, e.line(), "a value inside " + name + " could run as code: use a data- attribute, "
                     + "or // @page in a script (write \\{ for a brace that is only text)");
         }
-        if (e.name().equalsIgnoreCase("script") && Set.of("src", "href", "xlink:href").contains(lower) && pieces.getFirst().expression) {
+        if (e.name().equalsIgnoreCase("script") && Set.of("src", "href", "xlink:href").contains(lower) && anywhere(pieces)) {
             throw new Problem(template, e.line(), "a script address starts with a fixed path, such as src=\"/js/{name}.js\"");
         }
-        if (e.name().equalsIgnoreCase("base") && lower.equals("href") && pieces.getFirst().expression) {
+        if (e.name().equalsIgnoreCase("base") && lower.equals("href") && anywhere(pieces)) {
             throw new Problem(template, e.line(), "every address in the page follows this one, scripts too: it starts with a fixed path");
         }
         boolean url = URLS.contains(lower);
@@ -589,7 +626,16 @@ final class PageCompiler {
             built.append(" + ").append(written ? PACKAGE + "PageHtml.part(" + v.code() + ")" : RT + ".str(" + v.code() + ")");
             written = true;
         }
-        line("h.attribute(" + WiringWriter.quote(name) + ", " + PACKAGE + "PageHtml.safeUrl(" + built + "));");
+        // "/{a}/{b}" without an a would be //b, which is another site
+        String address = pieces.getFirst().text.equals("/") && !pieces.getFirst().expression ? PACKAGE + "PageHtml.local(" + built + ")" : built.toString();
+        line("h.attribute(" + WiringWriter.quote(name) + ", " + PACKAGE + "PageHtml.safeUrl(" + address + "));");
+    }
+
+    /** Whether a value decides which site an address leads to. */
+    private static boolean anywhere(List<Piece> pieces) {
+        StringBuilder address = new StringBuilder();
+        for (Piece p : pieces) address.append(p.expression ? "\0" : decode(p.text));
+        return pieces.getFirst().expression || HOST.matcher(address).matches();
     }
 
     // ---- components and slots
@@ -639,7 +685,7 @@ final class PageCompiler {
         }
         Map<String, Slot> slots = new LinkedHashMap<>();
         filled.forEach((slot, list) -> {
-            if (!list.stream().allMatch(PageCompiler::blank)) slots.put(slot, new Slot(list, context, template));
+            if (!list.stream().allMatch(PageCompiler::blank)) slots.put(slot, new Slot(list, context, template, List.copyOf(including)));
         });
 
         String caller = template;
@@ -659,6 +705,11 @@ final class PageCompiler {
         if (pieces.size() == 1 && pieces.getFirst().expression) return local(value(pieces.getFirst().text, context, at));
         StringBuilder text = new StringBuilder("\"\"");
         for (Piece p : pieces) {
+            // what a component gets is text, not markup: an entity left in it would be shown as it is written
+            Matcher left = ENTITY.matcher(p.expression ? "" : p.text);
+            while (left.find()) {
+                if (character(left).equals(left.group())) throw new Problem(template, p.line, "write the character itself instead of " + left.group());
+            }
             text.append(" + ").append(p.expression ? RT + ".str(" + shown(value(p.text, context, p.line), p.line).code() + ")"
                     : WiringWriter.quote(decode(p.text)));
         }
@@ -679,8 +730,14 @@ final class PageCompiler {
             return;
         }
         String here = template;
+        List<String> inside = List.copyOf(including);
         template = slot.template;
+        // written by the caller, so what counts as including itself is what the caller is in: a box may hold a box
+        including.clear();
+        including.addAll(slot.including);
         include(slot.nodes, slot.context);
+        including.clear();
+        including.addAll(inside);
         template = here;
     }
 
@@ -724,8 +781,12 @@ final class PageCompiler {
             throw new Problem(template, marker.line(), "// @page: the page has no " + path[0] + "; it has: " + String.join(", ", context.scope.keySet()));
         }
         var expressions = expression("", context);
+        var json = new PageJson(env, expressions, names, this::line, this::out, template, marker.line());
         for (int i = 1; i < path.length; i++) {
             String variable = "v" + names[0]++;
+            if (json.secret(v.type(), path[i])) {
+                throw new Problem(template, marker.line(), "// @page: " + marker.path() + " is hidden from JSON and is never sent");
+            }
             try {
                 Value member = expressions.member(v.type(), path[i], null, variable);
                 v = new Value(RT + ".get(" + v.code() + ", " + variable + " -> " + member.code() + ")", member.type());
@@ -733,6 +794,6 @@ final class PageCompiler {
                 throw new Problem(template, marker.line(), "// @page: " + x.getMessage());
             }
         }
-        new PageJson(env, expressions, names, this::line, this::out, template, marker.line()).write(v, marker.sample(), String.join(".", path));
+        json.write(v, marker.sample(), String.join(".", path));
     }
 }

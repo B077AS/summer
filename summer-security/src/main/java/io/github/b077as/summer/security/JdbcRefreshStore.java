@@ -6,6 +6,7 @@ import io.github.b077as.summer.core.Default;
 
 import javax.sql.DataSource;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -69,5 +70,14 @@ public class JdbcRefreshStore implements RefreshStore {
 
     @Override public void revokeAll(String userId) {
         jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_refresh WHERE user_id = ?", userId));
+    }
+
+    @Override public void revokeOthers(String userId, Set<String> logins) {
+        jdbc.with(connection -> {
+            for (String login : Jdbc.query(connection, "SELECT id FROM summer_refresh WHERE user_id = ?", rows -> rows.getString(1), userId)) {
+                if (!logins.contains(login)) Jdbc.update(connection, "DELETE FROM summer_refresh WHERE id = ?", login);
+            }
+            return null;
+        });
     }
 }

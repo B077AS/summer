@@ -38,6 +38,8 @@ final class Smtp implements AutoCloseable {
     }
 
     private final Server server;
+    /** The connection under the TLS one: closing that one waits for a thread that is writing to it, closing this never does. */
+    private volatile Socket tcp;
     private Socket socket;
     private InputStream in;
     private OutputStream out;
@@ -63,7 +65,7 @@ final class Smtp implements AutoCloseable {
     }
 
     private void connect() throws IOException {
-        socket = new Socket();
+        socket = tcp = new Socket();
         socket.connect(new InetSocketAddress(server.host, server.port), (int) server.timeout.toMillis());
         socket.setSoTimeout((int) server.timeout.toMillis());
         socket.setTcpNoDelay(true);
@@ -270,7 +272,7 @@ final class Smtp implements AutoCloseable {
 
     private void drop() {
         try {
-            if (socket != null) socket.close();
+            if (tcp != null) tcp.close();
         } catch (IOException ignored) {
             // it is being thrown away
         }
@@ -278,7 +280,13 @@ final class Smtp implements AutoCloseable {
 
     @Override public void close() {
         try {
-            if (socket != null && !socket.isClosed()) within(() -> command("QUIT"));
+            if (tcp != null && !tcp.isClosed()) {
+                within(() -> {
+                    command("QUIT");
+                    socket.close();
+                    return null;
+                });
+            }
         } catch (IOException ignored) {
             // the server has gone first
         } finally {

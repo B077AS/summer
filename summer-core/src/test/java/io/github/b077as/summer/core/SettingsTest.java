@@ -44,6 +44,22 @@ class SettingsTest {
         assertEquals("base", s.get("b").orElseThrow());
     }
 
+    /** PowerShell's {@code -Encoding utf8} writes one. */
+    @Test void aByteOrderMarkIsNotPartOfTheFirstKey() throws IOException {
+        file("application.properties", "\uFEFFa=1\nb=2\n");
+        assertEquals("1", load(Map.of()).get("a").orElseThrow());
+        file("application.properties", "\uFEFF");
+        assertTrue(load(Map.of()).get("a").isEmpty());
+        file("application.properties", "");
+        assertTrue(load(Map.of()).get("a").isEmpty());
+    }
+
+    @Test void aListsDefaultThatCannotBeResolvedIsAProblemLikeAnyOther() throws IOException {
+        Container c = new Container(load(Map.of()));
+        assertEquals(List.of(), c.bind("app").list("hosts", Converters.STRING, "${nowhere}"));
+        assertEquals(List.of("app.hosts: nothing defines ${nowhere} (default)"), assertThrows(ConfigException.class, c::checkConfig).problems());
+    }
+
     @Test void aRequiredImportThatIsMissingFails() throws IOException {
         file("application.properties", "summer.config.import=nope.properties\n");
         assertTrue(assertThrows(ConfigException.class, () -> load(Map.of())).getMessage().contains("nope.properties"));

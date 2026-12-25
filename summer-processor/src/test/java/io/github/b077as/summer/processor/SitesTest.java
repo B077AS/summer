@@ -128,6 +128,7 @@ class SitesTest {
             assertEquals(401, InProcess.get("/me").header("Cookie", there).send(main).status());
             // the same token under the other name opens nothing either
             assertEquals(401, InProcess.get("/me").header("Cookie", here.replace("session=", "session-blog=")).send(blog).status());
+            assertEquals(401, InProcess.get("/me").header("Cookie", there.replace("session-blog=", "session=blog ")).send(main).status());
             assertEquals(403, InProcess.get("/admin/x").header("Cookie", there).send(blog).status(), "a restriction counts on every site");
         }
     }

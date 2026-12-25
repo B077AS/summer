@@ -6,6 +6,7 @@ import io.github.b077as.summer.data.Db;
 import io.github.b077as.summer.data.Pool;
 import io.github.b077as.summer.data.Transaction;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -154,6 +155,75 @@ class DataHardeningTest {
             assertEquals(100L * 402, total(db));
             assertEquals(402L, db.sql("select count(*) from accounts").one(Long.class));
             assertEquals(0, app.get(Pool.class).inUse());
+        }
+    }
+
+    /** After a deadlock the database has rolled everything back. Who catches it and goes on must not keep the second half alone. */
+    @ParameterizedTest @ValueSource(strings = {"h2", "postgres", "mysql", "mariadb"})
+    void aDeadlockThatIsCaughtIsNotHalfKept(String kind) throws Exception {
+        try (Pool pool = Pool.of(url(kind), "", "", 4)) {
+            Db db = Db.of(pool);
+            for (String t : List.of("dl_rows", "dl_log")) db.sql("drop table if exists " + t).update();
+            db.sql("create table dl_rows (id int primary key, x int)").update();
+            db.sql("create table dl_log (who int, half int)").update();
+            db.sql("insert into dl_rows values (1, 0), (2, 0)").update();
+            var both = new java.util.concurrent.CyclicBarrier(2);
+            var caught = new java.util.concurrent.atomic.AtomicInteger();
+            List<Thread> threads = new java.util.ArrayList<>();
+            for (int i = 1; i <= 2; i++) {
+                int me = i;
+                threads.add(Thread.startVirtualThread(() -> {
+                    try {
+                        Transaction.run(() -> {
+                            db.sql("insert into dl_log values (:me, 1)").bind("me", me).update();
+                            db.sql("update dl_rows set x = x + 1 where id = :id").bind("id", me).update();
+                            both.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                            try {
+                                db.sql("update dl_rows set x = x + 1 where id = :id").bind("id", 3 - me).update();
+                            } catch (DataException e) {
+                                caught.incrementAndGet();
+                            }
+                            db.sql("insert into dl_log values (:me, 2)").bind("me", me).update();
+                        });
+                    } catch (DataException e) {
+                        // the one that lost
+                    }
+                }));
+            }
+            for (Thread t : threads) t.join();
+            assertEquals(1, caught.get());
+            assertEquals(List.of(2L), db.sql("select count(*) from dl_log group by who").list(Long.class), "one whole transaction, and nothing of the other");
+            assertEquals(0, pool.inUse());
+            for (String t : List.of("dl_rows", "dl_log")) db.sql("drop table " + t).update();
+        }
+    }
+
+    /** The same on SQLite, which rolls back when the file cannot grow, and when a statement says so. */
+    @Test void aTransactionThatSqliteEndedKeepsNothing() throws Exception {
+        try (Pool pool = Pool.of(url("sqlite"), "", "", 2)) {
+            Db db = Db.of(pool);
+            db.sql("create table t (x text unique)").update();
+            db.sql("insert into t values ('there')").update();
+            for (String failing : List.of("insert into t values (:x)", "insert or rollback into t values ('there')")) {
+                String x = failing.contains(":x") ? "y".repeat(500_000) : null;
+                var ended = assertThrows(DataException.class, () -> Transaction.run(() -> {
+                    db.sql("pragma max_page_count = 30").list(Long.class);
+                    db.sql("insert into t values ('first')").update();
+                    assertThrows(DataException.class, () -> {
+                        var sql = db.sql(failing);
+                        (x == null ? sql : sql.bind("x", x)).update();
+                    });
+                    db.sql("insert into t values ('after')").update();
+                }));
+                assertTrue(ended.getMessage().contains("rolled back"), ended.getMessage());
+                assertEquals(List.of("there"), db.sql("select x from t").list(String.class));
+            }
+            // one that fails and is still running goes on
+            Transaction.run(() -> {
+                assertThrows(DataException.Duplicate.class, () -> db.sql("insert into t values ('there')").update());
+                db.sql("insert into t values ('after')").update();
+            });
+            assertEquals(2, db.sql("select count(*) from t").one(Long.class));
         }
     }
 

@@ -49,6 +49,7 @@ class IssuerTest {
     private volatile String discovery;
     private volatile int status = 200;
     private volatile boolean stall;
+    private volatile int slow;
     private final AtomicInteger fetched = new AtomicInteger();
 
     @BeforeEach void issuer() throws Exception {
@@ -67,6 +68,7 @@ class IssuerTest {
                 });
                 return;
             }
+            if (slow > 0) java.util.concurrent.locks.LockSupport.parkNanos(slow * 1_000_000L);
             if (path.equals("/moved")) {
                 exchange.response().status(302).setHeader("Location", url + "/keys").body("");
                 return;
@@ -213,6 +215,49 @@ class IssuerTest {
         }
     }
 
+    /** Entra puts no at_hash and no typ into an ID token, only the nonce of the login. Older Keycloaks put it into access tokens too. */
+    @Test void aNonceTellsAnIdTokenUnlessItSaysItIsAnAccessToken() throws Exception {
+        KeyPair pair = pair("ES256", 0);
+        publish(jwk("one", pair));
+        try (Container app = start(compile())) {
+            Handler h = app.get(Handler.class);
+            assertEquals(401, get(h, "/me", token("ES256", "one", pair, claims(",\"nonce\":\"x\""))));
+            for (String more : List.of("\"typ\":\"Bearer\"", "\"scp\":\"read\"")) {
+                assertEquals(200, get(h, "/me", token("ES256", "one", pair, claims(",\"nonce\":\"x\"," + more))), more);
+            }
+        }
+    }
+
+    /** Nobody called for longer than old keys are good for, then several at once: one fetches, the others wait for it. */
+    @Test void afterALongSilenceNobodyIsRefusedWhileTheKeysAreFetched() throws Exception {
+        KeyPair pair = pair("ES256", 0);
+        publish(jwk("one", pair));
+        try (Container app = start(compile(), "security.issuer.refresh", "100ms", "security.issuer.pause", "1ms",
+                "security.issuer.max-stale", "100ms")) {
+            Handler h = app.get(Handler.class);
+            String token = token("ES256", "one", pair, claims(""));
+            assertEquals(200, get(h, "/me", token));
+            Thread.sleep(300);
+            slow = 50;
+            var statuses = new java.util.concurrent.ConcurrentLinkedQueue<Integer>();
+            try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                for (int i = 0; i < 10; i++) threads.submit(() -> statuses.add(get(h, "/me", token)));
+            }
+            assertEquals(java.util.Collections.nCopies(10, 200), List.copyOf(statuses));
+        }
+    }
+
+    /** Auth0 wants a claim of one's own to be named like a web address, dots and all. */
+    @Test void rolesMayBeInAClaimWithDotsInItsName() throws Exception {
+        KeyPair pair = pair("ES256", 0);
+        publish(jwk("one", pair));
+        try (Container app = start(compile(), "security.issuer.roles-claim", "https://shop.example/roles")) {
+            Handler h = app.get(Handler.class);
+            assertEquals(200, get(h, "/admin", token("ES256", "one", pair, claims(",\"https://shop.example/roles\":[\"admin\"]"))));
+            assertEquals(403, get(h, "/admin", token("ES256", "one", pair, claims(",\"roles\":[\"admin\"]"))));
+        }
+    }
+
     @Test void aNewKeyIsPickedUpAndAFloodOfUnknownOnesAsksOnce() throws Exception {
         KeyPair old = pair("ES256", 0);
         KeyPair next = pair("ES256", 0);
@@ -286,7 +331,7 @@ class IssuerTest {
         Compile c = compile();
         var noAudience = c.app("t.MainWiring").property("security.issuer.url", url);
         assertThrows(Exception.class, noAudience::start);
-        for (String[] bad : new String[][]{{"security.issuer.jwks", "http://keys.example/jwks"}, {"security.issuer.url", "http://login.example"},
+        for (String[] bad : new String[][]{{"security.issuer.jwks", "http://keys.example/jwks"}, {"security.issuer.jwks", "http://127.keys.example/jwks"}, {"security.issuer.url", "http://login.example"},
                 {"security.issuer.algorithms", "HS256"}, {"security.issuer.url", "file:///etc/keys"}}) {
             assertThrows(Exception.class, () -> start(c, bad[0], bad[1]).close(), bad[1]);
         }

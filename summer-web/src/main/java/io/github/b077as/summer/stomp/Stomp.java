@@ -53,6 +53,7 @@ public class Stomp implements SocketHandler {
 
     private static final class Session {
         boolean connected;
+        boolean gone;   // guarded by the session, as is adding a subscription
         final Map<String, String> subscriptions = new ConcurrentHashMap<>();   // id -> destination
     }
 
@@ -168,15 +169,10 @@ public class Stomp implements SocketHandler {
                     error(socket, "not allowed");
                     return;
                 }
-                if (session.subscriptions.size() >= MAX_SUBSCRIPTIONS || session.subscriptions.putIfAbsent(id, destination) != null) {
+                if (!follow(socket, session, destination, id)) {
                     error(socket, "too many subscriptions, or an id used twice");
                     return;
                 }
-                topics.compute(destination, (key, followers) -> {
-                    Map<WebSocket, List<String>> all = followers == null ? new ConcurrentHashMap<>() : followers;
-                    all.merge(socket, List.of(id), (old, more) -> java.util.stream.Stream.concat(old.stream(), more.stream()).toList());
-                    return all;
-                });
             }
             case "UNSUBSCRIBE" -> {
                 String id = frame.headers().get("id");
@@ -231,7 +227,25 @@ public class Stomp implements SocketHandler {
 
     private void forget(WebSocket socket) {
         Session session = sessions.remove(socket);
-        if (session != null) session.subscriptions.forEach((id, destination) -> unfollow(socket, destination, id));
+        if (session == null) return;
+        synchronized (session) {
+            session.gone = true;
+            session.subscriptions.forEach((id, destination) -> unfollow(socket, destination, id));
+        }
+    }
+
+    /** False if the subscription is one too many. A socket forgotten meanwhile, by a send that failed, follows nothing more. */
+    private boolean follow(WebSocket socket, Session session, String destination, String id) {
+        synchronized (session) {
+            if (session.gone) return true;
+            if (session.subscriptions.size() >= MAX_SUBSCRIPTIONS || session.subscriptions.putIfAbsent(id, destination) != null) return false;
+            topics.compute(destination, (key, followers) -> {
+                Map<WebSocket, List<String>> all = followers == null ? new ConcurrentHashMap<>() : followers;
+                all.merge(socket, List.of(id), (old, more) -> java.util.stream.Stream.concat(old.stream(), more.stream()).toList());
+                return all;
+            });
+            return true;
+        }
     }
 
     private void unfollow(WebSocket socket, String destination, String id) {

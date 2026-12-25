@@ -27,6 +27,7 @@ final class FakeTransaction extends CurrentTransaction {
     private final Map<Object, Object> parts = new IdentityHashMap<>();
     private Connection connection;
     private boolean byHand;
+    final List<Exception> failures = new ArrayList<>();
     /** What the scheduler gave as the place it writes to. */
     Object source;
 
@@ -102,6 +103,8 @@ final class FakeTransaction extends CurrentTransaction {
             throw new IllegalStateException(e);
         }
     }
+
+    @Override public void failed(Object source, Exception error) { failures.add(error); }
 
     @Override public void onCommit(Runnable action) { after.add(action); }
 

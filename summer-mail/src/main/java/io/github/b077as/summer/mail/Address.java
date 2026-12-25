@@ -25,7 +25,7 @@ record Address(String name, String mailbox, boolean international) {
         }
         if (name.indexOf('<') >= 0 || name.indexOf('>') >= 0) throw bad();     // two addresses in one
         int at = mailbox.lastIndexOf('@');
-        if (at < 1) throw bad();
+        if (at < 1 || mailbox.length() > 320) throw bad();      // before IDN, which has an exception of its own for a very long domain
         String local = mailbox.substring(0, at);
         String domain;
         try {

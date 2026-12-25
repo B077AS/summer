@@ -175,33 +175,35 @@ public final class Router implements Handler {
 
     private void serve(Exchange exchange) throws Exception {
         if (Cors.handle(options, exchange)) return;   // a preflight carries no credentials, so no filter sees it
+        ErrorRoute<?>[] gaveUp = new ErrorRoute<?>[1];
         try {
             if (guard == null) {
-                filter(exchange, 0);
+                filter(exchange, 0, gaveUp);
             } else {
-                guard.around(exchange, segments(exchange.request()), () -> filter(exchange, 0));
+                guard.around(exchange, segments(exchange.request()), () -> filter(exchange, 0, gaveUp));
             }
         } catch (Exception e) {
-            failed(exchange, e);
+            failed(exchange, e, gaveUp);
         }
         if (options.compression()) Compression.apply(options, exchange);
     }
 
-    private void filter(Exchange exchange, int at) throws Exception {
+    private void filter(Exchange exchange, int at, ErrorRoute<?>[] gaveUp) throws Exception {
         if (at < filters.size()) {
-            filters.get(at).filter(exchange, () -> filter(exchange, at + 1));
+            filters.get(at).filter(exchange, () -> filter(exchange, at + 1, gaveUp));
             return;
         }
         try {
             dispatch(exchange);
         } catch (Exception e) {
-            failed(exchange, e);
+            failed(exchange, e, gaveUp);
         }
     }
 
-    private void failed(Exchange exchange, Exception thrown) throws Exception {
+    /** @param gaveUp holds the handler that threw, if one did: what it threw passes here again and is not for it */
+    private void failed(Exchange exchange, Exception thrown, ErrorRoute<?>[] gaveUp) throws Exception {
         ErrorRoute<Exception> route = handlerOf(thrown.getClass());
-        if (route == null) {
+        if (route == null || route == gaveUp[0]) {
             if (!(thrown instanceof HttpError e)) throw thrown;
             problem(exchange, e);
             return;
@@ -213,6 +215,7 @@ public final class Router implements Handler {
         } catch (HttpError e) {
             problem(exchange, e);
         } catch (Exception e) {
+            gaveUp[0] = route;
             if (e != thrown) e.addSuppressed(thrown);
             throw e;
         }

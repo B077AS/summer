@@ -398,6 +398,46 @@ class EntityTest {
         assertThrows(Exception.class, () -> sql(three, url, "apply", "select label from tags => x"));
     }
 
+    /** SQLite changes a column by making the table anew. What others added to it, by hand or in a change file, is not Summer's to drop. */
+    @ParameterizedTest @ValueSource(strings = {"false", "true"})
+    void whatOthersAddedToASqliteTableOutlivesARebuild(String drop) throws Exception {
+        String url = url("sqlite");
+        Compile one = version("@Table(\"things\") public record Thing(@Id long id, @Nullable String name, @Nullable String gone) { }");
+        sql(one, url, "apply", "create table log (x text);create view names as select name from things;"
+                + "alter table things add column extra text;alter table things add column kind text default (lower('ABC'));"
+                + "create index by_gone on things (gone);create unique index one_name on things (name) where name <> 'name';"
+                + "insert into things (name, extra) values ('ann', 'precious'), (null, null)");
+        try (Connection c = DriverManager.getConnection(url); Statement s = c.createStatement()) {
+            s.execute("create trigger noted after insert on things begin insert into log values (new.name); end");
+        }
+        Compile two = version("@Table(\"stuff\") @Was(\"things\") public record Thing(@Id long id, @Was(\"name\") String title) { }");
+        Files.createDirectories(two.out.resolve("changes"));
+        Files.writeString(two.out.resolve("changes/0001-names.sql"), "update stuff set title = 'none' where title is null;create index by_extra on stuff (extra);");
+        sql(two, url, "apply", "select extra || kind from stuff where title = 'ann' => preciousabc;"
+                + "select group_concat(name) from (select name from sqlite_master where type in ('index', 'trigger') and name not like 'by_gone' and sql is not null order by name) => by_extra,noted,one_name;"
+                + "select count(*) from names => 2;"
+                + "select sql like '%(title) where title <> ''name''%' from sqlite_master where name = 'one_name' => 1;"
+                + "insert into stuff (title) values ('bob');select x from log => bob", "db.schema-drop", drop);
+    }
+
+    @Test void aWithThatReplacesCountsItsRows() throws Exception {
+        Compile c = version("@Table(\"things\") public record Thing(@Id long id, String name) { }",
+                "public interface Things extends Repo<Thing, Long> { @Query(\"with a as (select :id as id) insert or replace into things (id, name) select id, 'x' from a\") int put(long id); }",
+                "@Component public class Puts implements Runnable { private final Things things; public Puts(Things things) { this.things = things; } "
+                        + "public void run() { if (things.put(1) + things.put(1) != 2 || things.count() != 1) throw new AssertionError(); } }");
+        try (var app = start(c, url("sqlite"), "apply")) {
+            app.run(c, "t.Puts");
+        }
+    }
+
+    /** The driver takes the schema's name for a pattern: "a_b" is "axb" too, and the tables there are not ours. */
+    @Test void tablesOfASchemaWithAlmostTheSameNameAreNotOurs() throws Exception {
+        String url = url("h2") + ";INIT=create schema if not exists a_b\\;create schema if not exists axb\\;"
+                + "create table if not exists axb.things (id bigint)\\;set schema a_b";
+        Compile one = version("@Table(\"things\") public record Thing(@Id long id, String name) { }");
+        sql(one, url, "apply", "insert into things (name) values ('ann');select name from things => ann");
+    }
+
     @Test void removingAnOptionalFieldNeedsNoStatementsAndJsonShowsWhatWasLoaded() throws Exception {
         String url = url("h2");
         try (var app = start(version("@Table(\"users\") public record User(@Id long id, @Nullable String nick) { }"), url, "apply")) {

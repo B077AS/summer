@@ -5,6 +5,7 @@ import io.github.b077as.summer.web.BadRequest;
 import io.github.b077as.summer.web.JsonCodec;
 import io.github.b077as.summer.web.PasswordHolder;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.json.JsonFactory;
@@ -23,9 +24,12 @@ import java.util.Optional;
 @Component
 @SuppressWarnings("exports")     // the library is an optional dependency: whoever uses this class requires it
 public class JacksonCodec implements JsonCodec {
-    /** An application's own mapper keeps password hashes to itself too. */
+    /** An application's own mapper keeps password hashes to itself too: in a record, behind a getter or in a public field. */
+    @JsonIgnoreProperties(value = "passwordHash", allowSetters = true)
     private interface HidesHash {
         @JsonIgnore String passwordHash();
+
+        @JsonIgnore String getPasswordHash();
     }
 
     private final ObjectMapper mapper;

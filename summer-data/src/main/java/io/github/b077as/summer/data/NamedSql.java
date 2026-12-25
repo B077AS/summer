@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
  * @param writes whether it surely changes data or tables
  */
 record NamedSql(String sql, List<Object> values, boolean writes) {
-    private static final Pattern NOT_IN = Pattern.compile("(?is).*\\bnot\\s+in\\s*\\(\\s*");
+    private static final Pattern NOT_IN = Pattern.compile("(?is).*\\bnot(\\s+|\\s*\\([^()]*\\b)in\\s*\\([^()]*");
 
     /** Where the text quoted by {@code $$} or {@code $tag$} at {@code i} ends, or 0 if no such quote starts there. */
     static int dollarQuoted(String text, int i) {
@@ -35,7 +35,7 @@ record NamedSql(String sql, List<Object> values, boolean writes) {
 
     private static final Pattern WRITES = Pattern.compile(
             "(?is)[\\s(]*(insert|update|delete|merge|replace|truncate|create|alter|drop)\\b.*"
-            + "|[\\s(]*with\\b.*\\b(insert\\s+into|delete\\s+from|merge\\s+into|update\\b.*\\bset)\\b.*");
+            + "|[\\s(]*with\\b.*\\b((insert(\\s+or\\s+\\w+)?|replace)\\s+into|delete\\s+from|merge\\s+into|update\\b.*\\bset)\\b.*");
 
     private static boolean writes(String bare) { return WRITES.matcher(bare).matches(); }
 

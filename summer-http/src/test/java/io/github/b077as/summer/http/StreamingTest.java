@@ -4,7 +4,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,6 +18,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -95,6 +98,88 @@ class StreamingTest {
         try (Raw c = new Raw(s.port())) { assertEquals(200, c.send(Raw.get("/")).readHead().status()); }
     }
 
+    /** An event stream kept in a list for others to send to, say. */
+    @Test void whoKeptTheStreamCannotWriteIntoTheNextResponse() throws Exception {
+        AtomicReference<OutputStream> kept = new AtomicReference<>();
+        AtomicReference<EventStream> events = new AtomicReference<>();
+        HttpServer s = start(x -> {
+            switch (x.request().rawPath()) {
+                case "/chunked" -> x.response().stream(out -> { kept.set(out); out.write('a'); });
+                case "/fixed" -> x.response().stream(1, out -> { kept.set(out); out.write('a'); });
+                case "/events" -> x.response().events(e -> { events.set(e); e.send("a"); });
+                default -> x.response().text("second");
+            }
+        });
+        try (Raw c = new Raw(s.port())) {
+            for (String path : new String[] {"/chunked", "/fixed"}) {
+                assertEquals("a", c.send(Raw.get(path)).read().text());
+                assertThrows(IOException.class, () -> { kept.get().write(new byte[10_000]); }, path);
+                assertThrows(IOException.class, () -> { kept.get().write('b'); }, path);
+                assertThrows(IOException.class, () -> kept.get().flush(), path);
+                assertEquals("second", c.send(Raw.get("/2")).read().text(), path);
+            }
+            assertEquals("data: a\n\n", c.send(Raw.get("/events")).read().text());
+            assertThrows(IOException.class, () -> events.get().send("late"));
+            assertEquals("second", c.send(Raw.get("/2")).read().text());
+        }
+    }
+
+    @Test void whoWritesWhileTheStreamEndsDoesNotBreakItsFraming() throws Exception {
+        AtomicReference<OutputStream> kept = new AtomicReference<>();
+        HttpServer s = start(x -> {
+            if (x.request().rawPath().equals("/stream")) x.response().stream(out -> { kept.set(out); out.write('a'); Thread.yield(); });
+            else x.response().text("second");
+        });
+        var done = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread other = Thread.ofPlatform().start(() -> {
+            while (!done.get()) {
+                OutputStream out = kept.get();
+                if (out == null) continue;
+                try {
+                    out.write('x');
+                    out.flush();
+                    java.util.concurrent.locks.LockSupport.parkNanos(1_000);     // or it would keep the lock to itself
+                } catch (IOException ended) {
+                    kept.compareAndSet(out, null);
+                }
+            }
+        });
+        try (Raw c = new Raw(s.port())) {
+            for (int i = 0; i < 300; i++) {
+                assertTrue(c.send(Raw.get("/stream")).read().text().matches("[ax]+"), "request " + i);
+                assertEquals("second", c.send(Raw.get("/2")).read().text(), "request " + i);
+            }
+        } finally {
+            done.set(true);
+            other.join();
+        }
+    }
+
+    @Test void nothingFollowsAStreamThatTimedOutEvenIfItsWriterIgnoresThat() throws Exception {
+        int size = 20_000_000;
+        BodyWriter careless = out -> {
+            try { out.write(new byte[size]); } catch (IOException ignored) { }
+        };
+        HttpServer s = start(x -> {
+            switch (x.request().rawPath()) {
+                case "/fixed" -> x.response().stream(size, careless);
+                case "/chunked" -> x.response().stream(careless);
+                default -> x.response().text("second");
+            }
+        }, b -> b.writeTimeout(Duration.ofSeconds(1)));
+        for (String path : new String[] {"/fixed", "/chunked"}) {
+            long before = s.timeouts();
+            try (Raw c = new Raw(s.port())) {
+                c.send(Raw.get(path) + Raw.get("/2"));
+                while (s.timeouts() == before) Thread.sleep(10);
+                var all = new ByteArrayOutputStream();
+                c.socket.setSoTimeout(1000);
+                try { c.stream().transferTo(all); } catch (IOException timeoutOrReset) { }
+                assertFalse(all.toString(StandardCharsets.ISO_8859_1).contains("second"), path + " was followed by the next response");
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ fixed-length streaming
 
     @Test void streamWithAKnownLengthUsesContentLength() throws Exception {
@@ -167,6 +252,19 @@ class StreamingTest {
         }
     }
 
+    @Test void aFileThatIsGoneOrChangedAfterTheHandlerChoseItIsA500(@TempDir Path dir) throws Exception {
+        HttpServer s = start(x -> {
+            Path f = Files.writeString(dir.resolve("f"), "hello");
+            x.response().file(f);
+            if (x.request().rawPath().equals("/gone")) Files.delete(f);
+            else Files.writeString(f, "longer than before");
+        });
+        try (Raw c = new Raw(s.port())) {
+            assertEquals(500, c.send(Raw.get("/gone")).read().status());
+            assertEquals(500, c.send(Raw.get("/changed")).read().status(), "and the connection goes on");
+        }
+    }
+
     @Test void aMissingFileIsRefusedWhenTheHandlerAsks(@TempDir Path dir) {
         assertThrows(IOException.class, () -> new Response().file(dir.resolve("nope")));
         assertThrows(IOException.class, () -> new Response().file(dir), "a directory is not a file");
@@ -204,6 +302,17 @@ class StreamingTest {
         assertTrue(rec.events.contains("done GET /missing 404"), rec.events.toString());
         assertTrue(rec.events.contains("rejected 400"), rec.events.toString());
         assertTrue(rec.events.contains("timeout header"), rec.events.toString());
+    }
+
+    @Test void aListenerThatFailsWithAnErrorDoesNotLeaveConnectionsCounted() throws Exception {
+        HttpServer s = start(x -> x.response().text("ok"), b -> b.listener(new ServerListener() {
+            @Override public void connectionClosed(SocketAddress r) { throw new NoClassDefFoundError("a test"); }
+        }));
+        for (int i = 0; i < 3; i++) {
+            try (Raw c = new Raw(s.port())) { assertEquals(200, c.send(Raw.get("/")).read().status()); }
+        }
+        waitFor(() -> s.activeConnections() == 0);
+        assertEquals(0, s.activeConnections());
     }
 
     @Test void aListenerThatThrowsNeverBreaksARequest() throws Exception {

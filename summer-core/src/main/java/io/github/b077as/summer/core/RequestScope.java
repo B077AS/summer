@@ -74,7 +74,7 @@ public final class RequestScope {
                 for (int i = closers == null ? -1 : closers.size() - 1; i >= 0; i--) {
                     try {
                         closers.get(i).run();
-                    } catch (RuntimeException e) {
+                    } catch (RuntimeException | Error e) {
                         if (failure != null) failure.addSuppressed(e);
                         else System.getLogger(RequestScope.class.getName()).log(System.Logger.Level.WARNING, "closing a request component failed", e);
                     }

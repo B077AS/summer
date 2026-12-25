@@ -6,6 +6,7 @@ import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -174,13 +175,34 @@ public final class Container implements AutoCloseable {
         }
     }
 
+    /** Closes a component that could not start: now, and not again at the end. */
+    private void discard(Object component, Throwable why) {
+        Task close = null;
+        lifecycle.lock();
+        try {
+            for (int i = closers.size() - 1; i >= 0; i--) if (closers.get(i).component == component) close = closers.remove(i).task;
+        } finally {
+            lifecycle.unlock();
+        }
+        try {
+            if (close != null) close.run();
+        } catch (Throwable e) {
+            if (e != why) why.addSuppressed(e);
+        }
+    }
+
     /** Registers a singleton created on first use; {@code init} attaches its lifecycle methods and listeners. */
     public <T> Provider<T> lazy(String name, Supplier<T> factory, Consumer<T> init, Class<?>... types) {
         Lazy<T> lazy = new Lazy<>(() -> within(() -> {
             T component = factory.get();
             if (component == null) throw new WiringException("the factory for component '" + name + "' returned null");
             track(component);
-            init.accept(component);
+            try {
+                init.accept(component);
+            } catch (Throwable e) {
+                discard(component, e);      // whoever asks next gets a new one
+                throw e;
+            }
             return component;
         }));
         entries.add(new Entry(name, List.of(types), lazy::get));
@@ -248,6 +270,16 @@ public final class Container implements AutoCloseable {
         }
     }
 
+    /** Java ends when its hooks have. If another thread is closing already, that one is waited for, but not for ever: it may be waiting for Java to end. */
+    void closeAtExit() {
+        close();
+        try {
+            if (!stopped.await(2, TimeUnit.MINUTES)) LOG.log(System.Logger.Level.WARNING, "the program ends before the application has closed");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     void shutdownHook(Thread hook) { this.shutdownHook = hook; }
 
     /** Stops and closes every component, newest first. A failure is logged and the others still run. Safe to call twice. */
@@ -275,7 +307,7 @@ public final class Container implements AutoCloseable {
             if (t == null) continue;
             try {
                 t.run();
-            } catch (Exception e) {
+            } catch (Throwable e) {     // an Error too: the others have connections and jobs of their own to end
                 LOG.log(System.Logger.Level.WARNING, "stopping " + run.get(i).component.getClass().getName() + " failed", e);
             }
         }

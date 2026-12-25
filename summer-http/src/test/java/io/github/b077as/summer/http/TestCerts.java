@@ -48,6 +48,19 @@ final class TestCerts {
         keytool(a.toArray(new String[0]));
     }
 
+    /** Like {@link #keypair} with an RSA key. */
+    void rsaKeypair(String alias, String dn, String san) throws Exception {
+        keytool("-genkeypair", "-alias", alias, "-keyalg", "RSA", "-keysize", "2048", "-dname", dn, "-validity", "30", "-ext", "SAN=" + san,
+                "-keystore", alias + ".p12", "-storepass", PW, "-storetype", "PKCS12");
+    }
+
+    /** Like {@link #keypair}, for localhost and with a name of another kind too, as Windows domains issue them. */
+    void otherNameKeypair(String alias) throws Exception {
+        keytool("-genkeypair", "-alias", alias, "-keyalg", "EC", "-groupname", "secp256r1", "-dname", "CN=localhost,O=Domain", "-validity", "30",
+                "-ext", "2.5.29.17=301EA011060A2B060104018237140203A0030C016182096C6F63616C686F7374", "-keystore", alias + ".p12", "-storepass", PW,
+                "-storetype", "PKCS12");
+    }
+
     /** A client certificate with an explicit start date (keytool syntax: "yyyy/MM/dd HH:mm:ss" or "+1y"). */
     void dated(String alias, String dn, String startDate) throws Exception {
         keytool("-genkeypair", "-alias", alias, "-keyalg", "EC", "-groupname", "secp256r1", "-dname", dn, "-validity", "30", "-startdate", startDate,

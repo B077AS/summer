@@ -150,6 +150,45 @@ class TxJobsTest {
         return all.toString();
     }
 
+    /** The database has taken back all of it, the first job and the sale too: catching the error must not keep what came after. */
+    @ParameterizedTest @ValueSource(strings = {"h2", "postgres", "mysql", "mariadb"})
+    void aDeadlockWhileSchedulingIsNotHalfKept(String kind) throws Exception {
+        try (Running r = new Running(kind, compile(false))) {
+            Instant later = Instant.now().plus(Duration.ofDays(1));
+            for (String key : List.of("a", "b")) r.mark.at(key, later, "");
+            var both = new java.util.concurrent.CyclicBarrier(2);
+            var caught = new java.util.concurrent.atomic.AtomicInteger();
+            List<Thread> threads = new ArrayList<>();
+            for (List<String> keys : List.of(List.of("a", "b"), List.of("b", "a"))) {
+                String me = keys.getFirst();
+                threads.add(Thread.startVirtualThread(() -> {
+                    try {
+                        r.shop.accept("tx", () -> {
+                            r.sale(me + "1");
+                            r.mark.at(me, later, "changed");
+                            try {
+                                both.await(10, TimeUnit.SECONDS);
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                            try {
+                                r.mark.at(keys.getLast(), later, "changed");
+                            } catch (IllegalStateException e) {
+                                caught.incrementAndGet();
+                            }
+                            r.sale(me + "2");
+                        });
+                    } catch (DataException e) {
+                        // the one that lost
+                    }
+                }));
+            }
+            for (Thread t : threads) t.join();
+            assertEquals(1, caught.get());
+            assertEquals(List.of(2L), r.db.sql("select count(*) from sale group by substring(id, 1, 1)").list(Long.class), "one whole transaction, and nothing of the other");
+        }
+    }
+
     @ParameterizedTest @ValueSource(strings = {"memory", "h2", "sqlite", "postgres", "mysql", "mariadb"})
     void theRowAndTheJobAreBothThereOrNeither(String kind) throws Exception {
         try (Running r = start(kind)) {

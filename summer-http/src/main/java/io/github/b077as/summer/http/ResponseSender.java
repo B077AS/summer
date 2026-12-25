@@ -5,6 +5,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
 /**
@@ -39,6 +40,8 @@ final class ResponseSender {
         } catch (Throwable t) {
             LOG.log(System.Logger.Level.WARNING, "handler failed for " + req + ": " + t, t);
             return failure();
+        } finally {
+            Thread.interrupted();                    // left by the handler: it would break the writing, and the next request
         }
         return ex.response();
     }
@@ -76,7 +79,8 @@ final class ResponseSender {
     private Response plaintextAnswer(Request req) {
         String host = req.headers().first("host");
         if (cfg.plaintext == PlaintextPolicy.REDIRECT && host != null && !host.isEmpty() && req.rawPath().startsWith("/")) {
-            return new Response().status(Status.PERMANENT_REDIRECT).header("Location", "https://" + host + req.target()).header("Cache-Control", "no-store");
+            String query = req.rawQuery() == null ? "" : "?" + req.rawQuery();       // not the target: that may hold a host of its own
+            return new Response().status(Status.PERMANENT_REDIRECT).header("Location", "https://" + host + req.rawPath() + query).header("Cache-Control", "no-store");
         }
         return new Response().status(Status.FORBIDDEN).text("TLS is required");
     }
@@ -111,16 +115,41 @@ final class ResponseSender {
 
     private boolean sendFile(Request req, Response res, boolean closeAfter, boolean head, Out out) throws IOException {
         long size = res.fileLength();
-        out.write(new ByteBuffer[]{ResponseWriter.head(res, ResponseWriter.Framing.FIXED, size, !closeAfter, req.isHttp10())});
-        if (head || size == 0) return closeAfter;
-        try (FileChannel fc = FileChannel.open(res.file(), StandardOpenOption.READ)) {
-            if (fc.size() != size) { LOG.log(System.Logger.Level.WARNING, "file changed size before it was sent: {0}", res.file()); return true; }
+        ByteBuffer[] first = {ResponseWriter.head(res, ResponseWriter.Framing.FIXED, size, !closeAfter, req.isHttp10())};
+        if (head || size == 0) {
+            out.write(first);
+            return closeAfter;
+        }
+        FileChannel fc = open(res.file(), size);     // before the head: until that is out, there is another answer to give
+        if (fc == null) {
+            out.write(ResponseWriter.serialize(failure(), req.method(), !closeAfter, req.isHttp10()));
+            return closeAfter;
+        }
+        try (fc) {
+            out.write(first);
             out.transferFile(fc, size);
         }
         return closeAfter;
     }
 
-    /** The OutputStream a {@link BodyWriter} sees: frames bytes as chunks, or enforces an exact length. Buffers 8 KB; {@code flush()} pushes. */
+    /** Null if the file is not what it was when the handler chose it. */
+    private static FileChannel open(Path file, long size) {
+        FileChannel fc = null;
+        try {
+            fc = FileChannel.open(file, StandardOpenOption.READ);
+            if (fc.size() == size) return fc;
+            LOG.log(System.Logger.Level.WARNING, "file changed size before it was sent: {0}", file);
+            fc.close();
+        } catch (IOException e) {
+            LOG.log(System.Logger.Level.WARNING, "cannot send file {0}: {1}", file, e.toString());
+        }
+        return null;
+    }
+
+    /**
+     * The OutputStream a {@link BodyWriter} sees: frames bytes as chunks, or enforces an exact length. Buffers 8 KB; {@code flush()} pushes.
+     * Whoever kept it cannot write once the body has ended: that would land in the next response. Synchronized for the same reason.
+     */
     private static final class BodyOut extends OutputStream {
         private final Out out;
         private final ResponseWriter.Framing framing;
@@ -128,12 +157,14 @@ final class ResponseSender {
         private long written;
         private final byte[] buf = new byte[8192];
         private int n;
+        private boolean ended;
 
         BodyOut(Out out, ResponseWriter.Framing framing, long limit) { this.out = out; this.framing = framing; this.limit = limit; }
 
-        @Override public void write(int b) throws IOException { if (n == buf.length) flushBuffer(); buf[n++] = (byte) b; written++; check(); }
+        @Override public synchronized void write(int b) throws IOException { open(); if (n == buf.length) flushBuffer(); buf[n++] = (byte) b; written++; check(); }
 
-        @Override public void write(byte[] b, int off, int len) throws IOException {
+        @Override public synchronized void write(byte[] b, int off, int len) throws IOException {
+            open();
             written += len;
             check();
             if (len >= buf.length) { flushBuffer(); emit(b, off, len); return; }
@@ -142,9 +173,12 @@ final class ResponseSender {
             n += len;
         }
 
-        @Override public void flush() throws IOException { flushBuffer(); }
+        @Override public synchronized void flush() throws IOException { open(); flushBuffer(); }
 
-        void finish() throws IOException {
+        private void open() throws IOException { if (ended) throw new IOException("this response has ended"); }
+
+        synchronized void finish() throws IOException {
+            ended = true;
             flushBuffer();
             if (framing == ResponseWriter.Framing.CHUNKED) out.write(new ByteBuffer[]{ByteBuffer.wrap(LAST_CHUNK)});
             else if (framing == ResponseWriter.Framing.FIXED && written != limit) throw new IOException("declared " + limit + " bytes but wrote " + written);

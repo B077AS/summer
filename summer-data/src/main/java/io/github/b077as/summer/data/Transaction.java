@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,6 +24,7 @@ public final class Transaction {
     private static final System.Logger LOG = System.getLogger(Transaction.class.getName());
     private static final ScopedValue<Context> CURRENT = ScopedValue.newInstance();
     private static final ScopedValue<Integer> LIMIT = ScopedValue.newInstance();
+    private static final String ENDED = "the database ended this transaction after an earlier error (a deadlock, a time limit, a full disk): it is rolled back, and takes no more";
 
     /** Work that may throw. */
     @FunctionalInterface
@@ -39,7 +41,7 @@ public final class Transaction {
         final List<Runnable> afterCommit = new ArrayList<>(0);
         final List<Runnable> undo = new ArrayList<>(0);
         boolean doomed;
-        /** SQLite was stopped in it, and may have rolled it back already. */
+        /** The database has rolled it back by itself, or may have. */
         boolean ended;
         /** The one database written to. */
         Pool written;
@@ -65,6 +67,10 @@ public final class Transaction {
             } catch (SQLException e) {
                 throw DataException.of(what, e);
             }
+        }
+
+        @Override public void failed(Object source, Exception error) {
+            if (source instanceof Pool pool && error instanceof SQLException e) Transaction.failed(pool, e);
         }
 
         @Override public void onCommit(Runnable action) { afterCommit.add(action); }
@@ -139,14 +145,37 @@ public final class Transaction {
         if (active()) CURRENT.get().ended = CURRENT.get().doomed = true;
     }
 
+    /**
+     * After an error, some databases roll the whole transaction back: MySQL, MariaDB and H2 after a deadlock, SQLite when the disk is
+     * full. If the caller caught it and went on, what came next would be kept without what came before.
+     */
+    static void failed(Pool pool, SQLException e) {
+        Connection c = active() ? CURRENT.get().connections.get(pool) : null;
+        if (c == null) return;
+        if (!pool.sqlite()) {
+            if ("40001".equals(e.getSQLState())) ended();
+            return;
+        }
+        try {
+            execute(c, "begin");
+            ended();            // it could begin, so there was none any more
+        } catch (SQLException still) {
+            if (!String.valueOf(still.getMessage()).contains("within a transaction")) ended();
+        }
+    }
+
     private static <T> T begin(boolean readOnly, Callable<T> work) {
         Context context = new Context(readOnly);
         boolean committed = false;
         T result;
         try {
             result = ScopedValue.where(CURRENT, context).<T, Exception>call(() -> context.run(work));
+            if (context.ended) throw new DataException(ENDED);
             if (context.doomed) throw new DataException("rolled back: a transaction inside this one failed");
-            for (var joined : context.connections.entrySet()) {
+            // the one written to comes last: if another cannot end, nothing is kept
+            var order = new ArrayList<>(context.connections.entrySet());
+            order.sort(Comparator.comparing(joined -> joined.getKey() == context.written));
+            for (var joined : order) {
                 try {
                     if (joined.getKey().sqlite()) execute(joined.getValue(), "commit");
                     else joined.getValue().commit();
@@ -190,7 +219,7 @@ public final class Transaction {
         for (Runnable action : context.afterCommit) {
             try {
                 action.run();           // the data is committed: a failure here must not look like a failed save
-            } catch (RuntimeException e) {
+            } catch (Exception e) {     // a checked one too: a transaction inside it passes it on
                 LOG.log(System.Logger.Level.ERROR, "an afterCommit action failed", e);
             }
         }
@@ -215,7 +244,7 @@ public final class Transaction {
         Context context = CURRENT.isBound() ? CURRENT.get() : null;
         if (context == null) return null;
         if (context.owner != Thread.currentThread()) throw new DataException("a transaction's connection cannot be used from another thread");
-        if (context.ended) throw new DataException("a statement of this transaction ran into its time limit: it is rolled back, and takes no more");
+        if (context.ended) throw new DataException(ENDED);
         Connection c = context.connections.get(pool);
         if (c == null) {
             boolean writes = pool.sqlite() && !context.readOnly;

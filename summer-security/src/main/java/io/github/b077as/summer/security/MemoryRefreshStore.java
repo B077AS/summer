@@ -4,7 +4,9 @@ import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.When;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** At most {@code PER_USER} logins for one user and {@code LIMIT} in all; past either, the one that ends first goes. */
 @Component
@@ -47,6 +49,10 @@ public class MemoryRefreshStore implements RefreshStore {
     @Override public synchronized void revokeAll(String userId) {
         Map<String, Long> own = byUser.remove(userId);
         if (own != null) own.keySet().forEach(logins::remove);
+    }
+
+    @Override public synchronized void revokeOthers(String userId, Set<String> logins) {
+        for (String login : List.copyOf(byUser.getOrDefault(userId, Map.of()).keySet())) if (!logins.contains(login)) remove(login);
     }
 
     @Override public synchronized void clear() {

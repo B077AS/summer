@@ -53,6 +53,12 @@ class ProxyHeaderTest {
         assertEquals(new InetSocketAddress(InetAddress.getByName("2001:db8::1"), 1234), read(ascii("PROXY TCP6 2001:db8::1 2001:db8::2 1234 443\r\n")));
     }
 
+    @Test void v1Tcp6OfAnIpv4ClientOnADualStackProxy() throws Exception {
+        assertEquals(new InetSocketAddress(InetAddress.getByName("203.0.113.7"), 1234),
+                read(ascii("PROXY TCP6 ::ffff:203.0.113.7 ::ffff:10.0.0.1 1234 443\r\n")));
+        assertTrue(rejects(ascii("PROXY TCP4 ::ffff:203.0.113.7 10.0.0.1 1234 443\r\n")));
+    }
+
     @Test void v1UnknownMeansUseThePeer() throws Exception {
         assertNull(read(ascii("PROXY UNKNOWN\r\n")));
         assertNull(read(ascii("PROXY UNKNOWN ffff::1 ffff::2 1 2\r\n")), "the rest of an UNKNOWN line is ignored by definition");

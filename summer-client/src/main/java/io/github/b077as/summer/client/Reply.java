@@ -1,6 +1,7 @@
 package io.github.b077as.summer.client;
 
 import io.github.b077as.summer.http.Headers;
+import io.github.b077as.summer.web.BadRequest;
 import io.github.b077as.summer.web.JsonCodec;
 
 import java.nio.charset.StandardCharsets;
@@ -31,7 +32,11 @@ public final class Reply {
     /** The body read as {@code type}. An answer that is not 2xx is not one, and throws. */
     public <T> T json(Class<T> type) {
         if (!ok()) throw new Failed(this);
-        return type.cast(json.read(received.body(), type));
+        try {
+            return type.cast(json.read(received.body(), type));
+        } catch (BadRequest e) {   // as it is, a route would tell its own caller that the request was wrong
+            throw new IllegalStateException("the service did not answer with a " + type.getSimpleName() + ": " + e.getMessage(), e);
+        }
     }
 
     /** The service answered with something other than success. */

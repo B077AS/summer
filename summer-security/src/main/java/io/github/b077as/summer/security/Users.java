@@ -2,13 +2,16 @@ package io.github.b077as.summer.security;
 
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.CurrentTransaction;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Provider;
 import io.github.b077as.summer.core.Start;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -21,6 +24,9 @@ public class Users {
     private static final int CACHED = 10_000;
 
     private record Cached(User user, long until, long version) { }
+
+    /** The sessions and refresh tokens that one transaction started. */
+    private record Started(Set<String> keys) { }
 
     private final UserStore store;
     private final Optional<SessionStore> sessions;
@@ -70,11 +76,38 @@ public class Users {
             s.removeAll(Sessions.ENROL + userId);
         });
         refreshTokens.ifPresent(s -> s.revokeAll(userId));
+        CurrentTransaction tx = CurrentTransaction.get();
+        if (tx != null) {
+            // until it commits, the old password is good for a login everywhere else
+            Set<String> own = started(tx);
+            tx.onCommit(() -> {
+                sessions.ifPresent(s -> {
+                    for (String id : new String[] {userId, Sessions.ENROL + userId}) {
+                        for (String key : s.list(id).keySet()) if (!own.contains(key)) s.remove(key);
+                    }
+                });
+                refreshTokens.ifPresent(s -> s.revokeOthers(userId, own));
+            });
+        }
         forget(userId);
     }
 
+    /** Told of each new session and refresh token, so that ending the others at the commit spares it. */
+    void started(String key) {
+        CurrentTransaction tx = CurrentTransaction.get();
+        if (tx != null) started(tx).add(key);
+    }
+
+    private Set<String> started(CurrentTransaction tx) { return tx.part(this, Started.class, () -> new Started(new HashSet<>())).keys(); }
+
     /** Call after changing a user, so that nothing goes on using what was read before, here or on another instance. */
     public void forget(String userId) {
+        changed(userId);
+        CurrentTransaction tx = CurrentTransaction.get();
+        if (tx != null) tx.onCommit(() -> changed(userId));   // others were still reading the user as it was before
+    }
+
+    private void changed(String userId) {
         sessions.ifPresent(s -> s.changed(userId));
         forgotten.incrementAndGet();
         cache.remove(userId);

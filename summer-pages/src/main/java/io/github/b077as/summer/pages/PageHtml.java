@@ -186,6 +186,12 @@ public final class PageHtml {
         return encoded.equals(".") || encoded.equals("..") ? encoded.replace(".", "%252E") : encoded;
     }
 
+    /** A path that a template began with one slash: two of them, once a value between them is empty, would name another site. */
+    public static String local(String path) {
+        while (path.startsWith("//")) path = path.substring(1);
+        return path;
+    }
+
     /** An id or a word, as most are. Dots are left to the long way, which watches for {@code ..}. */
     private static boolean needsNoEncoding(String s) {
         for (int i = 0; i < s.length(); i++) {
@@ -282,9 +288,7 @@ public final class PageHtml {
             out.append("<span aria-disabled=\"true\">").append(label).append("</span>");
             return;
         }
-        String url = base + number;
-        // a path starting with // would leave the site
-        while (url.startsWith("//")) url = url.substring(1);
+        String url = local(base + number);
         out.append("<a href=\"");
         escape(url);
         out.append('"');

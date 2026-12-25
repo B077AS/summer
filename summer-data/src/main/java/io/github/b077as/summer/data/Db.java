@@ -435,7 +435,7 @@ public class Db {
     private static final int BATCH = 500;
     /** Of a statement with many rows in it: servers refuse one that is too large, MySQL 5.7 from 4 MB. */
     private static final long BYTES = 2_000_000;
-    private static final java.util.regex.Pattern SELECT = java.util.regex.Pattern.compile("(?i)[\\s(]*(select|with|values)\\b");
+    private static final java.util.regex.Pattern SELECT = java.util.regex.Pattern.compile("(?is)(?:[\\s(]+|--[^\n]*|/\\*.*?\\*/)*+(select|with|values)\\b");
     private static final java.util.regex.Pattern TABLES = java.util.regex.Pattern.compile("(?i)[\\s(]*(truncate|create|alter|drop)\\b");
     /** The connection that is reading, for the relations of what it read. */
     private static final ScopedValue<Pool.Reading> LOADING = ScopedValue.newInstance();
@@ -690,6 +690,7 @@ public class Db {
                 return call.with(own);
             }
         } catch (SQLException e) {
+            Transaction.failed(pool, DataException.behind(e));
             int limit = limit();
             if (limit > 0 && DataException.stopped(e)) {
                 // it may have rolled back by itself, and what came next would be kept on its own
@@ -743,7 +744,11 @@ public class Db {
     private static Number number(BigDecimal value) {
         BigDecimal d = value.stripTrailingZeros();
         if (d.scale() <= 0 && d.precision() - d.scale() <= 18) return d.longValueExact();
-        if (d.precision() <= 15) return d.doubleValue();
+        if (d.precision() <= 15) {
+            double near = d.doubleValue();
+            if (Double.isInfinite(near)) throw new DataException("SQLite cannot keep a number this large");
+            return near;
+        }
         throw new DataException("SQLite keeps 15 digits of a number with a fraction, and this one has " + d.precision()
                 + ": round it, or keep it as text");
     }

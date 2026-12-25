@@ -143,7 +143,8 @@ public class Totp {
         SecondFactorStore.Factor factor = store.get(userId).filter(f -> !f.confirmed())
                 .orElseThrow(() -> new Conflict("there is nothing to confirm"));
         long step = matching(decrypt(factor.secret(), userId), digits(code));
-        if (step < 0) throw new Unauthorized("wrong code");
+        // of two at once, only one goes on: the other's recovery codes would be shown and not kept
+        if (step < 0 || !store.use(userId, step)) throw new Unauthorized("wrong code");
         List<String> codes = new ArrayList<>(RECOVERY_CODES);
         for (int i = 0; i < RECOVERY_CODES; i++) {
             byte[] bytes = new byte[16];

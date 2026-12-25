@@ -8,6 +8,7 @@ import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -140,7 +141,11 @@ final class StaticFiles {
                     || s.chars().anyMatch(c -> c < 0x20 || "/\\:*?\"<>|".indexOf(c) >= 0)) {
                 return null;
             }
-            path = path.resolve(s);
+            try {
+                path = path.resolve(s);
+            } catch (InvalidPathException e) {   // Linux without a UTF-8 locale has no name for it
+                return null;
+            }
         }
         try {
             Path real = path.toRealPath();

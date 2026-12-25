@@ -173,6 +173,24 @@ class ProxyProtocolTest {
 
     // ------------------------------------------------------------------ configuration
 
+    @Test void aConnectionThatSaidNothingDoesNotHoldUpShutdownAndIsClosed() throws Exception {
+        HttpServer s = start(WHO_AM_I, b -> b.proxyProtocol("127.0.0.1").shutdownGrace(Duration.ofSeconds(5)));
+        try (Raw c = new Raw(s.port())) {
+            while (s.activeConnections() == 0) Thread.sleep(10);
+            long start = System.nanoTime();
+            s.close();
+            assertTrue(System.nanoTime() - start < 3_000_000_000L, "shutdown waited for it");
+            assertTrue(c.serverCloses());
+        }
+        HttpServer hurried = start(WHO_AM_I, b -> b.proxyProtocol("127.0.0.1").shutdownGrace(Duration.ofMillis(1)));
+        try (Raw c = new Raw(hurried.port())) {
+            while (hurried.activeConnections() == 0) Thread.sleep(10);
+            hurried.close();
+            assertTrue(c.serverCloses());
+        }
+        assertEquals(0, s.proxyRefused() + hurried.proxyRefused());
+    }
+
     @Test void configurationIsStrict() {
         assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().proxyProtocol(), "enabling it without naming a trusted proxy is not possible");
         assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().proxyProtocol("not-an-ip"));

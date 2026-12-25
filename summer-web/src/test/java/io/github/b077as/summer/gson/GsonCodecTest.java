@@ -29,5 +29,17 @@ class GsonCodecTest {
         assertThrows(BadRequest.class, () -> codec.read(new byte[] {'"', (byte) 0xff, '"'}, String.class));
     }
 
+    public record Login(String password) {
+        public Login {
+            if (password.length() < 12) throw new IllegalArgumentException("too short");
+        }
+    }
+
+    /** It was a 500, with what the client had sent in the log. */
+    @Test void aValueARecordRefusesIsABadRequest() {
+        assertThrows(BadRequest.class, () -> codec.read(bytes("{\"password\":\"hunter2\"}"), Login.class));
+        assertThrows(BadRequest.class, () -> codec.open("{\"payload\":{\"password\":\"hunter2\"}}").read("payload", Login.class));
+    }
+
     private static byte[] bytes(String text) { return text.getBytes(StandardCharsets.UTF_8); }
 }

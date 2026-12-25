@@ -1,6 +1,8 @@
 package io.github.b077as.summer.processor;
 
 import io.github.b077as.summer.core.Container;
+import io.github.b077as.summer.http.Handler;
+import io.github.b077as.summer.http.InProcess;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -100,6 +102,44 @@ class BuildErrorsTest {
         fails("M", "choose one of each, lazy", "@Module public class M { @Provide(each = true, lazy = true) public String s() { return \"\"; } }");
     }
 
+    /** Such a method would never be called, and nobody would know until it is missed. */
+    @Test void aMethodNobodyCalls() throws IOException {
+        String web = "io.github.b077as.summer.web.";
+        String jobs = "io.github.b077as.summer.scheduler.";
+        String component = "@Component public class B extends A { }";
+        fails("A", "@Get makes a route in a @Controller", "public class A { @" + web + "Get(\"/x\") public String x() { return \"\"; } }");
+        fails("A", "@Get makes a route in a @Controller", "public abstract class A { @" + web + "Get(\"/x\") public String x() { return \"\"; } }",
+                "@" + web + "Controller public class B extends A { @" + web + "Get(\"/y\") public String y() { return \"\"; } }");
+        fails("A", "@Catch methods belong in", "public abstract class A { @" + web + "Catch public " + web
+                + "NotFound x(IllegalStateException e) { return null; } }", component);
+        fails("A", "@Provide methods belong in a @Module", "public abstract class A { @Provide public Runnable x() { return null; } }",
+                "@Module public class B extends A { @Start void go() { } }");
+        fails("A", "nothing would run this", "public abstract class A { @" + jobs + "Every(\"1m\") public abstract void tick(); }",
+                "@Component public class B extends A { public void tick() { } }");
+        for (String[] one : new String[][] {{"@Start void go() { }", "@Start is for a component"}, {"@On void on(String s) { }", "@On is for a component"},
+                {"@Provide Runnable x() { return null; }", "@Provide methods belong in a @Module"},
+                {"@" + web + "Get(\"/x\") String x() { return \"\"; }", "@Get makes a route"},
+                {"@" + jobs + "Every(\"1m\") void tick() { }", "nothing would run this"}}) {
+            Compile app = new Compile(dir.resolve(String.valueOf(System.nanoTime()))).sources("t", "@App public class Main { " + one[0] + " }");
+            assertFalse(app.ok, one[0]);
+            assertTrue(app.errors().contains(one[1]), app.errors());
+        }
+    }
+
+    /** On the line of the application, not in the generated code. */
+    @Test void whatTheGeneratedCodeCannotDoIsSaidWhereItIsWritten() throws IOException {
+        fails("A", "cannot throw Throwable", "@Component public class A { public A() throws Throwable { } }");
+        fails("A", "cannot throw Throwable", "@Component public class A { @Start void go() throws Throwable { } }");
+        fails("A", "cannot throw Throwable", "@io.github.b077as.summer.web.Controller public class A {"
+                + " @io.github.b077as.summer.web.Get public String x() throws Throwable { return \"\"; } }");
+        fails("A", "a @Module is a singleton", "@Module @PerRequest public class A { @Provide Runnable r() { return null; } }");
+        fails("A", "bound from properties", "@Module public class A { @Provide C c() { return new C(9); } }",
+                "@Config(\"c\") public record C(@Default(\"1\") int size) { }");
+        fails("C", "it would do nothing", "@Config(\"c\") public record C(@Default(\"1\") Optional<Integer> size) { }");
+        fails("A", "do nothing on a parameter of a route", "@io.github.b077as.summer.web.Controller public class A {"
+                + " @io.github.b077as.summer.web.Get public String x(@Config(\"admin.key\") String key) { return key; } }");
+    }
+
     @Test void aClassInAnotherPackageMustBePublic() throws IOException {
         Compile lib = new Compile(dir.resolve("lib")).sources("lib",
                 "@Module public class Hidden { @Provide Runnable task() { return () -> { }; } }").expectSuccess();
@@ -148,6 +188,27 @@ class BuildErrorsTest {
             assertEquals(2, app.componentCount());
         }
         assertEquals(List.of("t.A", "t.B", "t.Main"), Files.readAllLines(out.resolve("META-INF/summer/index")));
+    }
+
+    /** The wiring holds the checks of the records it reads, so it is out of date when only such a record changes. */
+    @Test void compilingOnlyARecordStillChecksItsNewConstraint() throws Exception {
+        String web = "import io.github.b077as.summer.web.*; ";
+        Path out = dir.resolve("incremental");
+        new Compile(out).sources("t", "@App public class Main { }", web + "public record Name(String text) { }", web + "public record User(Name name) { }",
+                web + "@Controller public class Api { @Post(\"/users\") String add(User user) { return \"ok\"; } }",
+                web + "public class Outer { @Controller public static class Inner { @Get(\"/inner\") public String x() { return \"\"; } } }").expectSuccess();
+        for (String[] step : new String[][] {{"public record Name(@Length(max = 3) String text) { }", "400", "200"},
+                {"public class Outer { public static class Inner { public String x() { return \"\"; } } }", "400", "404"}}) {
+            Files.delete(out.resolve("t/MainWiring.class"));
+            Files.delete(out.resolve("t/MainWiring.java"));
+            Compile next = new Compile(out).sources("t", web + step[0]).expectSuccess();
+            try (Container app = next.app("t.MainWiring").start()) {
+                Handler h = app.get(Handler.class);
+                assertEquals(step[1], String.valueOf(InProcess.post("/users").header("Content-Type", "application/json")
+                        .body("{\"name\":{\"text\":\"abcd\"}}").send(h).status()));
+                assertEquals(step[2], String.valueOf(InProcess.get("/inner").send(h).status()));
+            }
+        }
     }
 
     @Test void theGeneratedCodeHasNoReflection() throws Exception {

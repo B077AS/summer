@@ -13,14 +13,17 @@ import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /** Picks the server certificate by the SNI name the client asked for (subject alternative names, wildcard on one label); falls back to the default (first) entry. */
 final class SniKeyManager extends X509ExtendedKeyManager {
     private final X509ExtendedKeyManager delegate;
+    private final List<X509Certificate> all;                        // with every kind of key, in configuration order: the first is the default
 
-    SniKeyManager(X509ExtendedKeyManager delegate) { this.delegate = delegate; }
+    SniKeyManager(X509ExtendedKeyManager delegate, List<X509Certificate> certificates) { this.delegate = delegate; this.all = certificates; }
 
     @Override public String chooseServerAlias(String keyType, Principal[] issuers, Socket socket) {
         String host = null;
@@ -34,17 +37,32 @@ final class SniKeyManager extends X509ExtendedKeyManager {
         return choose(keyType, issuers, host);
     }
 
+    /**
+     * The JDK asks for one kind of key after another and takes the first answer. So when the right certificate has another
+     * kind of key the answer is null, not the best one of this kind.
+     */
     private String choose(String keyType, Principal[] issuers, String host) {
         String[] aliases = delegate.getServerAliases(keyType, issuers);
         if (aliases == null || aliases.length == 0) return null;
-        Arrays.sort(aliases);                                        // aliases are numbered in configuration order: the smallest is the default
+        Arrays.sort(aliases);                                        // aliases are numbered in configuration order too
         if (host != null) {
-            for (String a : aliases) {
-                X509Certificate[] chain = delegate.getCertificateChain(a);
-                if (chain != null && chain.length > 0 && matches(chain[0], host)) return a;
-            }
+            for (String a : aliases) if (matches(leaf(a), host)) return a;
+            for (X509Certificate c : all) if (matches(c, host)) return null;
         }
-        return aliases[0];
+        for (String a : aliases) if (leaf(a).equals(all.get(0))) return a;     // the default
+        Set<List<?>> names = names(all.get(0));                      // or the same site's certificate with this kind of key
+        for (String a : aliases) if (names(leaf(a)).equals(names)) return a;
+        return null;
+    }
+
+    private X509Certificate leaf(String alias) { return delegate.getCertificateChain(alias)[0]; }
+
+    private static Set<List<?>> names(X509Certificate leaf) {
+        try {
+            Collection<List<?>> sans = leaf.getSubjectAlternativeNames();
+            if (sans != null) return new HashSet<>(sans);
+        } catch (CertificateParsingException ignored) { }
+        return Set.of(List.of(leaf.getSubjectX500Principal()));
     }
 
     private static String hostOf(List<SNIServerName> names) {

@@ -32,6 +32,8 @@ final class FakeSmtp implements AutoCloseable {
     /** Answered to DATA's end this many times before mail is taken. */
     final AtomicInteger busy = new AtomicInteger();
     volatile boolean silent;
+    /** Says it is ready for the message and then reads nothing of it. */
+    volatile boolean deaf;
 
     private final ServerSocket server;
     private final SSLContext tls;
@@ -108,7 +110,7 @@ final class FakeSmtp implements AutoCloseable {
                     write(s, "250-localhost");
                     if (!secure && offerStartTls) write(s, "250-STARTTLS");
                     write(s, "250-AUTH PLAIN LOGIN");
-                    write(s, "250-SIZE 1000000");
+                    write(s, "250-SIZE " + (deaf ? 100_000_000 : 1_000_000));
                     write(s, "250 PIPELINING");
                 } else if (upper.equals("STARTTLS")) {
                     write(s, "220 go");
@@ -140,6 +142,10 @@ final class FakeSmtp implements AutoCloseable {
                         continue;
                     }
                     write(s, "354 go");
+                    if (deaf) {
+                        Thread.sleep(60_000);
+                        return;
+                    }
                     StringBuilder message = new StringBuilder();
                     for (String l = line(in); !l.equals("."); l = line(in)) message.append(l.startsWith(".") ? l.substring(1) : l).append("\r\n");
                     if (busy.getAndDecrement() > 0) write(s, "451 busy");

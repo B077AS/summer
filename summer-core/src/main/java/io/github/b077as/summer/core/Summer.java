@@ -86,7 +86,7 @@ public final class Summer {
                 throw new WiringException("the application could not start", e);
             }
             if (hook) {
-                Thread h = new Thread(c::close, "summer-shutdown");
+                Thread h = new Thread(c::closeAtExit, "summer-shutdown");
                 Runtime.getRuntime().addShutdownHook(h);
                 c.shutdownHook(h);
             }
