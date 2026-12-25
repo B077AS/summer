@@ -26,7 +26,7 @@ A missing component, a dependency cycle, two equal routes or a wrong setting typ
 
 **0.1.0-SNAPSHOT: everything in the table below is built and tested on Windows and Linux. It is not released.** Nothing is on Maven Central, names
 may still change, and nobody outside has reviewed the security. Not tested: IntelliJ's own build. Not built yet: health and
-metrics endpoints, a cache annotation, a Maven plugin for a runnable jar.
+metrics endpoints, a cache annotation.
 
 ## Try it
 
@@ -34,7 +34,7 @@ JDK 25 and Maven 3.9 or later.
 
 ```
 mvn install                                          # all modules and tests; a warning fails the build
-mvn -pl summer-sample compile exec:exec -Pdev        # the sample, reloaded when a file is saved
+mvn -pl summer-sample summer:dev                     # the sample, reloaded when a file is saved
 ```
 
 Then <http://localhost:8080/board> is a page, <http://localhost:8080/docs> the API, and:
@@ -49,7 +49,12 @@ A new project, after `mvn install`:
 ```
 mvn archetype:generate -B -DarchetypeGroupId=io.github.b077as.summer -DarchetypeArtifactId=summer-archetype \
     -DarchetypeVersion=0.1.0-SNAPSHOT -DgroupId=com.example -DartifactId=my-app
+cd my-app
+mvn summer:dev                                       # runs it, and again after every change
+mvn package                                          # target/my-app.jar, with everything in it: java -jar my-app.jar
 ```
+
+Its `pom.xml` names `summer-app` as its parent and its dependencies, and nothing else.
 
 ## Modules
 
@@ -70,6 +75,7 @@ An application takes what it needs; a library module is switched on with `@Use`.
 | `summer-mail` | SMTP, DKIM, an outbox |
 | `summer-client` | Outbound HTTP on the JDK's client, OkHttp or Apache |
 | `summer-test` | `@SummerTest` and a client that needs no socket |
+| `summer-app`, `summer-maven-plugin` | The parent of an application's `pom.xml`; one runnable jar and live reload |
 | `summer-bom`, `summer-archetype`, `summer-sample` | Versions, a new project, the example |
 
 ## More

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.b077as.summer</groupId>
+        <artifactId>summer-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>summer-maven-plugin</artifactId>
+    <packaging>maven-plugin</packaging>
+    <name>Summer Maven plugin</name>
+    <description>One runnable jar per application, and live reload. summer-app sets it up.</description>
+
+    <prerequisites><maven>3.9.0</maven></prerequisites>
+
+    <properties>
+        <maven.version>3.9.11</maven.version>
+        <plugin.tools.version>3.15.2</plugin.tools.version>
+    </properties>
+
+    <dependencies>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-core</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>org.apache.maven</groupId><artifactId>maven-plugin-api</artifactId><version>${maven.version}</version><scope>provided</scope></dependency>
+        <dependency><groupId>org.apache.maven</groupId><artifactId>maven-core</artifactId><version>${maven.version}</version><scope>provided</scope></dependency>
+        <dependency><groupId>org.apache.maven.plugin-tools</groupId><artifactId>maven-plugin-annotations</artifactId><version>${plugin.tools.version}</version><scope>provided</scope></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope></dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- named first so that it runs first: both are in the compile phase -->
+            <plugin><artifactId>maven-compiler-plugin</artifactId></plugin>
+            <plugin>
+                <artifactId>maven-plugin-plugin</artifactId>
+                <version>${plugin.tools.version}</version>
+                <configuration><goalPrefix>summer</goalPrefix></configuration>
+                <executions>
+                    <!-- one phase earlier than usual: with it `mvn compile` and `mvn test` on all modules find the plugin too -->
+                    <execution><id>default-descriptor</id><phase>compile</phase></execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

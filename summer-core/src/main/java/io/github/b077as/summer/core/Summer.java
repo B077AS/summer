@@ -30,6 +30,7 @@ public final class Summer {
 
     /** Without the one lookup by name that finds the generated class. */
     public static Container run(Wiring wiring, String... args) {
+        DevMode.endWithIt();
         Container app = builder(wiring).args(args).shutdownHook(true).start();
         app.isTheProgram();
         return app;

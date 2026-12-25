@@ -4,92 +4,35 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>io.github.b077as.summer</groupId>
-        <artifactId>summer-parent</artifactId>
+        <artifactId>summer-app</artifactId>
         <version>0.1.0-SNAPSHOT</version>
+        <relativePath>../summer-app/pom.xml</relativePath>
     </parent>
 
     <artifactId>summer-sample</artifactId>
     <name>Summer sample application</name>
     <description>Never published: a Lombok-first application that uses the whole container. It is a test.</description>
 
-    <properties>
-        <lombok.version>1.18.48</lombok.version>
-        <h2.version>2.3.232</h2.version>
-    </properties>
-
     <dependencies>
-        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-starter</artifactId><version>${project.version}</version></dependency>
-        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-openapi</artifactId><version>${project.version}</version></dependency>
-        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-pages</artifactId><version>${project.version}</version></dependency>
-        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-data</artifactId><version>${project.version}</version></dependency>
-        <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><version>${h2.version}</version></dependency>
-        <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>${lombok.version}</version><scope>provided</scope></dependency>
-        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-test</artifactId><version>${project.version}</version><scope>test</scope></dependency>
-        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-starter</artifactId></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-openapi</artifactId></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-pages</artifactId></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-data</artifactId></dependency>
+        <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><version>2.3.232</version></dependency>
+        <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-test</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId></dependency>
     </dependencies>
 
-    <!-- Live reload: mvn compile exec:exec -Pdev -->
-    <profiles>
-        <profile>
-            <id>dev</id>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>org.codehaus.mojo</groupId>
-                        <artifactId>exec-maven-plugin</artifactId>
-                        <version>3.5.1</version>
-                        <configuration>
-                            <executable>${java.home}/bin/java</executable>
-                            <arguments>
-                                <argument>-classpath</argument>
-                                <classpath/>
-                                <argument>io.github.b077as.summer.pages.DevMode</argument>
-                                <argument>sample.NotesApp</argument>
-                            </arguments>
-                        </configuration>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
-    </profiles>
-
+    <!-- Only for Summer's own build: what the processor generates must compile without a warning. An application needs no <build>. -->
     <build>
         <plugins>
-            <!-- summer-pages: Maven does not see that a template changed. Without its page classes it compiles again. -->
-            <plugin>
-                <artifactId>maven-clean-plugin</artifactId>
-                <version>3.4.1</version>
-                <executions>
-                    <execution>
-                        <id>pages</id>
-                        <phase>process-resources</phase>
-                        <goals><goal>clean</goal></goals>
-                        <configuration>
-                            <excludeDefaultDirectories>true</excludeDefaultDirectories>
-                            <filesets>
-                                <fileset>
-                                    <directory>${project.build.outputDirectory}</directory>
-                                    <includes><include>**/*_View.class</include></includes>
-                                </fileset>
-                            </filesets>
-                        </configuration>
-                    </execution>
-                </executions>
-            </plugin>
             <plugin>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>default-compile</id>
-                        <configuration>
-                            <!-- ORDER MATTERS: Lombok first, so its constructors exist when Summer looks. -->
-                            <annotationProcessorPaths>
-                                <path><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>${lombok.version}</version></path>
-                                <path><groupId>io.github.b077as.summer</groupId><artifactId>summer-processor</artifactId><version>${project.version}</version></path>
-                            </annotationProcessorPaths>
-                        </configuration>
-                    </execution>
-                </executions>
+                <configuration>
+                    <failOnWarning>true</failOnWarning>
+                    <compilerArgs><arg>-Xlint:all</arg></compilerArgs>
+                </configuration>
             </plugin>
         </plugins>
     </build>

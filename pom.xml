@@ -25,6 +25,8 @@
         <module>summer-starter</module>
         <module>summer-test</module>
         <module>summer-bom</module>
+        <module>summer-maven-plugin</module>
+        <module>summer-app</module>
         <module>summer-sample</module>
         <module>summer-archetype</module>
     </modules>
@@ -64,6 +66,8 @@
                 </plugin>
                 <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version></plugin>
                 <plugin><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version></plugin>
+                <!-- so that `mvn -pl summer-sample summer:dev` knows the prefix here -->
+                <plugin><groupId>io.github.b077as.summer</groupId><artifactId>summer-maven-plugin</artifactId><version>${project.version}</version></plugin>
             </plugins>
         </pluginManagement>
     </build>

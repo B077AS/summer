@@ -30,6 +30,9 @@ jobs:
           cache: maven
       - name: Build and test (warnings fail the build)
         run: mvn -B -ntp install     # install, not verify: the sample takes the annotation processor from the repository
+      - name: Start the sample as one jar and call it
+        shell: bash
+        run: bash .github/jar-check.sh
 
   fuzz:
     name: long fuzz run
