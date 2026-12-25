@@ -251,7 +251,12 @@ final class WiringWriter {
             for (TypeElement view : graph.views) {
                 if (!graph.canSee(view)) continue;
                 methods.append("        component.register(").append(view.getQualifiedName()).append(".class, ")
-                        .append(PageCompiler.generatedName(graph.env, view)).append("::html);\n");
+                        .append(PageCompiler.generatedName(graph.env, view)).append("::html, ")
+                        .append(PageCompiler.generatedName(graph.env, view)).append(".ADDRESSED);\n");
+            }
+            for (Node n : graph.everyPage()) {
+                String component = n.deferred() ? n.field + " == null ? null : " + n.field + ".get()" : n.field;
+                methods.append("        component.data(").append(n.typeElement.getQualifiedName()).append(".class, () -> ").append(component).append(");\n");
             }
         }
         for (Node controller : routing ? b.controllers : List.<Node>of()) {

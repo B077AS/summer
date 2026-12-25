@@ -102,6 +102,14 @@ public final class Router implements Handler {
         }
     }
 
+    /** The public address of this site. For generated code, which asks before it adds a route that needs one: the start then fails, not the page. */
+    public String url() {
+        if (options.url() != null) return options.url();
+        String property = site.isEmpty() ? "web.url" : "web.sites." + site + ".url";
+        throw new IllegalStateException("set " + property + " to the public address of the site, such as https://example.com: "
+                + "<sm-seo>, url() and a Sitemap write full addresses");
+    }
+
     public void add(Method method, String path, Route route) {
         add(method, path, Access.UNSAID, route);
     }

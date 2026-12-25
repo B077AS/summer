@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, boolean credentials, long corsMaxAge,
                   boolean compression, int compressionMinSize, Path staticDirectory, String staticFolder, boolean staticDefault,
                   String staticCache,
-                  CidrSet trustedProxies, int maxFormParts) {
+                  CidrSet trustedProxies, int maxFormParts, String url) {
 
     private static final String INSIDE = "classpath:";
     private static final Pattern FOLDER = Pattern.compile("static(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*");
@@ -37,6 +37,7 @@ record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, b
         String cache = Objects.requireNonNullElse(left.remove(plain("static.cache-control")), "no-cache");
         CidrSet trusted = CidrSet.of(list(left, "forwarded.trusted", "").toArray(String[]::new));
         int parts = (int) number(left, "multipart.max-parts", 100);
+        String url = left.remove("url");
         if (!left.isEmpty()) throw new IllegalStateException("unknown properties: web." + String.join(", web.", left.keySet()));
         if (credentials && origins.contains("*")) {
             throw new IllegalStateException("web.cors.credentials needs web.cors.origins to name each origin, not *");
@@ -52,7 +53,8 @@ record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, b
             }
         }
         return new WebOptions(origins, methods, headers, credentials, maxAge, compression, minSize,
-                directory == null ? null : Path.of(directory), folder, unsaid, cache, trusted, parts);
+                directory == null ? null : Path.of(directory), folder, unsaid, cache, trusted, parts,
+                url == null || url.isBlank() ? null : SiteUrl.base("web.url", url));
     }
 
     private static String plain(String key) {

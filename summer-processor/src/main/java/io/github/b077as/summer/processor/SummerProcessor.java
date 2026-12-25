@@ -32,6 +32,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
@@ -74,6 +75,7 @@ public final class SummerProcessor extends AbstractProcessor {
         }
         if (done || round.processingOver()) return false;
         Set<TypeElement> found = new LinkedHashSet<>();
+        for (TypeElement t : everyPage(round)) found.add(t);
         for (Class<? extends Annotation> a : List.of(App.class, Component.class, io.github.b077as.summer.core.Module.class, Config.class, Use.class)) {
             for (Element e : round.getElementsAnnotatedWith(a)) {
                 if (e instanceof TypeElement t) found.add(t);
@@ -90,7 +92,8 @@ public final class SummerProcessor extends AbstractProcessor {
                 if (e instanceof TypeElement t) found.add(t);
             }
         }
-        List<String> previous = readIndex();
+        List<String> previous = looked ? List.of() : known();
+        looked = true;
         boolean touched = !found.isEmpty();
         for (Element root : round.getRootElements()) {
             if (!(root instanceof TypeElement t)) continue;
@@ -138,6 +141,7 @@ public final class SummerProcessor extends AbstractProcessor {
         }
         graph.build(sorted);
         if (!graph.views.isEmpty() && !graph.has(PageCompiler.PACKAGE + "PageFilter")) unscripted(graph);
+        if (graph.pages() == null) for (Node n : graph.everyPage()) graph.error(n.element, "@EveryPage: nothing would give it to the pages: add @Use(Pages.class)");
         if (graph.failed()) return graph;
 
         WiringWriter writer = new WiringWriter(processingEnv, graph);
@@ -192,14 +196,28 @@ public final class SummerProcessor extends AbstractProcessor {
     private void views(RoundEnvironment round) {
         TypeElement view = typeNamed(PageCompiler.VIEW);
         if (view == null) return;
+        Set<TypeElement> everywhere = everyPage(round);
+        // in a partial compile the others were seen before
+        for (String name : known()) {
+            TypeElement t = typeNamed(name);
+            if (t != null && PageCompiler.everyPage(t) != null) everywhere.add(t);
+        }
+        Map<String, TypeElement> data = PageCompiler.everyPage(processingEnv, everywhere);
         for (Element e : round.getElementsAnnotatedWith(view)) {
             if (!(e instanceof TypeElement t)) continue;
             try {
-                PageCompiler.compile(processingEnv, output(), t);
+                PageCompiler.compile(processingEnv, output(), t, data);
             } catch (IOException x) {
                 processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot compile the view: " + x.getMessage(), t);
             }
         }
+    }
+
+    private Set<TypeElement> everyPage(RoundEnvironment round) {
+        Set<TypeElement> out = new LinkedHashSet<>();
+        TypeElement annotation = typeNamed(PageCompiler.PACKAGE + "EveryPage");
+        if (annotation != null) for (Element e : round.getElementsAnnotatedWith(annotation)) if (e instanceof TypeElement t) out.add(t);
+        return out;
     }
 
     private void rows(RoundEnvironment round) {
@@ -359,14 +377,15 @@ public final class SummerProcessor extends AbstractProcessor {
     /** What the container makes itself, and so can make a subclass of. An {@code @App}, {@code @Table} or {@code @Row} is not. */
     private static boolean intercepted(TypeElement t) {
         return t.getAnnotation(Component.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null
-                || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null;
+                || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null
+                || PageCompiler.everyPage(t) != null && t.getAnnotation(Config.class) == null;
     }
 
     private static boolean isSummerType(TypeElement t) {
         return (t.getKind() == ElementKind.CLASS || t.getKind() == ElementKind.RECORD)
                 && (t.getAnnotation(App.class) != null || t.getAnnotation(Component.class) != null || t.getAnnotation(Use.class) != null
                 || t.getAnnotation(Config.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null
-                || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null)
+                || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null || PageCompiler.everyPage(t) != null)
                 || t.getAnnotationMirrors().stream().anyMatch(m -> m.getAnnotationType().toString().equals(ApiSpec.PACKAGE + "DocsFor")
                 || m.getAnnotationType().toString().equals(Rows.ROW)
                 || m.getAnnotationType().toString().equals(Entities.TABLE)
@@ -386,11 +405,16 @@ public final class SummerProcessor extends AbstractProcessor {
     }
 
     private FileObject indexFile;
-    private boolean indexRead;
+    private List<String> index;
+    private boolean looked;
+
+    /** Read once: this compile writes a new one. */
+    private List<String> known() {
+        if (index == null) index = readIndex();
+        return index;
+    }
 
     private List<String> readIndex() {
-        if (indexRead) return List.of();
-        indexRead = true;
         try {
             Path path = indexPath();
             return path != null && Files.isRegularFile(path) ? Files.readAllLines(path, StandardCharsets.UTF_8) : List.of();

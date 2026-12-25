@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -45,7 +46,10 @@ final class PageCompiler {
     private static final Set<String> FLAGS = Set.of("disabled", "checked", "selected", "readonly", "required", "multiple", "hidden",
             "open", "autofocus", "autoplay", "controls", "loop", "muted", "novalidate", "formnovalidate", "defer", "async",
             "reversed", "ismap", "itemscope", "inert");
+    private static final List<String> SEO = List.of("title", "description", "image", "type", "site", "path", "noindex");
     private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z0-9_-]+");
+    /** What an expression reads as something else. */
+    private static final Set<String> TAKEN = Set.of("and", "or", "not", "true", "false", "null", "user", "can", "is", "msg", "lang", "error", "url", "raw");
     private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final Pattern ENTITY = Pattern.compile("&(?:#([0-9]{1,7})|#[xX]([0-9A-Fa-f]{1,6})|([A-Za-z][A-Za-z0-9]*));");
     /** An address whose host ends with a value, shown here as NUL. */
@@ -63,15 +67,22 @@ final class PageCompiler {
     private String template;
     private String theme = "";
     private PageMessages messages;
+    private final Map<String, TypeElement> everywhere;
+    /** Whether it writes full addresses, for which the application needs {@code web.url}. */
+    private boolean addressed;
+    /** Whether the element being written is inside {@code <head>}, and who writes its title. */
+    private boolean head;
+    private String titled;
 
     /** What names mean where an element stands, and what the caller put inside the component being written. */
     private record Context(Map<String, Value> scope, Map<String, Slot> slots) { }
 
     private record Slot(List<Node> nodes, Context context, String template, List<String> including) { }
 
-    private PageCompiler(ProcessingEnvironment env, Path output) {
+    private PageCompiler(ProcessingEnvironment env, Path output, Map<String, TypeElement> everywhere) {
         this.env = env;
         this.output = output;
+        this.everywhere = everywhere;
     }
 
     /** The class written for a view: next to it, so that it sees what the view sees. */
@@ -89,13 +100,36 @@ final class PageCompiler {
         return null;
     }
 
-    static void compile(ProcessingEnvironment env, Path output, TypeElement view) {
+    /** The name an {@code @EveryPage} class has in templates, or null. */
+    static String everyPage(javax.lang.model.element.Element element) {
+        AnnotationMirror m = Annotations.find(element, PACKAGE + "EveryPage");
+        return m == null ? null : String.valueOf(Annotations.value(m, "value"));
+    }
+
+    /** By the name each has in templates. What is wrong with one is reported on it. */
+    static Map<String, TypeElement> everyPage(ProcessingEnvironment env, Iterable<TypeElement> types) {
+        Map<String, TypeElement> out = new LinkedHashMap<>();
+        for (TypeElement t : types) {
+            String name = everyPage(t);
+            if (name == null) continue;
+            String wrong = null;
+            if (!NAME.matcher(name).matches()) wrong = "\"" + name + "\" is not a name for templates: letters and digits";
+            else if (TAKEN.contains(name)) wrong = name + " already means something in templates";
+            else if (t.getAnnotation(io.github.b077as.summer.core.PerRequest.class) != null) wrong = "one object serves every page: take Provider<T> for per-request state";
+            else if (out.containsKey(name) && !out.get(name).equals(t)) wrong = out.get(name).getSimpleName() + " is already called " + name;
+            if (wrong != null) env.getMessager().printMessage(Diagnostic.Kind.ERROR, "@EveryPage: " + wrong, t);
+            else out.put(name, t);
+        }
+        return out;
+    }
+
+    static void compile(ProcessingEnvironment env, Path output, TypeElement view, Map<String, TypeElement> everywhere) {
         var messager = env.getMessager();
         if (view.getKind() != ElementKind.RECORD || !view.getTypeParameters().isEmpty()) {
             messager.printMessage(Diagnostic.Kind.ERROR, "@View goes on a record that is not generic", view);
             return;
         }
-        PageCompiler compiler = new PageCompiler(env, output);
+        PageCompiler compiler = new PageCompiler(env, output, everywhere);
         String path = "";
         for (var entry : viewAnnotation(view).getElementValues().entrySet()) {
             String value = String.valueOf(entry.getValue().getValue());
@@ -124,6 +158,7 @@ final class PageCompiler {
         var expressions = new PageExpression(env, scope, "", "h", names);
         for (RecordComponentElement c : view.getRecordComponents()) {
             String name = c.getSimpleName().toString();
+            free(name, path, 1);
             Value value = expressions.unwrapped("model." + name + "()", c.getAccessor().getReturnType());
             declarations.append("        var m_").append(name).append(" = ").append(value.code()).append(";\n");
             scope.put(name, new Value("m_" + name, value.type()));
@@ -144,9 +179,11 @@ final class PageCompiler {
                 + "@SuppressWarnings(\"all\")\n"
                 + visibility + "final class " + qualified.substring(dot + 1) + " {\n"
                 + "    private static final java.util.Set<String> FRAGMENTS = " + set + ";\n"
-                + "    private static final " + PACKAGE + "PageBundle MESSAGES = " + messages.bundle(qualified.substring(dot + 1)) + ";\n\n"
-                + "    public static void render(io.github.b077as.summer.web.Call call, " + type + " model) {\n"
-                + "        var h = new " + PACKAGE + "PageHtml(call.request(), FRAGMENTS, MESSAGES);\n"
+                + "    private static final " + PACKAGE + "PageBundle MESSAGES = " + messages.bundle(qualified.substring(dot + 1)) + ";\n"
+                + "    /** Whether it writes full addresses, for which the application needs web.url. */\n"
+                + "    public static final boolean ADDRESSED = " + addressed + ";\n\n"
+                + "    public static void render(io.github.b077as.summer.web.Call call, " + type + " model, " + PACKAGE + "PageViews app) {\n"
+                + "        var h = new " + PACKAGE + "PageHtml(call, FRAGMENTS, MESSAGES, app);\n"
                 + "        write(h, model);\n"
                 + "        h.send(call.response());\n"
                 + "    }\n\n"
@@ -210,7 +247,13 @@ final class PageCompiler {
     }
 
     private PageExpression expression(String source, Context context) {
-        return new PageExpression(env, context.scope, source, "h", names).messages(messages);
+        return new PageExpression(env, context.scope, source, "h", names).messages(messages).everywhere(everywhere, () -> addressed = true);
+    }
+
+    /** A name in a template means one thing: nothing may hide what every page has. */
+    private void free(String name, String where, int at) {
+        TypeElement other = everywhere.get(name);
+        if (other != null) throw new Problem(where, at, name + " is what every page has from " + other.getSimpleName() + ": choose another name");
     }
 
     private static String decode(String s) {
@@ -381,6 +424,7 @@ final class PageCompiler {
         for (int v = 0; v < variables.length; v++) {
             variables[v] = variables[v].strip();
             if (!NAME.matcher(variables[v]).matches()) throw new Problem(template, e.line(), "not a name: " + variables[v]);
+            free(variables[v], template, e.line());
         }
         Value list = value(spec.substring(colon + 1), context, e.line());
         Value item;
@@ -399,7 +443,9 @@ final class PageCompiler {
         if (variables.length == 2) scope.put(variables[1], new Value("i" + n, env.getElementUtils().getTypeElement("java.lang.Integer").asType()));
         line("{");
         line("int c" + n + " = 0;");
-        line("for (var " + raw + " : " + RT + ".each(" + list.code() + ")) {");
+        // a local, so that its type is known: a call inside each(...) would leave Java several overloads to choose from
+        line("var a" + n + " = " + list.code() + ";");
+        line("for (var " + raw + " : " + RT + ".each(a" + n + ")) {");
         line("var " + local + " = " + (item.code().startsWith("e") ? raw : RT + ".opt(" + raw + ")") + ";");
         line("final int i" + n + " = c" + n + "++;");
         Context inner = new Context(scope, context.slots);
@@ -440,9 +486,14 @@ final class PageCompiler {
         else if (tag.startsWith("sm-")) component(e, context);
         else if (tag.equals("block")) content(e, context);
         else if (tag.equals("script") && javascript(e)) script(e, context);
+        else if (tag.equals("script") && "application/ld+json".equalsIgnoreCase(e.attributes().get("type")) && !e.children().isEmpty()) data(e, context);
         else {
+            if (head && tag.equals("title")) titled("<title>", e.line());
             start(e, context);
+            boolean outside = head;
+            head |= tag.equals("head");
             content(e, context);
+            head = outside;
             if (!PageParser.VOID.contains(tag)) out("</" + e.name() + ">");
         }
         if (fragment != null) line("h.exit();");
@@ -561,8 +612,18 @@ final class PageCompiler {
     }
 
     private void classes(String fixed, List<String[]> conditional, Context context, int at) {
+        if (fixed == null || fixed.isBlank()) {          // then there may be none at all
+            if (conditional.size() == 1) {
+                line("if (" + conditional.getFirst()[1] + ") h.raw(\" class=\\\"" + conditional.getFirst()[0] + "\\\"\");");
+                return;
+            }
+            StringJoiner names = new StringJoiner(" + ", "h.classes(", ");");
+            for (String[] c : conditional) names.add("(" + c[1] + " ? \" " + c[0] + "\" : \"\")");
+            line(names.toString());
+            return;
+        }
         out(" class=\"");
-        if (fixed != null) attributeValue(fixed, context, at);
+        attributeValue(fixed, context, at);
         for (String[] c : conditional) line("if (" + c[1] + ") h.raw(\" " + c[0] + "\");");
         out("\"");
     }
@@ -671,6 +732,10 @@ final class PageCompiler {
             pager(e, context);
             return;
         }
+        if (!exists(path) && name.equals("seo")) {
+            seo(e, context);
+            return;
+        }
         List<Node> nodes = load(path, e.line());
         if (including.contains(path)) throw new Problem(template, e.line(), "a component includes itself: " + name);
 
@@ -679,6 +744,7 @@ final class PageCompiler {
         for (Node n : nodes) {
             if (n instanceof Element p && p.name().equalsIgnoreCase("params")) {
                 p.attributes().forEach((k, v) -> {
+                    free(k, path, p.line());
                     declared.put(k, v);
                     if (v == null) required.add(k);
                 });
@@ -784,6 +850,71 @@ final class PageCompiler {
         line("h.pager(" + page.code() + ", " + (target == null ? "null" : WiringWriter.quote(target)) + ");");
     }
 
+    private void titled(String by, int at) {
+        if (titled != null && !titled.equals(by)) throw new Problem(template, at, "the page has its title twice: <sm-seo> writes the <title> too");
+        titled = by;
+    }
+
+    private void seo(Element e, Context context) {
+        if (!head) throw new Problem(template, e.line(), "<sm-seo> belongs in <head>");
+        titled("<sm-seo>", e.line());
+        if (!e.children().stream().allMatch(PageCompiler::blank)) throw new Problem(template, e.line(), "<sm-seo> holds nothing: write other tags after it");
+        for (String attribute : e.attributes().keySet()) {
+            if (!attribute.startsWith("sm-") && !SEO.contains(attribute)) {
+                throw new Problem(template, e.line(), "<sm-seo> has no " + attribute + "; it has: " + String.join(", ", SEO));
+            }
+        }
+        if (e.attributes().get("title") == null) throw new Problem(template, e.line(), "<sm-seo> needs title: what a search result is called");
+        addressed = true;
+        StringJoiner values = new StringJoiner(", ", "h.seo(", ");");
+        for (String attribute : SEO) {
+            String source = e.attributes().get(attribute);
+            if (attribute.equals("noindex")) {
+                List<Piece> pieces = source == null ? List.of() : pieces(source, e.line());
+                if (source != null && (pieces.size() != 1 || !pieces.getFirst().expression)) {
+                    throw new Problem(template, e.line(), "write noindex alone, or noindex=\"{condition}\"");
+                }
+                values.add(source == null ? String.valueOf(e.attributes().containsKey(attribute)) : condition(pieces.getFirst().text, context, e.line()));
+            } else if (source == null) {
+                if (e.attributes().containsKey(attribute)) throw new Problem(template, e.line(), attribute + " has no value");
+                values.add("null");
+            } else {
+                values.add(joined(source, attribute.equals("image") || attribute.equals("path"), context, e.line()));
+            }
+        }
+        line(values.toString());
+    }
+
+    /** An attribute of {@code <sm-seo>} as one value; in an address what comes later is only data, as in any other. */
+    private String joined(String source, boolean address, Context context, int at) {
+        List<Piece> pieces = pieces(source, at);
+        if (address && !pieces.isEmpty() && !pieces.getFirst().expression && !decode(pieces.getFirst().text).matches("(?s)(/|https?://).*")) {
+            throw new Problem(template, at, source + " is not an address of this site: it starts with /");
+        }
+        if (pieces.size() == 1 && pieces.getFirst().expression) {
+            return shown(value(pieces.getFirst().text, address ? addresses(context) : context, at), at).code();
+        }
+        List<String> values = new ArrayList<>();
+        StringBuilder text = new StringBuilder("\"\"");
+        for (Piece p : pieces) {
+            if (!p.expression) text.append(" + ").append(WiringWriter.quote(decode(p.text)));
+            else {
+                values.add(shown(value(p.text, context, p.line), p.line).code());
+                text.append(" + ").append(RT).append(".str(").append(values.getLast()).append(")");
+            }
+        }
+        return address && !values.isEmpty() ? address(pieces, values, context) : text.toString();
+    }
+
+    /** What search engines read about the page. */
+    private void data(Element e, Context context) {
+        start(e, context);
+        Literal body = (Literal) e.children().getFirst();
+        PageData.compile(template, body.line(), body.text(), (source, at) -> shown(value(source, context, at), at), expression("", context), names,
+                this::out, this::line);
+        out("</" + e.name() + ">");
+    }
+
     // ---- scripts
 
     private static boolean javascript(Element e) {
@@ -811,6 +942,7 @@ final class PageCompiler {
     private void value(PageScript.Marker marker, Context context) {
         String[] path = (marker.path() == null ? marker.variable() : marker.path()).split("\\.");
         Value v = context.scope.get(path[0]);
+        if (v == null && everywhere.containsKey(path[0])) v = expression("", context).everywhere(path[0]);
         if (v == null) {
             throw new Problem(template, marker.line(), "// @page: the page has no " + path[0] + "; it has: " + String.join(", ", context.scope.keySet()));
         }

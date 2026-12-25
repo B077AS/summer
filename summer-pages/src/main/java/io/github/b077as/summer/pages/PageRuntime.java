@@ -42,6 +42,22 @@ public final class PageRuntime {
 
     public static boolean none(Object value) { return opt(value) == null; }
 
+    /** What structured data may hold: null for a missing value, empty text and a number that JSON cannot write. */
+    public static Object given(Object value) {
+        Object v = opt(value);
+        return v instanceof CharSequence s && s.isEmpty() || v instanceof Number n && endless(n) ? null : v;
+    }
+
+    /** All parts as one text, or null when one of them is missing. */
+    public static String whole(Object... parts) {
+        StringBuilder out = new StringBuilder();
+        for (Object part : parts) {
+            if (given(part) == null) return null;
+            out.append(str(part));
+        }
+        return out.toString();
+    }
+
     /** Missing, false, empty text and empty lists are "no"; everything else is "yes". */
     public static boolean truthy(Object value) {
         return switch (opt(value)) {

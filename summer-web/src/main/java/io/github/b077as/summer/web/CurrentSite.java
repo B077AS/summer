@@ -26,8 +26,8 @@ public final class CurrentSite {
         Map<String, String> own = new LinkedHashMap<>();
         web.forEach((key, value) -> {
             if (!key.startsWith("sites.")) {
-                // one site's files are not another's
-                if (site.isEmpty() || !key.startsWith("static.dir")) out.put(key, value);
+                // one site's files and address are not another's
+                if (site.isEmpty() || !key.startsWith("static.dir") && !key.equals("url")) out.put(key, value);
                 return;
             }
             int dot = key.indexOf('.', 6);

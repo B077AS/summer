@@ -14,14 +14,11 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.UUID;
-import java.time.ZoneId;
 
-/** The two scripts (public files, so no route and no access rule), the time zone, and redirects for script requests. */
+/** The two scripts (public files, so no route and no access rule), and redirects for script requests. */
 @Component
 public class PageFilter implements Filter {
-    static final ScopedValue<ZoneId> ZONE = ScopedValue.newInstance();
-
-    private final ZoneId zone;
+    private final PageViews views;
     private final byte[] htmx = read("htmx.min.js");
     private byte[] script = read("pages.js");
 
@@ -29,8 +26,8 @@ public class PageFilter implements Filter {
     private final byte[] boot = UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII);
     private final boolean dev;
 
-    public PageFilter(@Config("pages.zone") @Default("") String zone, @Config("pages.dev") @Default("false") boolean dev) {
-        this.zone = zone.isEmpty() ? ZoneId.systemDefault() : ZoneId.of(zone);
+    public PageFilter(PageViews views, @Config("pages.dev") @Default("false") boolean dev) {
+        this.views = views;
         this.dev = dev;
         if (dev) {
             byte[] reload = read("reload.js");
@@ -53,15 +50,16 @@ public class PageFilter implements Filter {
                     .setHeader("Cache-Control", dev ? "no-store" : "public, max-age=3600").body(file);
             return;
         }
-        ScopedValue.where(ZONE, zone).<Void, Exception>call(() -> {
+        ScopedValue.where(PageViews.CURRENT, views).<Void, Exception>call(() -> {
             next.proceed();
             return null;
         });
         var response = exchange.response();
         boolean scripted = request.headers().first("HX-Request") != null || request.headers().first("Summer-Modal") != null;
         String location = response.headers().first("Location");
-        if (scripted && response.status() == Status.SEE_OTHER.code() && location != null) {
-            // a script request follows a 303 itself and would put the other page inside this one
+        if (scripted && location != null
+                && (response.status() == Status.SEE_OTHER.code() || response.status() == Status.PERMANENT_REDIRECT.code())) {
+            // a script request follows a redirect itself and would put the other page inside this one
             response.setHeader("HX-Redirect", location).status(Status.NO_CONTENT).body((byte[]) null);
         }
     }

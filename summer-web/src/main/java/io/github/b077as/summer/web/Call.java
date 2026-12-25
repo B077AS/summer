@@ -210,5 +210,14 @@ public final class Call {
         else response().text(value);
     }
 
+    /** Writes a {@link Sitemap}. */
+    public void sitemap(Sitemap pages) { response().contentType("application/xml").body(pages.xml(router.url())); }
+
+    /** The full address of a path of this site, see {@link SiteUrl}. */
+    public String url(String path) { return SiteUrl.of(router.url(), path); }
+
+    /** The full address of this request, without its query. */
+    public String url() { return SiteUrl.page(router.url(), request().rawPath()); }
+
     public void noContent() { response().status(Status.NO_CONTENT); }
 }

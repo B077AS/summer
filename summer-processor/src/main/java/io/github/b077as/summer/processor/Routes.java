@@ -429,7 +429,8 @@ final class Routes {
             statement = "throw " + invocation + ";";
         } else if (page) {
             statement = "call.errorPage(thrown);\n            " + PageCompiler.generatedName(graph.env, (TypeElement) ((DeclaredType) returns).asElement())
-                    + ".render(call, " + invocation + ");";
+                    + ".render(call, " + invocation + ", " + pages() + ");";
+            addressed(returns, out);
         } else if (!takesResponse) {
             graph.error(method, "say which status to answer with: return an HttpError such as NotFound or a @View, or take Response and set it");
             return;
@@ -443,6 +444,16 @@ final class Routes {
         }
         out.append("        router.onError(").append(thrown.getQualifiedName()).append(".class, (thrown, call) -> {\n            ")
                 .append(statement).append("\n        });\n");
+    }
+
+    private String pages() {
+        Node pages = graph.pages();
+        return pages == null ? "null" : pages.field;
+    }
+
+    /** A page with full addresses needs the one of this site, and it is the start that should say so. */
+    private void addressed(TypeMirror view, StringBuilder out) {
+        out.append("        if (").append(PageCompiler.generatedName(graph.env, (TypeElement) ((DeclaredType) view).asElement())).append(".ADDRESSED) router.url();\n");
     }
 
     private boolean isA(TypeMirror t, String name) {
@@ -493,7 +504,15 @@ final class Routes {
         if (returned != null && PageCompiler.viewAnnotation(returned) != null) {
             described.removeLast();   // a page is not part of the API
             String model = optional ? invocation + ".orElseThrow(() -> new " + WEB + "NotFound(\"not found\"))" : invocation;
-            statement = PageCompiler.generatedName(graph.env, (TypeElement) returned) + ".render(call, " + model + ");";
+            statement = PageCompiler.generatedName(graph.env, (TypeElement) returned) + ".render(call, " + model + ", " + pages() + ");";
+            addressed(returned.asType(), out);
+        } else if (isA(returns, WEB + "HttpError")) {
+            described.removeLast();   // it only leads elsewhere, or refuses
+            statement = "throw " + invocation + ";";
+        } else if (is(returns, WEB + "Sitemap")) {
+            described.removeLast();
+            out.append("        router.url();\n");
+            statement = "call.sitemap(" + invocation + ");";
         } else if (returns.getKind() == TypeKind.VOID) {
             statement = invocation + ";" + (takesResponse ? "" : " call.noContent();");
         } else if (is(returns, "java.lang.String")) {

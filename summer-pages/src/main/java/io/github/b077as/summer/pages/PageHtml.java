@@ -3,6 +3,7 @@ package io.github.b077as.summer.pages;
 import io.github.b077as.summer.core.Page;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.Response;
+import io.github.b077as.summer.web.Call;
 import io.github.b077as.summer.web.Input;
 
 import java.net.URLEncoder;
@@ -21,7 +22,9 @@ import java.util.Set;
  */
 public final class PageHtml {
     private final StringBuilder out = new StringBuilder(4096);
+    private final Call call;                // null outside a request
     private final Request request;
+    private final PageViews app;            // null when neither the application nor a request writes the page
     private final String target;
     private int inside;
     final ZoneId zone;
@@ -30,20 +33,22 @@ public final class PageHtml {
     private final PageBundle messages;
 
     /** A page for a request: its language and the fragment it asks for. */
-    public PageHtml(Request request, Set<String> fragments, PageBundle messages) {
-        this(request, fragments, messages, locale(request, messages));
+    public PageHtml(Call call, Set<String> fragments, PageBundle messages, PageViews app) {
+        this(call, fragments, messages, app, locale(call.request(), messages));
     }
 
     /** A page outside a request, such as an e-mail. */
     public PageHtml(Locale locale, Set<String> fragments, PageBundle messages) {
-        this(null, fragments, messages, locale);
+        this(null, fragments, messages, PageViews.CURRENT.isBound() ? PageViews.CURRENT.get() : null, locale);
     }
 
-    private PageHtml(Request request, Set<String> fragments, PageBundle messages, Locale locale) {
-        this.request = request;
+    private PageHtml(Call call, Set<String> fragments, PageBundle messages, PageViews app, Locale locale) {
+        this.call = call;
+        this.request = call == null ? null : call.request();
+        this.app = app;
         this.messages = messages;
         this.locale = locale;
-        this.zone = PageFilter.ZONE.isBound() ? PageFilter.ZONE.get() : ZoneId.systemDefault();
+        this.zone = app == null ? ZoneId.systemDefault() : app.zone;
         String wanted = null;
         if (request != null) {
             if (request.headers().first("Summer-Modal") != null) wanted = "modal";
@@ -56,7 +61,6 @@ public final class PageHtml {
 
     /** With translations, only the languages there are count; without, dates and numbers follow the browser. */
     private static Locale locale(Request request, PageBundle messages) {
-        if (request == null) return Locale.ENGLISH;
         String header = request.headers().first("Accept-Language");
         if (messages.translated()) return messages.choose(cookie(request), header);
         Locale asked = header == null ? null : PageBundle.locale(header.split("[,;]", 2)[0]);
@@ -74,6 +78,20 @@ public final class PageHtml {
     }
 
     public String language() { return locale.toLanguageTag(); }
+
+    /** An {@link EveryPage}. */
+    public <T> T data(Class<T> type) {
+        if (app == null) throw new IllegalStateException(type.getSimpleName() + " is part of the application: let its PageRenderer write the page");
+        return app.data(type);
+    }
+
+    /** {@code url('/docs')}: the full address, for what is read away from the site. */
+    public String url(Object path) {
+        String text = PageRuntime.str(path);
+        if (call != null) return call.url(text);
+        if (app == null) throw new IllegalStateException("url('" + text + "') needs the application's web.url: let its PageRenderer write the page");
+        return app.url(text);
+    }
 
     /** {@code msg('key', a, b)}: {@code {0}} and {@code {1}} in the text are the values. A missing key shows itself. */
     public String message(String key, Object[] values) {
@@ -168,6 +186,11 @@ public final class PageHtml {
         out.append('"');
     }
 
+    /** The classes of an element that has only conditional ones, each with a space before it. */
+    public void classes(String names) {
+        if (!names.isEmpty()) raw(" class=\"" + names.substring(1) + "\"");
+    }
+
     /** {@code disabled}, {@code checked} and the like: there or not. */
     public void flag(String name, Object value) {
         if (PageRuntime.truthy(value)) raw(" " + name);
@@ -227,6 +250,44 @@ public final class PageHtml {
         }
         return url;
     }
+
+    /**
+     * The built-in {@code <sm-seo>}: title, description, the address that counts for this page, and what a link to it shows elsewhere.
+     * A page that is not to be found, as any error is, names no address.
+     */
+    public void seo(Object title, Object description, Object image, Object type, Object site, Object path, boolean hidden) {
+        if (!on()) return;
+        String name = PageRuntime.str(title), about = PageRuntime.str(description), picture = PageRuntime.str(image), at = PageRuntime.str(path);
+        boolean noindex = hidden || call != null && call.response().status() >= 400;
+        String address = noindex ? "" : !at.isEmpty() ? url(at) : call != null ? call.url() : "";
+        if (!picture.isEmpty()) picture = picture.startsWith("/") ? url(picture) : web(picture) ? picture : "";
+        out.append("<title>");
+        escape(name);
+        out.append("</title>\n");
+        meta("name", "description", about);
+        meta("name", "robots", noindex ? "noindex" : picture.isEmpty() ? "" : "max-image-preview:large");
+        if (!address.isEmpty()) {
+            out.append("<link rel=\"canonical\" href=\"");
+            escape(address);
+            out.append("\">\n");
+        }
+        meta("property", "og:type", type == null ? "website" : PageRuntime.str(type));
+        meta("property", "og:site_name", PageRuntime.str(site));
+        meta("property", "og:url", address);
+        meta("property", "og:title", name);
+        meta("property", "og:description", about);
+        meta("property", "og:image", picture);
+        meta("name", "twitter:card", picture.isEmpty() ? "summary" : "summary_large_image");     // the rest it takes from og:
+    }
+
+    private void meta(String kind, String name, String content) {
+        if (content.isEmpty()) return;
+        out.append("<meta ").append(kind).append("=\"").append(name).append("\" content=\"");
+        escape(content);
+        out.append("\">\n");
+    }
+
+    private static boolean web(String url) { return url.regionMatches(true, 0, "https://", 0, 8) || url.regionMatches(true, 0, "http://", 0, 7); }
 
     /** Text as a JavaScript string that is also safe inside a script element. */
     public void jsText(Object value) {

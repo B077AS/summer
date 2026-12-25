@@ -55,6 +55,15 @@ final class PageExpression {
     private int at;
 
     private PageMessages messages;
+    private Map<String, TypeElement> everywhere = Map.of();
+    private Runnable addressed = () -> { };
+
+    /** With what every page may show, and what to do when the expression writes a full address. */
+    PageExpression everywhere(Map<String, TypeElement> data, Runnable url) {
+        this.everywhere = data;
+        this.addressed = url;
+        return this;
+    }
 
     /** With the application's messages, so that {@code msg('...')} can be checked. */
     PageExpression messages(PageMessages found) {
@@ -298,6 +307,7 @@ final class PageExpression {
         if (token.equals("true") || token.equals("false")) return bool("Boolean.valueOf(" + token + ")");
         Value known = scope.get(token);
         if (known != null) return known;
+        if (everywhere.containsKey(token)) return everywhere(token);
         if (token.equals("can") || token.equals("is")) {
             security(token + "()");
             List<Value> a = arguments();
@@ -313,6 +323,14 @@ final class PageExpression {
             if (!arguments().isEmpty()) throw fail("lang() takes nothing");
             return new Value(html + ".language()", type("java.lang.String"));
         }
+        if (token.equals("url") && peek().equals("(")) {
+            boolean written = at + 1 < tokens.size() && "'\"".indexOf(tokens.get(at + 1).charAt(0)) >= 0;
+            if (written && !tokens.get(at + 1).startsWith("/", 1)) throw fail("url() takes a path of this site: url('/docs')");
+            List<Value> a = arguments();
+            if (a.size() != 1 || !is(a.getFirst().type, "java.lang.String")) throw fail("url() takes a path of this site: url('/docs')");
+            addressed.run();
+            return new Value(html + ".url(" + a.getFirst().code + ")", type("java.lang.String"));
+        }
         if (token.equals("error") && peek().equals("(")) {
             List<Value> a = arguments();
             if (a.size() != 2 || !assignable(a.getFirst().type, "io.github.b077as.summer.web.Input") || !is(a.get(1).type, "java.lang.String")) {
@@ -321,7 +339,14 @@ final class PageExpression {
             return new Value(html + ".error(" + a.getFirst().code + ", " + a.get(1).code + ")", type("java.lang.String"));
         }
         if (token.equals("null")) throw fail("there is no null: {x} alone means it is there, {not x} that it is not");
-        throw fail("unknown name " + token + "; known here: " + String.join(", ", scope.keySet()));
+        List<String> all = new ArrayList<>(scope.keySet());
+        all.addAll(everywhere.keySet());
+        throw fail("unknown name " + token + "; known here: " + String.join(", ", all));
+    }
+
+    Value everywhere(String name) {
+        TypeElement type = everywhere.get(name);
+        return new Value(html + ".data(" + type.getQualifiedName() + ".class)", type.asType());
     }
 
     private Value message(List<Value> a) {

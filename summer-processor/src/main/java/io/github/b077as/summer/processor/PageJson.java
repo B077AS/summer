@@ -103,7 +103,8 @@ final class PageJson {
         literal.accept("[");
         statement.accept("{");
         statement.accept("boolean f" + n + " = false;");
-        statement.accept("for (var r" + n + " : " + RT + ".each(" + v.code() + ")) {");
+        statement.accept("var a" + n + " = " + v.code() + ";");      // as in PageCompiler.each
+        statement.accept("for (var r" + n + " : " + RT + ".each(a" + n + ")) {");
         statement.accept("if (f" + n + ") h.raw(\",\");");
         statement.accept("f" + n + " = true;");
         String local = "l" + n;

@@ -73,6 +73,30 @@ class PagesTest {
         assertEquals("<p>other</p><ul><li>none</li></ul>", demo("int n, boolean flag, List<String> items", template, 9, true, List.of()));
     }
 
+    @Test void anElementWithoutAClassHasNoClassAttribute() throws Exception {
+        String template = "<a sm-each=\"i : items\" sm-class.on=\"i == 1\">a</a><b sm-each=\"i : items\" sm-class.x=\"i > 0\" sm-class.y=\"i == 1 or i == 3\">b</b>"
+                + "<i class=\"\" sm-class.z=\"items\">i</i>";
+        assertEquals("<a>a</a><a class=\"on\">a</a><a>a</a><b>b</b><b class=\"x y\">b</b><b class=\"x\">b</b><i class=\"z\">i</i>",
+                demo("List<Integer> items", template, List.of(0, 1, 2)));
+        assertEquals("<i>i</i>", demo("List<Integer> items", template, List.of()));
+    }
+
+    @Test void aLoopInsideALoopReadsTheListOfItsItem() throws Exception {
+        Compile c = compile(Map.of("demo", """
+                <p sm-each="c : cards"><b sm-each="t : c.tags">{t | upper}</b><i sm-each="t : c.more">{t}</i><a sm-each="t : c.array">{t}</a><s sm-each="o : c.links">{o.url}</s></p><script>
+                // @page
+                const cards = [{ tags: ["x"], links: [{ url: "u" }] }];
+                </script>"""),
+                "public record Link(String url) { }",
+                "public record Card(List<String> tags, java.util.Optional<List<String>> more, String[] array, List<Link> links) { }",
+                "@View(\"demo\") public record Demo(List<Card> cards) { }").expectSuccess();
+        Object link = c.type("t.Link").getConstructors()[0].newInstance("/a");
+        Object card = c.type("t.Card").getConstructors()[0].newInstance(List.of("j", "k"), java.util.Optional.of(List.of("m")), new String[] {"n"}, List.of(link));
+        String html = html(c, "Demo", List.of(card));
+        assertTrue(html.startsWith("<p><b>J</b><b>K</b><i>m</i><a>n</a><s>/a</s></p>"), html);
+        assertTrue(html.contains("[{\"tags\":[\"j\",\"k\"],\"links\":[{\"url\":\"/a\"}]}]"), html);
+    }
+
     @Test void attributesAppearOnlyWhenTheyMeanSomething() throws Exception {
         assertEquals("<button disabled data-on=\"false\">x</button><div hidden></div>",
                 demo("boolean locked, boolean open, String note",

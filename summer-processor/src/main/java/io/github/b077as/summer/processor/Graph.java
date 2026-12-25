@@ -106,6 +106,17 @@ final class Graph {
         return "nothing serves the routes of " + first + ": add @Use(ServerModule.class), from summer-starter";
     }
 
+    /** What every page may show. */
+    List<Node> everyPage() {
+        return components.stream().filter(n -> (n.kind == Node.Kind.COMPONENT || n.kind == Node.Kind.CONFIG) && PageCompiler.everyPage(n.typeElement) != null).toList();
+    }
+
+    /** The component that knows what the pages have in common, or null without {@code Pages}. */
+    Node pages() {
+        return components.stream().filter(n -> n.kind == Node.Kind.COMPONENT && n.typeElement.getQualifiedName().contentEquals(PageCompiler.PACKAGE + "PageViews"))
+                .findFirst().orElse(null);
+    }
+
     /** Whether something of this type is part of the application. */
     boolean has(String type) {
         TypeElement t = elements.getTypeElement(type);
@@ -122,7 +133,7 @@ final class Graph {
                 continue;
             }
             boolean usable = e.getAnnotation(Component.class) != null || e.getAnnotation(Config.class) != null || Routes.isEndpoint(e)
-                    || e.getAnnotation(Job.class) != null
+                    || e.getAnnotation(Job.class) != null || PageCompiler.everyPage(e) != null
                     || e.getAnnotation(io.github.b077as.summer.core.Module.class) != null || e.getAnnotation(Use.class) != null;
             if (!usable) error(from, "@Use: " + e.getQualifiedName() + " is not a @Component, @Module or @Config type");
             else if (into.add(e)) imports(e, into);
@@ -146,9 +157,11 @@ final class Graph {
     }
 
     private void declare(TypeElement t) {
-        boolean component = t.getAnnotation(Component.class) != null || Routes.isEndpoint(t) || t.getAnnotation(Job.class) != null;
+        boolean config = t.getAnnotation(Config.class) != null;
+        boolean component = t.getAnnotation(Component.class) != null || Routes.isEndpoint(t) || t.getAnnotation(Job.class) != null
+                || !config && PageCompiler.everyPage(t) != null;
         boolean module = t.getAnnotation(io.github.b077as.summer.core.Module.class) != null;
-        if (t.getAnnotation(Config.class) != null) {
+        if (config) {
             if (component || module) error(t, "@Config types are bound from properties: they cannot also be a @Component or @Module");
             else configNode(t);
             return;
@@ -712,6 +725,7 @@ final class Graph {
         router.name = "router";
         router.controllers.addAll(main);
         for (Node n : main) received.getOrDefault(n, List.of()).forEach(r -> router.before.add(r.holder()));
+        if (pages() != null) router.before.add(pages());
         router.siteNames.addAll(sites.keySet());
         for (TypeElement wanted : List.of(codec, mapper)) {
             Node.Dep dep = new Node.Dep(Node.Need.OPTIONAL, wanted.asType(), null);
