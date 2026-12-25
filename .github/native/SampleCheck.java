@@ -43,6 +43,8 @@ public class SampleCheck {
         expect("GET", "/board/1", null, 200, "buy milk");
         expect("POST", "/board", "text=from+a+form", 200, "from a form", "Content-Type", "application/x-www-form-urlencoded",
                 "Sec-Fetch-Site", "same-origin");
+        expect("GET", "/site.css", null, 200, "max-width");
+        expect("GET", "/nothing.css", null, 404, "");
         expect("GET", "/summer/htmx.js", null, 200, "htmx");
         expect("GET", "/summer/pages.js", null, 200, "sm-modal");
         expect("GET", "/openapi.json", null, 200, "\"/notes/{id}\"");

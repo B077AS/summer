@@ -11,11 +11,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** The {@code web.*} properties. A key nobody reads is a typing mistake, so it stops the start. */
 record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, boolean credentials, long corsMaxAge,
-                  boolean compression, int compressionMinSize, Path staticDirectory, String staticCache,
+                  boolean compression, int compressionMinSize, Path staticDirectory, String staticFolder, boolean staticDefault,
+                  String staticCache,
                   CidrSet trustedProxies, int maxFormParts) {
+
+    private static final String INSIDE = "classpath:";
+    private static final Pattern FOLDER = Pattern.compile("static(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*");
 
     static WebOptions of(Map<String, String> settings) {
         Map<String, String> left = new HashMap<>();
@@ -28,6 +33,7 @@ record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, b
         boolean compression = flag(left, "compression.enabled");
         int minSize = (int) number(left, "compression.min-size", 1024);
         String directory = left.remove("static.dir");
+        boolean unsaid = directory == null;   // empty is an answer: serve nothing
         String cache = Objects.requireNonNullElse(left.remove(plain("static.cache-control")), "no-cache");
         CidrSet trusted = CidrSet.of(list(left, "forwarded.trusted", "").toArray(String[]::new));
         int parts = (int) number(left, "multipart.max-parts", 100);
@@ -35,8 +41,18 @@ record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, b
         if (credentials && origins.contains("*")) {
             throw new IllegalStateException("web.cors.credentials needs web.cors.origins to name each origin, not *");
         }
+        directory = directory == null || directory.isBlank() ? null : directory.strip();
+        String folder = null;
+        if (directory != null && directory.startsWith(INSIDE)) {
+            folder = directory.substring(INSIDE.length()).replaceAll("^/|/$", "");
+            directory = null;
+            if (!FOLDER.matcher(folder).matches()) {   // anywhere else are templates, settings and classes
+                throw new IllegalStateException("web.static.dir: files inside the application are served from src/main/resources/static or a "
+                        + "folder in it, such as classpath:static or classpath:static/blog, not from " + INSIDE + folder);
+            }
+        }
         return new WebOptions(origins, methods, headers, credentials, maxAge, compression, minSize,
-                directory == null || directory.isBlank() ? null : Path.of(directory.strip()), cache, trusted, parts);
+                directory == null ? null : Path.of(directory), folder, unsaid, cache, trusted, parts);
     }
 
     private static String plain(String key) {

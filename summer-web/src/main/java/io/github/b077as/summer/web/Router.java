@@ -52,7 +52,7 @@ public final class Router implements Handler {
     private final List<Filter> filters;
     final List<BodyCodec> codecs;
     final WebOptions options;
-    private final StaticFiles files;
+    private StaticFiles files;   // set before the first request
     final JsonCodec json;
     private final Guard guard;   // null without summer-security
     private String site = "";
@@ -80,6 +80,26 @@ public final class Router implements Handler {
     public void site(String name) {
         this.site = name;
         if (guard != null) guard.site(name);
+    }
+
+    /**
+     * For the generated wiring, after {@link #site}: serves the folder {@code static} of the application, or {@code static/blog}
+     * for the site {@code blog}, unless {@code web.static.dir} says something else.
+     *
+     * @param application its generated class; a library that has such a folder too does not publish it
+     * @param sites       every further site: their folders are not the main one's
+     */
+    public void files(Class<?> application, String... sites) {
+        files(application.getClassLoader(), application.getName(), List.of(sites));
+    }
+
+    void files(ClassLoader loader, String application, List<String> sites) {
+        if (options.staticFolder() != null) {
+            files = StaticFiles.inside(loader, options.staticFolder(), options.staticCache());
+        } else if (options.staticDefault()) {
+            files = site.isEmpty() ? StaticFiles.standard(loader, application, "static", sites, options.staticCache())
+                    : StaticFiles.standard(loader, application, "static/" + site, List.of(), options.staticCache());
+        }
     }
 
     public void add(Method method, String path, Route route) {

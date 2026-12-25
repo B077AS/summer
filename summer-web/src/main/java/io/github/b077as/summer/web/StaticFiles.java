@@ -4,7 +4,10 @@ import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Status;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URISyntaxException;
+import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -12,16 +15,21 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 
 /**
- * Serves {@code web.static.dir} where no route matches. Nothing outside the directory and nothing hidden is reachable:
- * the path is checked segment by segment, then again after links are resolved.
+ * Serves the files of one folder, on disk or inside the application's jar, where no route matches. Nothing outside the
+ * folder and no hidden file is reachable.
  */
 final class StaticFiles {
     private static final java.util.regex.Pattern DEVICE = java.util.regex.Pattern.compile("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?");
@@ -36,8 +44,19 @@ final class StaticFiles {
             Map.entry("pdf", "application/pdf"), Map.entry("map", "application/json"), Map.entry("webmanifest", "application/manifest+json"),
             Map.entry("mp4", "video/mp4"), Map.entry("webm", "video/webm"), Map.entry("mp3", "audio/mpeg"));
 
-    private final Path root;
+    /** A file of the jar up to this size is sent from memory, a larger one is read from the jar each time. */
+    private static final int SMALL = 1 << 20;
+    /** What the files kept in memory may take together. */
+    private static final long KEPT = 32L << 20;
+
     private final String cache;
+    private final Path root;            // null for files in the jar
+    private final ClassLoader loader;   // null for files on disk
+    private final String folder;
+    private final String base;
+    private final Map<String, Packed> packed = new ConcurrentHashMap<>();   // only files that exist, so the jar bounds it
+    private final AtomicLong kept = new AtomicLong();
+    private List<String> others = List.of();   // folders in this one that belong to other sites
 
     StaticFiles(Path directory, String cache) {
         try {
@@ -47,33 +66,90 @@ final class StaticFiles {
         }
         if (!Files.isDirectory(root)) throw new IllegalStateException("web.static.dir is not a directory: " + directory);
         this.cache = cache;
+        this.loader = null;
+        this.folder = null;
+        this.base = null;
     }
+
+    private StaticFiles(ClassLoader loader, String folder, URL found, String cache) {
+        this.cache = cache;
+        this.root = null;
+        this.loader = loader;
+        this.folder = folder;
+        this.base = found.toString().endsWith("/") ? found.toString() : found + "/";
+    }
+
+    /** The folder that is served without being asked for, or null if the application itself has none. */
+    static StaticFiles standard(ClassLoader loader, String application, String folder, List<String> others, String cache) {
+        URL found = loader.getResource(folder);
+        if (found == null) return null;
+        String type = application.replace('.', '/') + ".class";
+        URL own = loader.getResource(type);
+        // a native image has no class files, and like a merged jar it is one place
+        if (own != null && !found.toString().startsWith(own.toString().substring(0, own.toString().length() - type.length()))) return null;
+        StaticFiles files = inside(loader, folder, cache);
+        files.others = List.copyOf(others);
+        return files;
+    }
+
+    /** The files of a folder of {@code src/main/resources}. Before it is packed that is a directory, and served as one. */
+    static StaticFiles inside(ClassLoader loader, String folder, String cache) {
+        URL found = loader.getResource(folder);
+        if (found == null) {
+            throw new IllegalStateException("web.static.dir: the application has no folder " + folder + " (src/main/resources/" + folder + ")");
+        }
+        if (!found.getProtocol().equals("file")) return new StaticFiles(loader, folder, found, cache);
+        try {
+            return new StaticFiles(Path.of(found.toURI()), cache);
+        } catch (URISyntaxException e) {
+            throw new IllegalStateException("web.static.dir: " + found, e);
+        }
+    }
+
+    private interface Source {
+        InputStream open() throws IOException;
+    }
+
+    /**
+     * A file that may be sent.
+     *
+     * @param real  its own name, which need not be the one that was asked for
+     * @param path  where it is on disk, or null
+     * @param bytes all of it, if it is small and in the jar
+     * @param source reads it, if it is in the jar
+     */
+    private record Found(List<String> real, long size, String tag, Path path, byte[] bytes, Source source) { }
+
+    /** What stays known about a file of the jar, which cannot change. */
+    private record Packed(long size, String tag, byte[] bytes) { }
 
     /** False if there is no such file. */
     boolean serve(Exchange exchange, String[] segments, Guard guard) throws Exception {
-        Path file = resolve(segments);
+        List<String> asked = names(segments);
+        Found file = asked == null ? null : root != null ? onDisk(asked) : inJar(asked);
         if (file == null) return false;
-        if (guard != null) checkRealName(guard, segments, file);
-        BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
-        long size = attributes.size();
-        String tag = "W/\"" + Long.toHexString(size) + "-" + Long.toHexString(attributes.lastModifiedTime().toMillis()) + "\"";
+        if (file.real().size() > 1 && others.stream().anyMatch(file.real().getFirst()::equalsIgnoreCase)) return false;
+        if (guard != null) checkRealName(guard, segments, asked, file.real());
+        long size = file.size();
         var request = exchange.request();
         var response = exchange.response();
-        response.setHeader("ETag", tag).setHeader("Cache-Control", cache).setHeader("Accept-Ranges", "bytes")
+        response.setHeader("ETag", file.tag()).setHeader("Cache-Control", cache).setHeader("Accept-Ranges", "bytes")
                 .setHeader("X-Content-Type-Options", "nosniff");
         String known = request.headers().first("If-None-Match");
-        if (known != null && matches(known, tag)) {
+        if (known != null && matches(known, file.tag())) {
             response.status(Status.NOT_MODIFIED);
             return true;
         }
-        String name = file.getFileName().toString();
+        String name = file.real().getLast();
         response.contentType(TYPES.getOrDefault(name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT), "application/octet-stream"));
 
         String range = request.headers().first("Range");
-        // If-Range needs a strong validator, which a size and a time are not: send the whole file
+        // If-Range needs a strong validator, which this tag is not: send the whole file
         Matcher m = range == null || request.headers().contains("If-Range") ? null : ONE_RANGE.matcher(range);
         if (m == null || !m.matches() || m.group(1).isEmpty() && m.group(2).isEmpty()) {
-            response.file(file);
+            if (file.path() != null) response.file(file.path());
+            else if (file.bytes() != null) response.body(file.bytes());
+            else response.stream(size, out -> copy(file, 0, size, out));
             return true;
         }
         long from;
@@ -93,35 +169,49 @@ final class StaticFiles {
         long length = to - from + 1;
         long start = from;
         response.status(Status.PARTIAL_CONTENT).setHeader("Content-Range", "bytes " + from + "-" + to + "/" + size);
-        response.stream(length, out -> {
-            try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
-                ByteBuffer buffer = ByteBuffer.allocate(16 * 1024);
-                for (long at = start, left = length; left > 0; ) {
-                    buffer.clear().limit((int) Math.min(buffer.capacity(), left));
-                    int read = channel.read(buffer, at);
+        response.stream(length, out -> copy(file, start, length, out));
+        return true;
+    }
+
+    private static void copy(Found file, long start, long length, java.io.OutputStream out) throws IOException {
+        if (file.bytes() != null) {
+            out.write(file.bytes(), (int) start, (int) length);
+            return;
+        }
+        if (file.path() == null) {
+            try (InputStream in = file.source().open()) {
+                in.skipNBytes(start);
+                byte[] buffer = new byte[16 * 1024];
+                for (long left = length; left > 0; ) {
+                    int read = in.read(buffer, 0, (int) Math.min(buffer.length, left));
                     if (read < 0) throw new IOException("file shrank while it was sent");
-                    out.write(buffer.array(), 0, read);
-                    at += read;
+                    out.write(buffer, 0, read);
                     left -= read;
                 }
             }
-        });
-        return true;
+            return;
+        }
+        try (FileChannel channel = FileChannel.open(file.path(), StandardOpenOption.READ)) {
+            ByteBuffer buffer = ByteBuffer.allocate(16 * 1024);
+            for (long at = start, left = length; left > 0; ) {
+                buffer.clear().limit((int) Math.min(buffer.capacity(), left));
+                int read = channel.read(buffer, at);
+                if (read < 0) throw new IOException("file shrank while it was sent");
+                out.write(buffer.array(), 0, read);
+                at += read;
+                left -= read;
+            }
+        }
     }
 
     /**
      * A file can answer to names other than its own: another case on Windows and macOS, a short name, a link. The rules for
      * its real path apply too.
      */
-    private void checkRealName(Guard guard, String[] segments, Path file) throws Exception {
-        List<String> real = new ArrayList<>();
-        for (Path part : root.relativize(file)) real.add(part.toString());
+    private static void checkRealName(Guard guard, String[] segments, List<String> asked, List<String> real) throws Exception {
         String[] name = real.toArray(String[]::new);
-        List<String> asked = new ArrayList<>(Arrays.asList(segments));
-        boolean directory = asked.getLast().isEmpty();
-        if (directory) asked.set(asked.size() - 1, "index.html");
         if (!real.equals(asked)) guard.check(Access.UNSAID, name);
-        else if (directory) guard.checkIndex(segments, name);
+        else if (segments[segments.length - 1].isEmpty()) guard.checkIndex(segments, name);
     }
 
     private static boolean matches(String header, String tag) {
@@ -132,28 +222,86 @@ final class StaticFiles {
         return false;
     }
 
-    private Path resolve(String[] segments) {
-        Path path = root;
-        for (int i = 0; i < segments.length; i++) {
-            String s = segments[i];
-            if (s.isEmpty() && i == segments.length - 1) s = "index.html";
+    /** The path of the file that is asked for, or null if no file that may be served is called so. */
+    private static List<String> names(String[] segments) {
+        List<String> names = new ArrayList<>(Arrays.asList(segments));
+        if (names.getLast().isEmpty()) names.set(names.size() - 1, "index.html");
+        for (String s : names) {
             if (s.isEmpty() || s.startsWith(".") || s.endsWith(".") || s.endsWith(" ") || DEVICE.matcher(s).matches()
                     || s.chars().anyMatch(c -> c < 0x20 || "/\\:*?\"<>|".indexOf(c) >= 0)) {
                 return null;
             }
-            try {
-                path = path.resolve(s);
-            } catch (InvalidPathException e) {   // Linux without a UTF-8 locale has no name for it
-                return null;
-            }
+        }
+        return names;
+    }
+
+    private Found onDisk(List<String> names) {
+        Path path = root;
+        try {
+            for (String name : names) path = path.resolve(name);
+        } catch (InvalidPathException e) {   // Linux without a UTF-8 locale has no name for it
+            return null;
         }
         try {
-            Path real = path.toRealPath();
-            if (!real.startsWith(root) || !Files.isRegularFile(real)) return null;
-            for (Path part : root.relativize(real)) if (part.toString().startsWith(".")) return null;
-            return real;
+            Path file = path.toRealPath();
+            if (!file.startsWith(root) || !Files.isRegularFile(file)) return null;
+            List<String> real = new ArrayList<>();
+            for (Path part : root.relativize(file)) {
+                if (part.toString().startsWith(".")) return null;
+                real.add(part.toString());
+            }
+            BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
+            long size = attributes.size();
+            return new Found(real, size, "W/\"" + Long.toHexString(size) + "-" + Long.toHexString(attributes.lastModifiedTime().toMillis()) + "\"",
+                    file, null, null);
         } catch (IOException e) {
             return null;
+        }
+    }
+
+    /** A jar knows a file by exactly one name, so the name that was asked for is the real one. */
+    private Found inJar(List<String> names) throws IOException {
+        String name = folder + "/" + String.join("/", names);
+        Source source = () -> {
+            InputStream in = loader.getResourceAsStream(name);
+            if (in == null) throw new IOException(name + " is gone from the application");
+            return in;
+        };
+        Packed file = packed.get(name);
+        if (file == null) {
+            URL found = loader.getResource(name);
+            // of the same jar as the folder, and not a folder itself, which a jar finds without its slash too
+            if (found == null || !found.toString().startsWith(base) || loader.getResource(name + "/") != null) return null;
+            file = read(source);
+            packed.putIfAbsent(name, file);
+        }
+        byte[] bytes = file.bytes();
+        if (bytes == null && file.size() <= SMALL) {
+            try (InputStream in = source.open()) {
+                bytes = in.readAllBytes();
+            }
+        }
+        return new Found(names, file.size(), file.tag(), null, bytes, source);
+    }
+
+    /** The tag comes from the content: the times in a jar are often all the same. */
+    private Packed read(Source source) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        try (InputStream in = source.open()) {
+            byte[] start = in.readNBytes(SMALL + 1);
+            digest.update(start);
+            long size = start.length;
+            byte[] buffer = new byte[16 * 1024];
+            for (int read; (read = in.read(buffer)) > 0; size += read) digest.update(buffer, 0, read);
+            String tag = "W/\"" + HexFormat.of().formatHex(digest.digest(), 0, 12) + "\"";
+            boolean keep = size <= SMALL && kept.addAndGet(size) <= KEPT;
+            if (size <= SMALL && !keep) kept.addAndGet(-size);
+            return new Packed(size, tag, keep ? start : null);
         }
     }
 }

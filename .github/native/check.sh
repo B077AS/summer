@@ -25,7 +25,7 @@ cd /n
 # the sample's jar stays out of the check application: its wiring and configuration are its own
 others=$(ls lib/*.jar | grep -v summer-sample | tr '\n' ':')
 javac -proc:full -cp "$others" -processorpath "$others$(ls processor/*.jar)" -d classes app/check/*.java
-cp app/resources/logback.xml classes/
+cp -r app/resources/* classes/
 keytool -genkeypair -alias localhost -keyalg EC -groupname secp256r1 -dname CN=localhost -ext SAN=dns:localhost,ip:127.0.0.1 \
     -validity 2 -keystore tls.p12 -storetype PKCS12 -storepass changeit 2>/dev/null
 

@@ -95,6 +95,18 @@ public class Main {
             expect(wrong.statusCode() == 401 && me.statusCode() == 200 && me.body().equals("ann"),
                     wrong.statusCode() + " " + right.statusCode() + " " + me.statusCode() + " " + me.body());
         });
+        check("static files in the image", () -> {
+            var right = form(http, "/login", "login=ann&password=" + PASSWORD.replace(' ', '+'));
+            String cookie = right.headers().firstValue("set-cookie").orElse("").split(";")[0];
+            var css = send(http, request("/css/check.css").header("Cookie", cookie));
+            var part = send(http, request("/css/check.css").header("Cookie", cookie).header("Range", "bytes=0-3"));
+            expect(css.statusCode() == 200 && css.body().startsWith("body {") && part.statusCode() == 206 && part.body().equals("body"),
+                    css.statusCode() + " " + css.body() + " " + part.statusCode() + " " + part.body());
+            for (String path : new String[] {"/css", "/css/", "/css/check.css/", "/css/none.css", "/logback.xml"}) {
+                var none = send(http, request(path).header("Cookie", cookie));
+                expect(none.statusCode() == 404, path + " " + none.statusCode() + " " + none.body());
+            }
+        });
         check("token login and a bearer call", () -> {
             var issued = form(http, "/token", "login=ann&password=" + PASSWORD.replace(' ', '+'));
             expect(issued.statusCode() == 200, issued.statusCode() + " " + issued.body());

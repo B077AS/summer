@@ -242,6 +242,11 @@ final class WiringWriter {
         }
         String suffix = b.site == null ? "" : "_" + b.site;
         if (b.site != null) methods.append("        component.site(").append(quote(b.site)).append(");\n");
+        if (b.kind == Node.Kind.ROUTER) {
+            methods.append("        component.files(").append(simpleName()).append(".class");
+            for (String site : b.siteNames) methods.append(", ").append(quote(site));
+            methods.append(");\n");
+        }
         if (isPages(b)) {
             for (TypeElement view : graph.views) {
                 if (!graph.canSee(view)) continue;

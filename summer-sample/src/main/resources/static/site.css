@@ -1,0 +1,4 @@
+body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font-family: system-ui, sans-serif; }
+li { margin: .5rem 0; }
+small { color: #777; }
+.error { color: #e3242b; }
