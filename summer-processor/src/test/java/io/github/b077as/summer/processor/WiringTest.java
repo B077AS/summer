@@ -182,6 +182,50 @@ class WiringTest {
         }
     }
 
+    /** {@code Zed} needs {@code zed}, and {@code Alpha} uses the lazy {@code Heavy} in its own {@code @Start}. */
+    private Compile lazyInAStart(String zed) throws Exception {
+        return compile(
+                "@Component public class Alpha { private final Log log; private final Provider<Heavy> heavy;"
+                        + " public Alpha(Log log, Provider<Heavy> heavy) { this.log = log; this.heavy = heavy; }"
+                        + " @Start void go() { heavy.get(); log.add(\"alpha start\"); } }",
+                "public class Heavy implements AutoCloseable { private final Log log; Heavy(Log log) { this.log = log; }"
+                        + " @Start void open() { log.add(\"heavy start\"); if (Boolean.getBoolean(\"t.heavy.fails\")) throw new IllegalStateException(\"not reachable\"); }"
+                        + " public void close() { log.add(\"heavy close\"); System.setProperty(\"t.heavy.log\", String.join(\",\", log.get())); } }",
+                "@Component public class Zed { private final Log log; public Zed(Log log" + zed + ") { this.log = log; }"
+                        + " @Start void open() { log.add(\"zed start\"); } }",
+                "@Module public class Heavies { @Provide(lazy = true) public Heavy heavy(Log log, Zed zed) { return new Heavy(log); } }").expectSuccess();
+    }
+
+    @Test void aLazyComponentHasStartedWhenAnotherOneUsesItInItsStart() throws Exception {
+        Compile c = lazyInAStart("");
+        try (Container app = c.app("t.MainWiring").start()) {
+            assertEquals(List.of("zed start", "heavy start", "alpha start"), c.value(app, "t.Log"));
+        }
+    }
+
+    /** Here nobody can say whether Alpha or Zed is first, but Heavy still is before whoever asks for it. */
+    @Test void aLazyComponentInALoopHasStartedBeforeWhoeverAsksForIt() throws Exception {
+        Compile loop = lazyInAStart(", Provider<Alpha> alpha");
+        try (Container app = loop.app("t.MainWiring").start()) {
+            List<?> lines = (List<?>) loop.value(app, "t.Log");
+            assertEquals(3, lines.size(), lines.toString());
+            assertEquals(lines.indexOf("heavy start") + 1, lines.indexOf("alpha start"), lines.toString());
+        }
+    }
+
+    @Test void aLazyComponentThatCannotStartStopsTheStartOfWhoeverNeedsIt() throws Exception {
+        Compile c = lazyInAStart("");
+        System.setProperty("t.heavy.fails", "true");
+        try {
+            var failed = assertThrows(IllegalStateException.class, () -> c.app("t.MainWiring").start());
+            assertEquals("not reachable", failed.getMessage());
+            assertEquals("zed start,heavy start,heavy close", System.getProperty("t.heavy.log"), "closed, and alpha never started");
+        } finally {
+            System.clearProperty("t.heavy.fails");
+            System.clearProperty("t.heavy.log");
+        }
+    }
+
     /** One that cannot start is asked for again by each request: what it had opened must not pile up. */
     @Test void aLazyComponentThatCannotStartIsClosed() {
         List<String> log = new ArrayList<>();

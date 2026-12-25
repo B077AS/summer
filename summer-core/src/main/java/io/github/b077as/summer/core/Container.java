@@ -48,7 +48,8 @@ public final class Container implements AutoCloseable {
     private final List<Starter> starters = new ArrayList<>();
     private final ReentrantLock lifecycle = new ReentrantLock();
     private final CountDownLatch stopped = new CountDownLatch(1);
-    private volatile boolean started;
+    /** From here on what registers a {@code @Start} is a lazy component that somebody waits for: all others have. */
+    private volatile boolean starting;
     private boolean closed;
     private Thread shutdownHook;
     /** A component is at work in the background. */
@@ -222,9 +223,9 @@ public final class Container implements AutoCloseable {
         return p;
     }
 
-    /** Runs the task when the container starts, or now if it already has (a lazy component created later). */
+    /** Runs the task when the container starts, or now if it already does (a lazy component, before it is handed out). */
     public void onStart(String name, Task task) {
-        if (started) invoke("starting " + name, task);
+        if (starting) invoke("starting " + name, task);
         else starters.add(new Starter(name, task));
     }
 
@@ -255,9 +256,9 @@ public final class Container implements AutoCloseable {
 
     void start() {
         events.open();
+        starting = true;
         for (int i = 0; i < starters.size(); i++) invoke("starting " + starters.get(i).name(), starters.get(i).task());
         starters.clear();
-        started = true;
     }
 
     private static void invoke(String what, Task task) {
