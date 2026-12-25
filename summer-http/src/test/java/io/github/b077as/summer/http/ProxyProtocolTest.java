@@ -70,6 +70,8 @@ class ProxyProtocolTest {
                     case "broken handshake" -> c.send(new byte[]{0x16, 3, 1, 0, 5, 1, 2, 3, 4, 5});
                     default -> { }
                 }
+                // a client that has left before the server saw it would be counted beside the next one
+                for (int i = 0; i < 250 && (kind.equals("broken handshake") ? s.tlsHandshakeFailures() : s.activeConnections()) == 0; i++) Thread.sleep(20);
                 assertTrue(s.activeConnections() <= 1, kind);
             }
             for (int i = 0; i < 250 && s.activeConnections() > 0; i++) Thread.sleep(20);

@@ -52,10 +52,17 @@ class EventStreamTest {
         try (Raw c = new Raw(server.port())) {
             c.send(Raw.get("/"));
             Thread.sleep(500);
-            Duration before = ProcessHandle.current().info().totalCpuDuration().orElseThrow();
-            server.close();
-            long used = ProcessHandle.current().info().totalCpuDuration().orElseThrow().minus(before).toMillis();
-            assertTrue(used < 1000, "2 seconds of waiting took " + used + " ms of CPU");
+            Thread closing = Thread.ofPlatform().start(server::close);
+            Thread.sleep(200);
+            long quietest = Long.MAX_VALUE;             // compiling and collecting garbage take CPU now and then, spinning all the time
+            for (int i = 0; i < 4; i++) {
+                Duration before = ProcessHandle.current().info().totalCpuDuration().orElseThrow();
+                Thread.sleep(400);
+                quietest = Math.min(quietest, ProcessHandle.current().info().totalCpuDuration().orElseThrow().minus(before).toMillis());
+            }
+            assertTrue(closing.isAlive(), "the stream was still waiting");
+            closing.join();
+            assertTrue(quietest < 200, "400 ms of waiting took " + quietest + " ms of CPU");
         }
     }
 

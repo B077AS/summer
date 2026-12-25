@@ -1104,6 +1104,7 @@ public class JobsTest {
         for (int i = 0; i < 80; i++) probes.get("low").now(i, new Closure("", 1));   // more than one look reads
         for (int i = 0; i < 3; i++) probes.get("normal").now(i, new Closure("", 1));
         for (int i = 0; i < 3; i++) probes.get("high").now(i, new Closure("", 1));
+        Thread.sleep(500);                                  // a look that began before the last of them came would not see that one
         live.resume("high");
         live.resume("normal");
         await(() -> order.size() == 6);
