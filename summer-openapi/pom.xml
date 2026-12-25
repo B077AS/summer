@@ -38,7 +38,8 @@
                             <artifactItems>
                                 <artifactItem>
                                     <groupId>org.webjars</groupId><artifactId>swagger-ui</artifactId><version>${swagger-ui.version}</version>
-                                    <includes>**/swagger-ui.css,**/swagger-ui-bundle.js</includes>
+                                    <!-- the script names its LICENSE.txt, which has to travel with it; Swagger UI's own is in src/main/resources -->
+                                    <includes>**/swagger-ui.css,**/swagger-ui-bundle.js,**/swagger-ui-bundle.js.LICENSE.txt</includes>
                                     <outputDirectory>${project.build.directory}/swagger-ui</outputDirectory>
                                 </artifactItem>
                             </artifactItems>

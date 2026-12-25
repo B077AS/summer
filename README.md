@@ -1,84 +1,108 @@
-# Summer
+<h1 align="center">
+  <img src=".github/icon.svg" alt="Summer icon" width="99"><br>
+  Summer
+</h1>
 
-A web framework for Java 25: its own HTTP engine (HTTP/1.1, HTTP/2, TLS, mTLS and WebSocket on one port),
-dependency injection and routing written at compile time, virtual threads for your code, Lombok-friendly, modular.
+<h3 align="center">
+  Web applications in plain Java.<br>
+  Small, fast and secure.
+</h3>
+
+<p align="center">
+  Routes, database, login, web pages, scheduled jobs and mail, in one framework.<br>
+  You write simple code, and ship a single jar.
+</p>
+
+<p align="center">
+  <img alt="Java 25" src="https://img.shields.io/badge/Java-25-orange?logo=openjdk&logoColor=white">
+  <img alt="Maven" src="https://img.shields.io/badge/Maven-3.9%2B-C71A36?logo=apachemaven&logoColor=white">
+  <img alt="HTTP/1.1, HTTP/2, WebSocket" src="https://img.shields.io/badge/HTTP%2F1.1%20%7C%20HTTP%2F2%20%7C%20WebSocket-one%20port-E3242B">
+  <img alt="Dependency injection at compile time" src="https://img.shields.io/badge/dependency%20injection-compile%20time-5382A1">
+  <img alt="GraalVM native image" src="https://img.shields.io/badge/GraalVM-native%20image-1E6E8C">
+  <img alt="Windows and Linux" src="https://img.shields.io/badge/Windows%20%7C%20Linux-tested-4CAF50">
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue"></a>
+  <img alt="Status: early" src="https://img.shields.io/badge/status-early-E8A200">
+</p>
+
+---
 
 ```java
-@App @Use(ServerModule.class)
+@App
+@Use({ServerModule.class, Database.class})
 public class NotesApp {
     void main(String[] args) { Summer.run(args); }
 }
 
+@Table("notes")
+public record Note(@Id long id, String text) { }
+
+public interface Notes extends Repo<Note, Long> { }
+
+public record NewNote(@Length(min = 1, max = 500) String text) { }
+
 @Controller("/notes")
 @RequiredArgsConstructor
 public class NotesController {
-    private final NotesService notes;
+    private final Notes notes;
 
-    @Get           public List<Note> list(Optional<String> search) { return notes.search(search.orElse("")); }   // ?search=
-    @Post          public Note add(NewNote body) { return notes.add(body.text()); }                              // JSON
-    @Get("/{id}")  public Note one(long id) { return notes.find(id).orElseThrow(() -> new NoteNotFound(id)); }
+    @Get          public List<Note> all()          { return notes.all(); }
+    @Get("/{id}") public Note one(long id)         { return notes.find(id).orElseThrow(() -> new NotFound("no note " + id)); }
+    @Post         public Note add(NewNote body)    { return notes.save(new Note(0, body.text())); }
 }
 ```
 
-A missing component, a dependency cycle, two equal routes or a wrong setting type fail the build, with the place in your source.
+With `db.url` set, that is a complete JSON API with a database: validated input, a connection pool, and errors as proper HTTP answers.
 
-## Status
+## Why Summer
 
-**0.1.0-SNAPSHOT: everything in the table below is built and tested on Windows and Linux. It is not released.** Nothing is on Maven Central, names
-may still change, and nobody outside has reviewed the security. Not tested: IntelliJ's own build. Not built yet: health and
-metrics endpoints, a cache annotation.
+- **The build finds mistakes.** A missing component, a dependency cycle, two equal routes or a broken template does not compile, and
+  the error points at your line.
+- **No magic at run time.** The wiring is plain Java that you can open, read and debug.
+- **Simple code that scales.** Every request runs on a virtual thread, so you write ordinary blocking code.
+- **Secure by default.** Every limit and timeout of the server is finite, malformed requests are refused rather than repaired, and passwords use argon2id.
+- **Few dependencies.** The HTTP server and the core need only the JDK.
+- **One jar.** `mvn package` makes a single file for `java -jar`.
 
 ## Try it
 
-JDK 25 and Maven 3.9 or later.
+You need JDK 25 and Maven 3.9+. Summer is not on Maven Central yet, so build it first:
 
 ```
-mvn install                                          # all modules and tests; a warning fails the build
-mvn -pl summer-sample summer:dev                     # the sample, reloaded when a file is saved
+mvn install -DskipTests
+mvn -pl summer-sample summer:dev
 ```
 
-Then <http://localhost:8080/board> is a page, <http://localhost:8080/docs> the API, and:
+Open <http://localhost:8080/board> for a page and <http://localhost:8080/docs> for the API. Save a file, and it reloads.
 
-```
-curl --json '{"text":"buy milk"}' localhost:8080/notes
-curl localhost:8080/notes
-```
-
-A new project, after `mvn install`:
+**Your own project:**
 
 ```
 mvn archetype:generate -B -DarchetypeGroupId=io.github.b077as.summer -DarchetypeArtifactId=summer-archetype \
     -DarchetypeVersion=0.1.0-SNAPSHOT -DgroupId=com.example -DartifactId=my-app
 cd my-app
-mvn summer:dev                                       # runs it, and again after every change
-mvn package                                          # target/my-app.jar, with everything in it: java -jar my-app.jar
+mvn summer:dev         # run it, with live reload
+mvn package            # target/my-app.jar
 ```
-
-Its `pom.xml` names `summer-app` as its parent and its dependencies, and nothing else.
 
 ## Modules
 
-An application takes what it needs; a library module is switched on with `@Use`.
+Take what you need, and switch it on with `@Use`.
 
-| Module | What it does |
+| Module | What |
 |---|---|
-| `summer-http` | The HTTP engine, usable alone. JDK only |
-| `summer-core` | Components, configuration, lifecycle, events. JDK only |
-| `summer-processor` | The annotation processor that writes the wiring, routes, entities and pages as plain Java |
-| `summer-web` | Controllers, validation, forms, uploads, static files, server-sent events, WebSocket messages, STOMP. json77, or Jackson or Gson |
-| `summer-starter` | Server and logging for an application |
-| `summer-security` | Sessions, form login, JWT, OpenID Connect, API keys, client certificates, TOTP, rate limits, argon2id |
-| `summer-data` | Connection pool, repositories with SQL, entities, transactions, schema changes. PostgreSQL, MySQL, MariaDB, SQLite, H2 |
-| `summer-scheduler` | Repeating and one-off jobs, in memory or shared by several instances through the database |
+| `summer-starter` | Server, routes, JSON and logging: where an application begins |
+| `summer-data` | SQL repositories, transactions, schema changes, connection pool. PostgreSQL, MySQL, MariaDB, SQLite, H2 |
+| `summer-security` | Form login, sessions, JWT, OpenID Connect, API keys, second factor, rate limits |
 | `summer-pages` | HTML templates checked by the build, with htmx |
-| `summer-openapi` | The API description from your code and its comments, and Swagger UI |
-| `summer-mail` | SMTP, DKIM, an outbox |
-| `summer-client` | Outbound HTTP on the JDK's client, OkHttp or Apache |
-| `summer-test` | `@SummerTest` and a client that needs no socket |
-| `summer-app`, `summer-maven-plugin` | The parent of an application's `pom.xml`; one runnable jar and live reload |
-| `summer-bom`, `summer-archetype`, `summer-sample` | Versions, a new project, the example |
+| `summer-scheduler` | `@Every("10m")`, `@Daily("03:00")` and one-off jobs, also across several servers |
+| `summer-openapi` | API description from your code and its comments, with Swagger UI |
+| `summer-mail` | Mail over SMTP, signed and queued |
+| `summer-client` | Calling other services |
+| `summer-test` | `@SummerTest` and a test client |
+| `summer-http` | The HTTP server on its own, without the framework |
 
-## More
+[`summer-sample`](summer-sample) is a small application that uses several of them.
 
-- `summer-sample/` is the place to start reading.
-- GraalVM native images work from the class path; `bash .github/native/check.sh` builds two in Docker and calls them.
+## License
+
+[Apache License 2.0](LICENSE)

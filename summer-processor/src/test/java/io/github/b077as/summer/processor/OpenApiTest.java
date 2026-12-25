@@ -79,6 +79,16 @@ class OpenApiTest {
         return (T) tree;
     }
 
+    /** Its licence asks for the text and the notice; so do those of the code inside the script. */
+    @Test void swaggerUiComesWithItsLicences() throws Exception {
+        for (String file : List.of("/META-INF/licenses/swagger-ui/LICENSE", "/META-INF/licenses/swagger-ui/NOTICE",
+                "/io/github/b077as/summer/openapi/ui/swagger-ui-bundle.js.LICENSE.txt")) {
+            try (var in = io.github.b077as.summer.openapi.OpenApi.class.getResourceAsStream(file)) {
+                assertTrue(in != null && in.readAllBytes().length > 50, file);
+            }
+        }
+    }
+
     @Test void theApplicationServesWhatItsCodeSays() throws Exception {
         Compile compile = app();
         try (Container app = compile.app("t.MainWiring").start()) {
