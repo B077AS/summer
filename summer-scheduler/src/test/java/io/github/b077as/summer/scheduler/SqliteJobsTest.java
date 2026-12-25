@@ -62,6 +62,12 @@ public class SqliteJobsTest extends ServerTests {
         assertEquals(Optional.of(JobState.WAITING), probe.state("c"));
     }
 
+    /** Not run: whatever the transaction holds, there is one writer. */
+    @Override void aTransactionWithManyDueJobsHoldsUpNothingElse() { }
+
+    /** Not run either. */
+    @Override void anOpenTransactionDoesNotHoldUpTheOthersUnderALock() { }
+
     /** Whoever has read in a transaction keeps others from writing until it ends: they wait, and nothing is lost. */
     @Override @Test void aTransactionThatBeganEarlierSeesTheJobsAsTheyAreNow() throws SQLException {
         Probe probe = new Probe();

@@ -90,6 +90,57 @@ abstract class DatabaseTests extends JobsTest {
         assertEquals(Optional.of(JobState.WAITING), probe.state("a"));
     }
 
+    /** As above, with more of them than one look reads, and more urgent than the rest: what the transaction has is passed over. */
+    @Test void aTransactionWithManyDueJobsHoldsUpNothingElse() throws Exception {
+        Probe held = new Probe();
+        Probe probe = new Probe();
+        Jobs jobs = start(store(), r -> {
+            r.oneShot("urgent", Closure.class, JobOptions.NONE.priority(Priority.HIGH), held);
+            r.oneShot("close", Closure.class, JobOptions.NONE, probe);
+        }, "--scheduler.poll=100ms", "--scheduler.max-running=2");
+        jobs.pause("urgent");
+        for (int i = 0; i < 70; i++) held.now("a" + i, new Closure("a", 1));
+        try (Connection c = new TestDb(url).getConnection()) {
+            c.setAutoCommit(false);
+            for (int i = 0; i < 70; i++) held.with(c).at("a" + i, jobs.now().plus(Duration.ofHours(1)), new Closure("a", 2));
+            jobs.resume("urgent");
+            for (int i = 0; i < 5; i++) {
+                probe.now("b" + i, new Closure("b", i));
+                until(probe, i + 1);
+            }
+            held.now("free", new Closure("free", 1));
+            until(held, 1);
+            c.rollback();
+        }
+        until(held, 71);
+        assertEquals(5, probe.seen.size());
+    }
+
+    /** One try for each lock and look: it must not always be the row that somebody holds. */
+    @Test void anOpenTransactionDoesNotHoldUpTheOthersUnderALock() throws Exception {
+        Probe probe = new Probe();
+        Jobs jobs = start(store(), r -> r.oneShot("close", Closure.class, JobOptions.NONE.lock("till"), probe), "--scheduler.poll=100ms");
+        jobs.pause("close");
+        probe.now("a", new Closure("a", 1));
+        try (Connection c = new TestDb(url).getConnection()) {
+            c.setAutoCommit(false);
+            probe.with(c).at("a", jobs.now().plus(Duration.ofHours(1)), new Closure("a", 2));
+            jobs.resume("close");
+            for (int i = 0; i < 3; i++) {
+                probe.now("b" + i, new Closure("b", i));
+                until(probe, i + 1);
+            }
+            c.commit();
+        }
+        assertEquals(Optional.of(JobState.WAITING), probe.state("a"));
+    }
+
+    private static void until(Probe probe, int runs) throws InterruptedException {
+        long end = System.nanoTime() + 5_000_000_000L;
+        while (probe.seen.size() < runs && System.nanoTime() < end) Thread.sleep(10);
+        assertEquals(runs, probe.seen.size(), "the scheduler waits for the open transaction");
+    }
+
     /** The database's clock counts, not ours: here it is three hours ahead. */
     @Test void theDatabasesClockDecides() {
         store();

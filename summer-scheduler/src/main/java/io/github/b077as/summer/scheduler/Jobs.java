@@ -119,6 +119,8 @@ public class Jobs implements AutoCloseable {
     private final Map<String, Claim> running = new ConcurrentHashMap<>();
     private final Semaphore wake = new Semaphore(0);
     private final ReentrantLock claiming = new ReentrantLock();
+    /** Under {@link #claiming}: rows that somebody else holds filled the last look, so the next one leaves them out. */
+    private boolean crowded;
     private volatile Instant virtualNow;
     private volatile boolean started;
     private volatile boolean stopping;
@@ -425,7 +427,7 @@ public class Jobs implements AutoCloseable {
                 join(thread, null);
                 continue;
             }
-            if (pass.moved()) continue;
+            if (pass.moved() || pass.more()) continue;
             Optional<Instant> next = store.nextDue(active, virtualNow);
             if (next.isPresent() && !next.get().isAfter(target)) virtualNow = next.get();
             else if (virtualNow.isBefore(target)) virtualNow = target;   // look once more: a lease may have run out by then
@@ -760,7 +762,7 @@ public class Jobs implements AutoCloseable {
     /**
      * What one look at the store gave.
      *
-     * @param more   there was more than could be read at once: look again
+     * @param more   there was more than could be read at once, or what was read is held by others: look again
      * @param missed something due went to another instance, or is part of a transaction that is still open: look again soon
      * @param moved  some went on to their next time without a run
      */
@@ -777,11 +779,13 @@ public class Jobs implements AutoCloseable {
     }
 
     private Pass claimDue(Instant now, int free, List<String> active) {
+        boolean unlocked = crowded;
+        crowded = false;
         Map<String, JobRow> candidates = new LinkedHashMap<>();
         active.addAll(definitions.keySet());
         for (JobRow control : store.controls(definitions.keySet())) {
             if (control.paused()) active.remove(control.name());
-            if (control.free(now) && (control.requested() || diedBesideTheSchedule(control, now))) candidates.put(control.name() + "\n", control);
+            if (!unlocked && control.free(now) && (control.requested() || diedBesideTheSchedule(control, now))) candidates.put(control.name() + "\n", control);
         }
         if (free <= 0) return new Pass(List.of(), false, false, false);
         // a backlog waiting for a lock that is held would otherwise fill the batch, and nothing else would get a turn
@@ -793,7 +797,8 @@ public class Jobs implements AutoCloseable {
         // each rank is asked for by itself, so that a long queue of unimportant work cannot hide what is important
         for (int rank : ready.stream().map(this::rank).distinct().sorted(Comparator.reverseOrder()).toList()) {
             if (due.size() == limit) break;
-            due.addAll(store.due(ready.stream().filter(name -> rank(name) == rank).toList(), now, limit - due.size()));
+            List<String> names = ready.stream().filter(name -> rank(name) == rank).toList();
+            due.addAll(unlocked ? store.dueUnlocked(names, now, limit - due.size()) : store.due(names, now, limit - due.size()));
         }
         for (JobRow row : due) candidates.putIfAbsent(row.name() + "\n" + row.key(), row);
         List<Map.Entry<String, JobRow>> ordered = new ArrayList<>(candidates.entrySet());
@@ -830,19 +835,22 @@ public class Jobs implements AutoCloseable {
                 }
             }
         }
-        boolean missed = false;
+        boolean missed = unlocked || crowded;
         try {
             boolean[] won = store.replaceAll(drafts.stream().map(Draft::row).toList());
             for (int i = 0; i < won.length; i++) {
-                if (!won[i]) missed = true;
-                else if (wanted.get(i) != null) claims.add(wanted.get(i));
+                if (!won[i]) {
+                    missed = true;
+                    crowded |= due.size() == limit;
+                } else if (wanted.get(i) != null) claims.add(wanted.get(i));
             }
         } catch (RuntimeException e) {
             if (claims.isEmpty()) throw e;   // or else what is claimed already must still be started
             LOG.log(Level.WARNING, "cannot claim jobs; trying again", e);
             missed = true;
         }
-        return new Pass(claims, due.size() == limit && (moved || !claims.isEmpty()) && claims.size() < free, missed, moved);
+        crowded &= !unlocked && claims.size() < free;   // never twice in a row: the next look may have to wait a moment
+        return new Pass(claims, crowded || due.size() == limit && (moved || !claims.isEmpty()) && claims.size() < free, missed, moved);
     }
 
     /** A run that somebody asked for, on an instance that is gone: the next time by the schedule says nothing of it. */
@@ -879,6 +887,7 @@ public class Jobs implements AutoCloseable {
         if (wanted.isEmpty() || !lock(lock, wanted.getFirst().owner, now)) return Optional.empty();
         if (store.replaceAll(List.of(drafts.getFirst().row()))[0]) return Optional.of(wanted.getFirst());
         unlock(lock, wanted.getFirst().owner);
+        crowded = true;
         return Optional.empty();
     }
 

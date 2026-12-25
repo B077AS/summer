@@ -191,11 +191,11 @@ public class JdbcJobStore implements JobStore {
      */
     @Override public Optional<JobRow> read(String name, String key) {
         String one = "name = ? AND job_key = ?";
-        if (asking) return select(one, 0, name, key).stream().findFirst();
+        if (asking) return select(one, name, key).stream().findFirst();
         if (joined != null && sqlite) with(connection -> update(connection, "UPDATE summer_jobs SET version = version WHERE 1 = 0"));
-        if (joined == null || !mysql) return select(one, 0, name, key).stream().findFirst();
-        if (!current && select(one, 0, name, key).isEmpty()) return Optional.empty();
-        return select(one + " FOR UPDATE", 0, name, key).stream().findFirst();
+        if (joined == null || !mysql) return select(one, name, key).stream().findFirst();
+        if (!current && select(one, name, key).isEmpty()) return Optional.empty();
+        return select(one + " FOR UPDATE", name, key).stream().findFirst();
     }
 
     @Override public boolean insert(JobRow row) {
@@ -320,15 +320,33 @@ public class JdbcJobStore implements JobStore {
 
     @Override public List<JobRow> controls(Collection<String> names) {
         if (names.isEmpty()) return List.of();
-        return select("job_key = '' AND name IN " + marks(names), 0, names.toArray());
+        return select("job_key = '' AND name IN " + marks(names), names.toArray());
     }
 
     @Override public List<JobRow> due(Collection<String> names, Instant now, int limit) {
-        if (names.isEmpty()) return List.of();
+        return names.isEmpty() ? List.of() : with(connection -> due(connection, names, now, limit, ""));
+    }
+
+    /**
+     * The statement is a transaction of its own, so the locks it takes to find out are gone when it ends. SQLite has no locks on
+     * rows: whoever writes there holds up all writes.
+     */
+    @Override public List<JobRow> dueUnlocked(Collection<String> names, Instant now, int limit) {
+        if (sqlite || joined != null || names.isEmpty()) return due(names, now, limit);
+        return with(connection -> {
+            int isolation = connection.getTransactionIsolation();
+            if (mysql) connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);   // as in replaceAll
+            List<JobRow> out = due(connection, names, now, limit, " FOR UPDATE SKIP LOCKED");
+            if (mysql) connection.setTransactionIsolation(isolation);
+            return out;
+        });
+    }
+
+    private static List<JobRow> due(Connection connection, Collection<String> names, Instant now, int limit, String locking) throws SQLException {
         List<Object> values = new ArrayList<>(names);
         values.add(millis(now));
         values.add(millis(now));
-        return select("name IN " + marks(names) + " AND due <= ? AND (owner IS NULL OR lease_until <= ?) ORDER BY due", limit,
+        return select(connection, "name IN " + marks(names) + " AND due <= ? AND (owner IS NULL OR lease_until <= ?) ORDER BY due LIMIT " + limit + locking,
                 values.toArray());
     }
 
@@ -352,7 +370,7 @@ public class JdbcJobStore implements JobStore {
         });
     }
 
-    @Override public List<JobRow> rows(String name) { return select("name = ?", 0, name); }
+    @Override public List<JobRow> rows(String name) { return select("name = ?", name); }
 
     @Override public void rename(String from, String to) {
         with(connection -> update(connection, "UPDATE summer_jobs SET name = ? WHERE name = ? AND NOT EXISTS "
@@ -360,21 +378,19 @@ public class JdbcJobStore implements JobStore {
                 + "(SELECT 1 FROM (SELECT name FROM summer_jobs WHERE name = ? LIMIT 1) taken)", to, from, to));
     }
 
-    private List<JobRow> select(String where, int limit, Object... values) {
-        return with(connection -> {
-            try (PreparedStatement statement = prepare(connection, "SELECT " + COLUMNS + " FROM summer_jobs WHERE " + where
-                    + (limit > 0 ? " LIMIT " + limit : ""), values); var _ = limited(statement)) {
-                try (ResultSet rows = statement.executeQuery()) {
-                    List<JobRow> out = new ArrayList<>();
-                    while (rows.next()) {
-                        out.add(new JobRow(rows.getString(1), rows.getString(2), instant(rows, 3), rows.getString(4), rows.getString(5),
-                                rows.getBoolean(6), rows.getBoolean(7), rows.getString(8), instant(rows, 9), rows.getLong(10),
-                                rows.getLong(11), rows.getInt(12), rows.getString(13), instant(rows, 14), instant(rows, 15), instant(rows, 16)));
-                    }
-                    return out;
-                }
+    private List<JobRow> select(String where, Object... values) { return with(connection -> select(connection, where, values)); }
+
+    private static List<JobRow> select(Connection connection, String where, Object... values) throws SQLException {
+        try (PreparedStatement statement = prepare(connection, "SELECT " + COLUMNS + " FROM summer_jobs WHERE " + where, values);
+             var _ = limited(statement); ResultSet rows = statement.executeQuery()) {
+            List<JobRow> out = new ArrayList<>();
+            while (rows.next()) {
+                out.add(new JobRow(rows.getString(1), rows.getString(2), instant(rows, 3), rows.getString(4), rows.getString(5),
+                        rows.getBoolean(6), rows.getBoolean(7), rows.getString(8), instant(rows, 9), rows.getLong(10),
+                        rows.getLong(11), rows.getInt(12), rows.getString(13), instant(rows, 14), instant(rows, 15), instant(rows, 16)));
             }
-        });
+            return out;
+        }
     }
 
     private <T> T with(Work<T> work) {

@@ -62,6 +62,12 @@ public interface JobStore {
     /** Rows of these jobs that are due and {@link JobRow#free free}, earliest first. */
     List<JobRow> due(Collection<String> names, Instant now, int limit);
 
+    /**
+     * {@link #due} without the rows that somebody else's open transaction holds, as far as the store can tell. Asked only after such
+     * rows were in the way, so it may cost more.
+     */
+    default List<JobRow> dueUnlocked(Collection<String> names, Instant now, int limit) { return due(names, now, limit); }
+
     /** The first moment after {@code now} at which something becomes due or a lease runs out. */
     Optional<Instant> nextDue(Collection<String> names, Instant now);
 
