@@ -119,6 +119,34 @@ class PagesFuzzTest {
         }
     }
 
+    /** An address given to a component is the one that written in place it would be, and stays on this site. */
+    @Test void anAddressThroughComponentsIsTheSameAsWithoutThem() throws Exception {
+        Compile c = new Compile(dir.resolve("components"));
+        c.resource("templates/demo.html", "<a href=\"/{v}\">1</a><a href=\"/{v}/x\">2</a><a href=\"/o/{v}?q={v}\">3</a>"
+                + "<sm-outer one=\"/{v}\" two=\"/o/{v}?q={v}\"/>");
+        c.resource("templates/components/outer.html", "<params one two/><sm-inner to=\"{one}\"/><sm-inner to=\"{one}/x\"/><sm-inner to=\"{two}\"/>");
+        c.resource("templates/components/inner.html", "<params to/><a href=\"{to}\">{to}</a>");
+        c.sources("t", "@App @Use(io.github.b077as.summer.pages.Pages.class) public class Main { }",
+                "@io.github.b077as.summer.pages.View(\"demo\") public record Demo(String v) { }").expectSuccess();
+        var make = c.type("t.Demo").getDeclaredConstructors()[0];
+        make.setAccessible(true);
+        var render = c.type("t.Demo_View").getMethod("html", c.type("t.Demo"));
+        Random random = new Random(78);
+        for (int round = 0; round < 20_000; round++) {
+            StringBuilder value = new StringBuilder();
+            for (int n = random.nextInt(6); n > 0; n--) value.append(PIECES[random.nextInt(PIECES.length)]);
+            String html = (String) render.invoke(null, make.newInstance(value.toString()));
+            List<String> urls = new ArrayList<>();
+            for (var found = URL.matcher(html); found.find(); ) urls.add(decoded(found.group(1)));
+            assertEquals(6, urls.size(), html);
+            assertEquals(urls.subList(0, 3), urls.subList(3, 6), html);
+            for (String url : urls) {
+                String seen = url.replaceAll("[\t\r\n]", "").replace('\\', '/');      // as a browser reads it
+                assertTrue(seen.startsWith("/") && !seen.startsWith("//"), () -> url + " in\n" + html);
+            }
+        }
+    }
+
     @Test void anAnimationCannotWriteALink() throws Exception {
         for (String template : List.of("<svg><a><animate attributeName=\"href\" values=\"{v}\"/></a></svg>",
                 "<svg><a><set attributeName=\"href\" to=\"{v}\"/></a></svg>", "<svg><a><animate attributeName=\"{v}\" from=\"0\"/></a></svg>",

@@ -1,7 +1,9 @@
 package io.github.b077as.summer.processor;
 
 import io.github.b077as.summer.core.Container;
+import io.github.b077as.summer.data.Db;
 import io.github.b077as.summer.data.Pool;
+import io.github.b077as.summer.data.Transaction;
 import io.github.b077as.summer.http.Handler;
 import io.github.b077as.summer.http.InProcess;
 import io.github.b077as.summer.security.JdbcLoginAttempts;
@@ -269,6 +271,101 @@ class StoresTest {
             try (Connection c = pool.getConnection(); var s = c.createStatement()) {
                 assertEquals(0, s.getQueryTimeout());
             }
+        }
+    }
+
+    private String walUrl(String kind) { return kind.equals("sqlite-wal") ? url("sqlite") + "?journal_mode=WAL" : url(kind); }
+
+    private Pool pool(String kind) {
+        return new Pool(walUrl(kind), "", "", 5, Duration.ofSeconds(5), Duration.ofMinutes(30), java.util.Map.of());
+    }
+
+    private static void quickly(long began) {
+        assertTrue(System.nanoTime() - began < 4_000_000_000L, "waited for itself: " + (System.nanoTime() - began) / 1_000_000 + " ms");
+    }
+
+    /**
+     * SQLite has one writer, and a transaction that began is it. What the stores change meanwhile stays whatever happens to the
+     * transaction, as on the databases where they write beside it.
+     */
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "sqlite-wal", "postgres", "mysql", "mariadb"})
+    void whatChangesInsideATransactionStaysWhateverBecomesOfIt(String kind) throws Exception {
+        for (String end : new String[]{"commit", "rollback", "caught"}) {
+            try (Pool pool = pool(kind)) {
+                try (var c = pool.getConnection(); var s = c.createStatement()) {
+                    s.execute("DROP TABLE IF EXISTS stores_app");
+                    s.execute("CREATE TABLE stores_app (id INT NOT NULL PRIMARY KEY)");
+                }
+                var sessions = sessions(pool);
+                var refresh = new JdbcRefreshStore(pool, true);
+                var limits = new JdbcRateLimiter(pool, true);
+                var attempts = new JdbcLoginAttempts(pool, 2, true);
+                var resets = new JdbcResetStore(pool, true);
+                var factors = new JdbcSecondFactorStore(pool, true);
+                long now = System.currentTimeMillis();
+                sessions.put("old", new Session("ann", now, now));
+                refresh.create("r", "ann", "h1", now + 60_000);
+                resets.put("ann", "token", now + 60_000);
+                Db db = Db.of(pool);
+                long began = System.nanoTime();
+                Runnable work = () -> Transaction.run(() -> {
+                    db.sql("INSERT INTO stores_app (id) VALUES (1)").update();
+                    sessions.removeAll("ann");
+                    sessions.changed("ann");
+                    sessions.put("new", new Session("ann", now, now));
+                    sessions.touch("new", now + 5);
+                    assertNull(sessions.get("old"), "gone at once for whoever ended it");
+                    assertEquals(now + 5, sessions.get("new").used());
+                    assertEquals(Set.of("new"), sessions.list("ann").keySet());
+                    assertEquals("ann", refresh.rotate("r", "h1", "h2", now));
+                    assertTrue(resets.take("token"));
+                    assertFalse(resets.take("token"));
+                    factors.put("ann", new Factor("secret", true, 1, Set.of("c")));
+                    limits.check("k", 1, Duration.ofHours(1));
+                    assertEquals(0, attempts.attempt("ann", "192.0.2.1", null));
+                    if (end.equals("rollback")) throw new IllegalStateException("undone");
+                    if (end.equals("caught")) {
+                        assertThrows(IllegalStateException.class, () -> Transaction.run(() -> { throw new IllegalStateException("inner"); }));
+                    }
+                });
+                if (end.equals("commit")) work.run();
+                else assertThrows(RuntimeException.class, work::run);
+                quickly(began);
+
+                assertEquals(end.equals("commit") ? 1L : 0L, db.sql("SELECT COUNT(*) FROM stores_app").one(Long.class));
+                assertNull(sessions.get("old"), end + ": a logout does not come undone");
+                assertEquals(1, sessions.get("new").version());
+                assertEquals(now + 5, sessions.get("new").used());
+                assertNull(refresh.rotate("r", "h1", "h3", now), end + ": a used token is good again");
+                assertEquals("ann", refresh.rotate("r", "h2", "h3", now));
+                assertFalse(resets.take("token"), end + ": a used reset is good again");
+                assertEquals(Set.of("c"), factors.get("ann").orElseThrow().recovery());
+                assertThrows(TooManyAttempts.class, () -> limits.check("k", 1, Duration.ofHours(1)), end + ": the call was not counted");
+                assertEquals(0, attempts.attempt("ann", "192.0.2.1", null));
+                assertTrue(attempts.attempt("ann", "192.0.2.1", null) > 0, end + ": the first try was not counted");
+            }
+        }
+    }
+
+    /** Asking who is logged in notes that the session was used, or removes one that is over: also where a page only reads. */
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "sqlite-wal", "postgres", "mysql", "mariadb"})
+    void aSessionIsUsedInsideAReadOnlyTransaction(String kind) {
+        try (Pool pool = pool(kind)) {
+            var sessions = sessions(pool);
+            long now = System.currentTimeMillis();
+            sessions.put("over", new Session("ann", now, now));
+            sessions.put("live", new Session("ann", now, now));
+            Db db = Db.of(pool);
+            long began = System.nanoTime();
+            Transaction.call(true, () -> {
+                assertEquals(2L, db.sql("SELECT COUNT(*) FROM summer_sessions").one(Long.class));
+                sessions.touch("live", now + 5);
+                sessions.remove("over");
+                return null;
+            });
+            quickly(began);
+            assertEquals(now + 5, sessions.get("live").used());
+            assertNull(sessions.get("over"));
         }
     }
 

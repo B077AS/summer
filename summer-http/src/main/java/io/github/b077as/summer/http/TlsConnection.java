@@ -258,7 +258,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         share.close();
         server.swept.remove(this);
         if (opened) server.notifyClosed(remote);
-        server.connectionClosed();
+        server.connectionClosed(raw);
     }
 
     // ---- helpers

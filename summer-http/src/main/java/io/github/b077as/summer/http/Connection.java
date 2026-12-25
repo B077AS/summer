@@ -367,6 +367,6 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         try { channel.close(); } catch (IOException ignored) { }
         Thread w = writer;
         if (w != null) LockSupport.unpark(w);
-        try { server.notifyClosed(remote); } finally { server.connectionClosed(); }
+        try { server.notifyClosed(remote); } finally { server.connectionClosed(channel); }
     }
 }

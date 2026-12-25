@@ -51,6 +51,58 @@ class ProxyProtocolTest {
 
     private static final String V1 = "PROXY TCP4 203.0.113.7 10.0.0.1 54321 443\r\n";
 
+    /** However a connection ends, the next one of its client has to find room. */
+    @Test void everyKindOfConnectionGivesItsPlaceBack() throws Exception {
+        SocketHandler silent = new SocketHandler() { };
+        HttpServer s = start(x -> {
+            if (x.request().rawPath().equals("/ws")) x.response().webSocket(silent);
+            else x.response().text("ok");
+        }, b -> b.maxConnectionsPerAddress(1).tls(certs.serverKeystore("server").build()).plaintext(PlaintextPolicy.ALLOW));
+        String upgrade = "GET /ws HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                + "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        byte[] settings = {0, 0, 0, 4, 0, 0, 0, 0, 0};
+        for (String kind : List.of("plain", "nothing sent", "h2", "ws", "tls", "tls ws", "broken handshake", "plain")) {
+            try (Raw c = kind.startsWith("tls") ? Raw.tls(s.port(), certs.client(null), "localhost") : new Raw(s.port())) {
+                switch (kind) {
+                    case "plain", "tls" -> assertEquals(200, c.send(Raw.get("/")).read().status(), kind);
+                    case "h2" -> assertTrue(c.send("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").send(settings).stream().read() >= 0, kind);
+                    case "ws", "tls ws" -> assertEquals(101, c.send(upgrade).stream().readNBytes(12)[9] == '1' ? 101 : 0, kind);
+                    case "broken handshake" -> c.send(new byte[]{0x16, 3, 1, 0, 5, 1, 2, 3, 4, 5});
+                    default -> { }
+                }
+                assertTrue(s.activeConnections() <= 1, kind);
+            }
+            for (int i = 0; i < 250 && s.activeConnections() > 0; i++) Thread.sleep(20);
+            assertEquals(0, s.countedAddresses(), kind + " is still counted");
+        }
+        assertEquals(0, s.refusedConnections());
+    }
+
+    @Test void theLimitForOneAddressCountsWhomTheProxyNames() throws Exception {
+        for (boolean tls : new boolean[]{false, true}) {
+            HttpServer s = start(WHO_AM_I, b -> {
+                b.proxyProtocol("127.0.0.1").maxConnectionsPerAddress(1);
+                if (tls) b.tls(certs.serverKeystore("server").build()).plaintext(PlaintextPolicy.ALLOW);
+            });
+            try (Raw a = new Raw(s.port()); Raw again = new Raw(s.port()); Raw other = new Raw(s.port())) {
+                assertEquals(200, a.send(V1 + Raw.get("/")).read().status());
+                again.send(V1);
+                assertTrue(again.serverCloses(), "the same client a second time");
+                assertEquals(200, other.send(V1.replace("203.0.113.7", "203.0.113.8") + Raw.get("/")).read().status());
+                assertEquals(1, s.refusedConnections());
+                assertEquals(0, s.proxyRefused());
+            }
+            try (Raw six = new Raw(s.port()); Raw neighbour = new Raw(s.port())) {
+                String v6 = "PROXY TCP6 2001:db8::1 2001:db8::ff 54321 443\r\n";
+                assertEquals(200, six.send(v6 + Raw.get("/")).read().status());
+                neighbour.send(v6.replace("::1 ", "::2 "));
+                assertTrue(neighbour.serverCloses(), "the same /64");
+            }
+            for (int i = 0; i < 100 && s.countedAddresses() > 0; i++) Thread.sleep(20);
+            assertEquals(0, s.countedAddresses());
+        }
+    }
+
     // ------------------------------------------------------------------ the happy paths
 
     @Test void v1HeaderMakesTheClientAddressTheRemoteAddress() throws Exception {

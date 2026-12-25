@@ -20,6 +20,7 @@ public record ServerSettings(
         Optional<Integer> loops,
         Optional<Integer> backlog,
         Optional<Integer> maxConnections,
+        Optional<Integer> maxConnectionsPerAddress,
         Optional<Integer> maxRequestLine,
         Optional<Integer> maxHeaderBytes,
         Optional<Integer> maxHeaderCount,

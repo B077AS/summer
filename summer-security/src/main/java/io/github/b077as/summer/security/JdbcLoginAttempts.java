@@ -97,7 +97,7 @@ public class JdbcLoginAttempts implements LoginAttempts {
     }
 
     @Override public void succeeded(String login, String address, String device) {
-        jdbc.with(connection -> {
+        jdbc.change(connection -> {
             long now = System.currentTimeMillis();
             String clear = "DELETE FROM summer_login_counts WHERE id = ?";
             if (trusted(connection, login, device, now)) {

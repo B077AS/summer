@@ -8,11 +8,14 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -32,6 +35,8 @@ public final class Transaction {
         void run() throws Exception;
     }
 
+    private record Ending(Object source, Consumer<Boolean> action) { }
+
     private static final class Context extends CurrentTransaction {
         final boolean readOnly;
         final Thread owner = Thread.currentThread();
@@ -40,6 +45,9 @@ public final class Transaction {
         final Map<Pool, Connection> connections = new LinkedHashMap<>(2);
         final List<Runnable> afterCommit = new ArrayList<>(0);
         final List<Runnable> undo = new ArrayList<>(0);
+        final List<Ending> endings = new ArrayList<>(0);
+        /** The databases that have committed. */
+        final Set<Pool> kept = new HashSet<>(2);
         boolean doomed;
         /** The database has rolled it back by itself, or may have. */
         boolean ended;
@@ -72,6 +80,16 @@ public final class Transaction {
         @Override public void failed(Object source, Exception error) {
             if (source instanceof Pool pool && error instanceof SQLException e) Transaction.failed(pool, e);
         }
+
+        @Override public <C> C held(Object source, Class<C> type) {
+            // once the database has ended it by itself, nothing is held there
+            if (ended || owner != Thread.currentThread() || !(source instanceof Pool pool) || !pool.sqlite()) return null;
+            return type.cast(connections.get(pool));
+        }
+
+        @Override public boolean readOnly() { return readOnly; }
+
+        @Override public void onEnd(Object source, Consumer<Boolean> action) { endings.add(new Ending(source, action)); }
 
         @Override public void onCommit(Runnable action) { afterCommit.add(action); }
 
@@ -179,6 +197,7 @@ public final class Transaction {
                 try {
                     if (joined.getKey().sqlite()) execute(joined.getValue(), "commit");
                     else joined.getValue().commit();
+                    context.kept.add(joined.getKey());
                 } catch (SQLException e) {
                     throw DataException.of("commit", e);
                 }
@@ -215,6 +234,13 @@ public final class Transaction {
                 }
             }
             if (!committed) context.undo.reversed().forEach(Runnable::run);
+            for (Ending ending : context.endings) {
+                try {
+                    ending.action.accept(context.kept.contains(ending.source));
+                } catch (RuntimeException e) {      // must not hide why it was rolled back
+                    LOG.log(System.Logger.Level.ERROR, "what had to stay after a transaction could not be written", e);
+                }
+            }
         }
         for (Runnable action : context.afterCommit) {
             try {

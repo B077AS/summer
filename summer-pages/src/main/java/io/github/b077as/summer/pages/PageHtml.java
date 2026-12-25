@@ -192,6 +192,11 @@ public final class PageHtml {
         return path;
     }
 
+    /** An address that begins with a value. One that names no other site by itself does not with what follows, as {@code /} and {@code /x} would. */
+    public static String from(String base, String rest) {
+        return base.startsWith("//") ? base + rest : local(base + rest);
+    }
+
     /** An id or a word, as most are. Dots are left to the long way, which watches for {@code ..}. */
     private static boolean needsNoEncoding(String s) {
         for (int i = 0; i < s.length(); i++) {

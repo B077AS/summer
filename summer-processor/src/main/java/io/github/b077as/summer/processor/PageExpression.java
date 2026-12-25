@@ -33,8 +33,13 @@ final class PageExpression {
     static final String RT = "io.github.b077as.summer.pages.PageRuntime";
     private static final String AUTH = "io.github.b077as.summer.security.Auth";
 
-    /** A Java expression and its type, always boxed. */
-    record Value(String code, TypeMirror type) { }
+    /**
+     * A Java expression and its type, always boxed. {@code address} is what a component was given, if it was put together from
+     * values, with each of them encoded: {@code code} is the text of it. Null for all others.
+     */
+    record Value(String code, TypeMirror type, String address) {
+        Value(String code, TypeMirror type) { this(code, type, null); }
+    }
 
     private static final Set<String> SINGLE = Set.of("java.lang.String", "java.lang.CharSequence", "java.lang.StringBuilder", "java.lang.Boolean",
             "java.lang.Character", "java.lang.Number", "java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long", "java.lang.Float",

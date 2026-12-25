@@ -29,7 +29,7 @@ public class JdbcSecondFactorStore implements SecondFactorStore {
     }
 
     @Override public Optional<Factor> get(String userId) {
-        return jdbc.with(connection -> {
+        return jdbc.read(connection -> {
             List<Factor> found = Jdbc.query(connection, "SELECT secret, confirmed, step FROM summer_factors WHERE user_id = ?",
                     rows -> new Factor(rows.getString(1), rows.getInt(2) == 1, rows.getLong(3), Set.of()), userId);
             if (found.isEmpty()) return Optional.empty();
@@ -42,7 +42,7 @@ public class JdbcSecondFactorStore implements SecondFactorStore {
 
     @Override public void put(String userId, Factor factor) {
         int confirmed = factor.confirmed() ? 1 : 0;
-        jdbc.with(connection -> {
+        jdbc.change(connection -> {
             Jdbc.update(connection, "DELETE FROM summer_recovery WHERE user_id = ?", userId);
             // changed in place, so that two at once do not both insert; the one that comes second to that changes it after all
             String change = "UPDATE summer_factors SET secret = ?, confirmed = ?, step = ? WHERE user_id = ?";
@@ -59,7 +59,7 @@ public class JdbcSecondFactorStore implements SecondFactorStore {
     }
 
     @Override public void remove(String userId) {
-        jdbc.with(connection -> {
+        jdbc.change(connection -> {
             Jdbc.update(connection, "DELETE FROM summer_recovery WHERE user_id = ?", userId);
             return Jdbc.update(connection, "DELETE FROM summer_factors WHERE user_id = ?", userId);
         });

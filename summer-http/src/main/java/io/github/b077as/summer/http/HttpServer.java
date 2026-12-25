@@ -6,6 +6,7 @@ import java.net.SocketAddress;
 import java.net.StandardSocketOptions;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -53,6 +54,9 @@ public final class HttpServer implements AutoCloseable {
     private final Thread acceptor;
     private final Thread sweeper;
     private final AtomicInteger connections = new AtomicInteger();
+    /** Only with maxConnectionsPerAddress: how many each address has, and which one a connection counts for. */
+    private final Map<Object, Integer> perAddress = new ConcurrentHashMap<>();
+    private final Map<SocketChannel, Object> countedFor = new ConcurrentHashMap<>();
     private volatile boolean draining;
     private volatile boolean closed;
 
@@ -145,7 +149,34 @@ public final class HttpServer implements AutoCloseable {
             }
         }
     }
-    void connectionClosed() { connections.decrementAndGet(); }
+    void connectionClosed(SocketChannel ch) {
+        Object client = cfg.maxConnectionsPerAddress == 0 ? null : countedFor.remove(ch);
+        if (client != null) perAddress.computeIfPresent(client, (k, n) -> n == 1 ? null : n - 1);
+        connections.decrementAndGet();
+    }
+
+    /** False if this client has all the connections it may have. */
+    private boolean admit(SocketChannel ch, SocketAddress remote) {
+        if (cfg.maxConnectionsPerAddress == 0 || cfg.unlimitedAddresses.contains(remote)) return true;
+        Object client = client(remote);
+        boolean[] room = {false};
+        perAddress.compute(client, (k, n) -> {
+            int had = n == null ? 0 : n;
+            room[0] = had < cfg.maxConnectionsPerAddress;
+            return room[0] ? had + 1 : n;
+        });
+        if (room[0]) countedFor.put(ch, client);
+        return room[0];
+    }
+
+    /** An IPv6 client owns a whole /64 and could use another address of it each time. */
+    static Object client(SocketAddress remote) {
+        if (!(remote instanceof InetSocketAddress isa) || isa.getAddress() == null) return remote;
+        byte[] ip = isa.getAddress().getAddress();
+        return ip.length == 16 ? (Object) java.nio.ByteBuffer.wrap(ip).getLong() : isa.getAddress();
+    }
+
+    int countedAddresses() { return perAddress.size() + countedFor.size(); }
 
     /** A plaintext request on a TLS-enabled server that must not be served as is. */
     boolean tlsRequiredFor(Request r) { return tls != null && r.tls() == null && cfg.plaintext != PlaintextPolicy.ALLOW; }
@@ -175,6 +206,10 @@ public final class HttpServer implements AutoCloseable {
                     continue;
                 }
                 counted = true;
+                if (cfg.proxyTrusted == null && !admit(ch, ch.getRemoteAddress())) {
+                    refuse(ch);
+                    continue;
+                }
                 if (tls == null && cfg.proxyTrusted == null) {                   // the fast path: no sniffing, no header
                     ch.configureBlocking(false);
                     ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
@@ -185,7 +220,7 @@ public final class HttpServer implements AutoCloseable {
                 }
             } catch (IOException | RuntimeException | Error e) {
                 if (ch != null) closeQuietly(ch);
-                if (counted) connectionClosed();
+                if (counted) connectionClosed(ch);
                 if (closed || draining && !(e instanceof Error)) return;
                 if (e instanceof IOException) LOG.log(System.Logger.Level.WARNING, "accept failed: {0}", e.toString());
                 else survived("accept thread", e);
@@ -193,6 +228,12 @@ public final class HttpServer implements AutoCloseable {
                 try { Thread.sleep(50); } catch (InterruptedException x) { Thread.currentThread().interrupt(); }
             }
         }
+    }
+
+    private void refuse(SocketChannel ch) {
+        rejectedConnections.increment();
+        closeQuietly(ch);
+        connectionClosed(ch);
     }
 
     private final AtomicInteger roundRobin = new AtomicInteger();
@@ -222,7 +263,7 @@ public final class HttpServer implements AutoCloseable {
                 if (!cfg.proxyTrusted.contains(peer)) {
                     proxyRefused.increment();
                     LOG.log(System.Logger.Level.WARNING, "refusing {0}: PROXY protocol is enabled and this peer is not a trusted proxy", peer);
-                    closeQuietly(ch); connectionClosed(); return;
+                    closeQuietly(ch); connectionClosed(ch); return;
                 }
                 SocketAddress claimed;
                 try { claimed = ProxyHeader.read(in); }
@@ -231,9 +272,12 @@ public final class HttpServer implements AutoCloseable {
                         proxyRefused.increment();
                         LOG.log(System.Logger.Level.WARNING, "refusing {0}: invalid PROXY header: {1}", peer, e.getMessage());
                     }
-                    closeQuietly(ch); connectionClosed(); return;
+                    closeQuietly(ch); connectionClosed(ch); return;
                 }
-                if (claimed != null) remote = claimed;
+                if (claimed != null) {
+                    remote = claimed;
+                    if (!admit(ch, remote)) { refuse(ch); return; }
+                }
             }
             if (tls == null) {                                                  // PROXY protocol only: plaintext straight to a loop
                 ch.socket().setSoTimeout(0);
@@ -242,7 +286,7 @@ public final class HttpServer implements AutoCloseable {
                 return;
             }
             int first = in.read();
-            if (first < 0) { closeQuietly(ch); connectionClosed(); return; }
+            if (first < 0) { closeQuietly(ch); connectionClosed(ch); return; }
             ch.socket().setSoTimeout(0);
             if (first == 0x16) {
                 secure = new TlsConnection(this, cfg, ch, new byte[]{(byte) first}, remote);
@@ -253,7 +297,7 @@ public final class HttpServer implements AutoCloseable {
             }
         } catch (IOException | RuntimeException | Error e) {
             closeQuietly(ch);
-            connectionClosed();
+            connectionClosed(ch);
             return;
         } finally {
             swept.remove(waiting);
@@ -306,7 +350,7 @@ public final class HttpServer implements AutoCloseable {
             } finally {
                 if (sweeping != null) swept.remove(sweeping);
                 closeQuietly(ch);
-                try { notifyClosed(remote); } finally { connectionClosed(); }
+                try { notifyClosed(remote); } finally { connectionClosed(ch); }
             }
         });
     }
@@ -317,7 +361,7 @@ public final class HttpServer implements AutoCloseable {
             Thread.startVirtualThread(work);
         } catch (RuntimeException | Error e) {
             closeQuietly(ch);
-            connectionClosed();
+            connectionClosed(ch);
             survived("connection", e);
         }
     }
@@ -337,7 +381,7 @@ public final class HttpServer implements AutoCloseable {
             } finally {
                 swept.remove(session);
                 closeQuietly(ch);
-                try { notifyClosed(remote); } finally { connectionClosed(); }
+                try { notifyClosed(remote); } finally { connectionClosed(ch); }
             }
         });
     }

@@ -2,6 +2,8 @@ package io.github.b077as.summer.starter;
 
 import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.core.Component;
+import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.RequestScope;
 import io.github.b077as.summer.core.Settings;
 import io.github.b077as.summer.core.Start;
@@ -36,12 +38,14 @@ public class WebServer {
     private final List<ServerListener> listeners;
     private final List<ServerCustomizer> customizers;
     private final Settings properties;
+    private final List<String> proxies;
     private final Map<String, Handler> sites = new LinkedHashMap<>();
     private final Map<String, HttpServer> siteServers = new ConcurrentHashMap<>();
     private volatile HttpServer server;
 
     public WebServer(Optional<Handler> handler, ServerSettings settings, List<ServerListener> listeners, List<ServerCustomizer> customizers,
-                     Settings properties) {
+                     Settings properties, @Config("web.forwarded.trusted") @Default("") List<String> proxies) {
+        this.proxies = proxies;
         this.properties = properties;
         this.handler = handler;
         this.settings = settings;
@@ -125,6 +129,8 @@ public class WebServer {
         settings.loops().ifPresent(b::loops);
         settings.backlog().ifPresent(b::backlog);
         settings.maxConnections().ifPresent(b::maxConnections);
+        // everybody's connections come from a proxy in front
+        settings.maxConnectionsPerAddress().ifPresent(n -> b.maxConnectionsPerAddress(n, proxies.toArray(String[]::new)));
         settings.maxRequestLine().ifPresent(b::maxRequestLine);
         settings.maxHeaderBytes().ifPresent(b::maxHeaderBytes);
         settings.maxHeaderCount().ifPresent(b::maxHeaderCount);

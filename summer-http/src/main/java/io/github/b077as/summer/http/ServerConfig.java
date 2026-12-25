@@ -13,6 +13,8 @@ public final class ServerConfig {
     final int loops;
     final int backlog;
     final int maxConnections;
+    final int maxConnectionsPerAddress;   // 0 = no limit
+    final CidrSet unlimitedAddresses;
     final int maxRequestLine;
     final int maxHeaderBytes;
     final int maxHeaderCount;
@@ -42,6 +44,7 @@ public final class ServerConfig {
         // Inline handlers run ON the loop, so one loop per CPU. Only measured on 2 and 4 CPUs so far: re-check on bigger machines.
         loops = b.loops > 0 ? b.loops : (b.executor == null ? Math.max(1, cpus / 4) : cpus);
         host = b.host; port = b.port; backlog = b.backlog; maxConnections = b.maxConnections;
+        maxConnectionsPerAddress = b.maxConnectionsPerAddress; unlimitedAddresses = b.unlimitedAddresses;
         maxRequestLine = b.maxRequestLine; maxHeaderBytes = b.maxHeaderBytes; maxHeaderCount = b.maxHeaderCount;
         maxBodyBytes = b.maxBodyBytes; maxPipeline = b.maxPipeline;
         // whatever the setting, one request or message of the largest size has to fit
@@ -71,6 +74,8 @@ public final class ServerConfig {
         private int loops = 0;                           // 0 = automatic, see the constructor
         private int backlog = 1024;
         private int maxConnections = 10_000;
+        private int maxConnectionsPerAddress;              // 0 = no limit: many people may share one address
+        private CidrSet unlimitedAddresses = CidrSet.of();
         private int maxRequestLine = 8 * 1024;
         private int maxHeaderBytes = 16 * 1024;           // request line + all header fields
         private int maxHeaderCount = 100;
@@ -99,6 +104,18 @@ public final class ServerConfig {
         public Builder loops(int loops) { this.loops = positive(loops, 1, 1024, "loops"); return this; }
         public Builder backlog(int v) { this.backlog = positive(v, 1, 1 << 20, "backlog"); return this; }
         public Builder maxConnections(int v) { this.maxConnections = positive(v, 1, 10_000_000, "maxConnections"); return this; }
+        /**
+         * Connections one client may have open, so that it cannot take all of {@link #maxConnections}; one more is closed at once.
+         * Default: no limit, because an office or a mobile network may share one address. An IPv6 client is its /64. With
+         * {@link #proxyProtocol} the client that the proxy names is counted.
+         *
+         * @param except addresses or ranges that are not counted, such as a reverse proxy, which has everybody's connections
+         */
+        public Builder maxConnectionsPerAddress(int v, String... except) {
+            this.maxConnectionsPerAddress = positive(v, 1, 10_000_000, "maxConnectionsPerAddress");
+            this.unlimitedAddresses = CidrSet.of(except);
+            return this;
+        }
         public Builder maxRequestLine(int v) { this.maxRequestLine = positive(v, 64, 1 << 20, "maxRequestLine"); return this; }
         public Builder maxHeaderBytes(int v) { this.maxHeaderBytes = positive(v, 256, 1 << 22, "maxHeaderBytes"); return this; }
         public Builder maxHeaderCount(int v) { this.maxHeaderCount = positive(v, 1, 10_000, "maxHeaderCount"); return this; }

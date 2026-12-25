@@ -213,6 +213,39 @@ class PagesTest {
         assertEquals("<script src=\"https://cdn.example.com/a.js\"></script>", demo("String a", "<script src=\"https://cdn.example.com/{a}.js\"></script>", "a"));
     }
 
+    /** What a component is given is text where it is shown, and an address, encoded as if written there, where it is one. */
+    @Test void aValueInAnAddressGivenToAComponentStaysInItsPlace() throws Exception {
+        String link = "<params to/><a href=\"{to}\" title=\"{to}\">x</a>";
+        String[][] cases = {
+                {"/{x}", "/evil.com", "/%2Fevil.com"}, {"/{x}", "\\evil.com", "/%5Cevil.com"}, {"/{x}", "", "/"}, {"/{x}/{x}", "", "/"},
+                {"/o/{x}?q={x}", "a b&c", "/o/a%20b%26c?q=a%20b%26c"}, {"/o/{x}", "..", "/o/%252E%252E"}, {"{x}/edit", "/o", "/o/edit"},
+                {"{x}/edit", "/", "/edit"}, {"{x}", "/o?a=1", "/o?a=1"}, {"{x}", "javascript:alert(1)", "about:invalid"},
+                {"java{x}", "script:alert(1)", "javascript%3Aalert%281%29"}};
+        for (String[] one : cases) {
+            Compile c = compile(Map.of("demo", "<sm-link to=\"" + one[0] + "\"/>", "components/link", link),
+                    "@View(\"demo\") public record Demo(String x) { }").expectSuccess();
+            String html = html(c, "Demo", one[1]);
+            assertTrue(html.startsWith("<a href=\"" + one[2] + "\" "), one[0] + " with " + one[1] + ": " + html);
+            assertTrue(html.contains("title=\"" + one[0].replace("{x}", one[1]).replace("&", "&amp;") + "\""), "shown as it is: " + html);
+        }
+    }
+
+    @Test void anAddressGoesThroughSeveralComponents() throws Exception {
+        Map<String, String> templates = Map.of(
+                "demo", "<sm-card to=\"/{x}\" base=\"/\"/><sm-many to=\"/{x}\" all=\"{all}\"/>",
+                // passed on, with a fallback, made longer, as data, and after a base that is only a slash
+                "components/card", "<params to base/><sm-link to=\"{to}\"/><sm-link to=\"{to or '/none'}\"/><sm-link to=\"{to}/edit\"/>"
+                        + "<a href=\"{to}/edit?from={to}\">x</a><a href=\"{base}/{to}\">x</a><b sm-if=\"to == '//evil.com'\">text</b>",
+                "components/link", "<params to/><a href=\"{to}\">{to}</a>",
+                // a name of its own hides the parameter
+                "components/many", "<params to all/><a sm-each=\"to : all\" href=\"{to}\">x</a>");
+        Compile c = compile(templates, "@View(\"demo\") public record Demo(String x, List<String> all) { }").expectSuccess();
+        assertEquals("<a href=\"/%2Fevil.com\">//evil.com</a><a href=\"/%2Fevil.com\">//evil.com</a><a href=\"/%2Fevil.com/edit\">//evil.com/edit</a>"
+                        + "<a href=\"/%2Fevil.com/edit?from=%2F%2Fevil.com\">x</a><a href=\"/%2F%2Fevil.com\">x</a><b>text</b><a href=\"/a?b=1\">x</a>",
+                html(c, "Demo", "/evil.com", List.of("/a?b=1")));
+        assertTrue(html(c, "Demo", "", List.of()).contains("<a href=\"/edit?from=%2F\">x</a>"), "an empty value does not make /edit a site");
+    }
+
     @Test void aComponentGetsTextAndMayHoldItsOwnKind() throws Exception {
         String box = "<params title=\"\"/><div title=\"{title}\"><slot/></div>";
         Compile c = compile(Map.of("demo", "<sm-box title=\"&#233; &#xE9; {name} &amp;lt; &nbsp;&apos;\"><sm-box>{name}</sm-box></sm-box>", "components/box", box),

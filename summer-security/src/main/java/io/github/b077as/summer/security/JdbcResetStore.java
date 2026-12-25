@@ -25,7 +25,7 @@ public class JdbcResetStore implements ResetStore {
     }
 
     @Override public void put(String userId, String hash, long expires) {
-        jdbc.with(connection -> {
+        jdbc.change(connection -> {
             Jdbc.update(connection, "DELETE FROM summer_resets WHERE expires <= ?", System.currentTimeMillis());
             // changed in place: MySQL deadlocks where two delete and insert one key
             if (Jdbc.update(connection, "UPDATE summer_resets SET token = ?, expires = ? WHERE user_id = ?", hash, expires, userId) == 1) return true;
@@ -35,7 +35,7 @@ public class JdbcResetStore implements ResetStore {
     }
 
     @Override public Optional<String> find(String hash, long now) {
-        return jdbc.with(connection -> Jdbc.query(connection, "SELECT user_id FROM summer_resets WHERE token = ? AND expires > ?",
+        return jdbc.read(connection -> Jdbc.query(connection, "SELECT user_id FROM summer_resets WHERE token = ? AND expires > ?",
                 rows -> rows.getString(1), hash, now).stream().findFirst());
     }
 

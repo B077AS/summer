@@ -70,7 +70,7 @@ final class EventLoop implements Runnable {
         Incoming in;
         while ((in = inbox.poll()) != null) {
             try { in.channel().close(); } catch (IOException ignored) { }
-            server.connectionClosed();
+            server.connectionClosed(in.channel());
         }
     }
 
@@ -110,7 +110,7 @@ final class EventLoop implements Runnable {
         } catch (IOException | RuntimeException | Error e) {
             if (c != null) { c.close(); return; }                       // which counts it as closed, once
             try { ch.close(); } catch (IOException ignored) { }
-            server.connectionClosed();
+            server.connectionClosed(ch);
         }
     }
 

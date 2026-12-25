@@ -484,6 +484,50 @@ class HttpServerTest {
         }
     }
 
+    private static Raw from(String address, int port) throws IOException {
+        return new Raw(new java.net.Socket("127.0.0.1", port, java.net.InetAddress.getByName(address), 0));
+    }
+
+    /** Waits until nothing is counted any more: closing is seen by another thread. */
+    private static void nothingCounted(HttpServer s) throws InterruptedException {
+        for (int i = 0; i < 100 && s.countedAddresses() > 0; i++) Thread.sleep(20);
+        assertEquals(0, s.countedAddresses(), "an address is still counted after its connections are gone");
+    }
+
+    @Test void oneAddressCannotTakeAllConnections() throws Exception {
+        HttpServer s = start(ECHO, b -> b.maxConnectionsPerAddress(2, "127.0.0.3", "10.0.0.0/8"));
+        try (Raw a = from("127.0.0.1", s.port())) {
+            assertEquals(200, a.send(Raw.get("/")).read().status());
+            try (Raw b = from("127.0.0.1", s.port())) {
+                assertEquals(200, b.send(Raw.get("/")).read().status());
+                try (Raw third = from("127.0.0.1", s.port()); Raw other = from("127.0.0.2", s.port())) {
+                    assertTrue(third.serverCloses());
+                    assertEquals(200, other.send(Raw.get("/")).read().status(), "somebody else still gets in");
+                }
+                assertEquals(1, s.refusedConnections());
+                assertEquals(200, a.send(Raw.get("/")).read().status(), "existing connections are unaffected");
+                try (Raw p = from("127.0.0.3", s.port()); Raw q = from("127.0.0.3", s.port()); Raw r = from("127.0.0.3", s.port())) {
+                    for (Raw proxy : List.of(p, q, r)) assertEquals(200, proxy.send(Raw.get("/")).read().status(), "not counted");
+                }
+            }
+            for (int i = 0; i < 20; i++) {                    // each gives its place back
+                for (int wait = 0; wait < 200 && s.activeConnections() > 1; wait++) Thread.sleep(10);
+                assertEquals(1, s.activeConnections());
+                try (Raw next = from("127.0.0.1", s.port())) { assertEquals(200, next.send(Raw.get("/")).read().status()); }
+            }
+        }
+        nothingCounted(s);
+    }
+
+    @Test void anIpv6ClientIsItsNetwork() throws Exception {
+        java.util.function.Function<String, Object> client = ip -> HttpServer.client(new java.net.InetSocketAddress(IpLiteral.address(ip), 1));
+        assertEquals(client.apply("2001:db8:1:2::1"), client.apply("2001:db8:1:2:ffff::9"));
+        assertNotEquals(client.apply("2001:db8:1:2::1"), client.apply("2001:db8:1:3::1"));
+        assertNotEquals(client.apply("192.0.2.1"), client.apply("192.0.2.2"));
+        assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().maxConnectionsPerAddress(0));
+        assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().maxConnectionsPerAddress(5, "proxy.example"));
+    }
+
     // ------------------------------------------------------------------ concurrency and lifecycle
 
     @Test void manyConcurrentClients() throws Exception {

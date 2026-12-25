@@ -1,6 +1,7 @@
 package io.github.b077as.summer.core;
 
 import java.util.concurrent.Callable;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -37,6 +38,24 @@ public abstract class CurrentTransaction {
 
     /** Runs {@code action} once it has committed, and never if it does not. */
     public abstract void onCommit(Runnable action);
+
+    /**
+     * For what has to stay whatever becomes of this transaction, such as a failed login that was counted. It is written on another
+     * connection, but where a database has one writer (SQLite) that would wait for this transaction, which waits for it.
+     *
+     * @return the connection to use instead, not to be committed, rolled back or closed; {@link #onEnd} then has to write it
+     *         again if it was not kept. Null if another connection does not have to wait
+     */
+    public <C> C held(Object source, Class<C> type) { return null; }
+
+    /** Whether nothing may be written to what {@link #held} gives. */
+    public boolean readOnly() { return false; }
+
+    /**
+     * Runs {@code action} when this has ended either way and holds nothing any more, before what {@link #onCommit} was given. It is told
+     * whether what was written to {@code source} was kept.
+     */
+    public void onEnd(Object source, Consumer<Boolean> action) { throw new UnsupportedOperationException(); }
 
     /** Something of {@code owner}'s that lasts as long as this transaction, made the first time. */
     public abstract <T> T part(Object owner, Class<T> type, Supplier<T> first);

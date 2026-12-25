@@ -602,7 +602,7 @@ final class PageCompiler {
         }
         boolean url = URLS.contains(lower);
         if (pieces.size() == 1) {
-            Value v = value(pieces.getFirst().text, context, e.line());
+            Value v = value(pieces.getFirst().text, url ? addresses(context) : context, e.line());
             if (FLAGS.contains(lower)) line("h.flag(" + WiringWriter.quote(name) + ", " + v.code() + ");");
             else line("h." + (url ? "url" : "attribute") + "(" + WiringWriter.quote(name) + ", " + shown(v, e.line()).code() + ");");
             return;
@@ -613,22 +613,46 @@ final class PageCompiler {
             out("\"");
             return;
         }
-        StringBuilder built = new StringBuilder("\"\"");
-        boolean written = false;
-        for (Piece p : pieces) {
-            if (!p.expression) {
-                built.append(" + ").append(WiringWriter.quote(decode(p.text)));
-                written = true;
-                continue;
-            }
-            Value v = shown(value(p.text, context, p.line), p.line);
-            // a value that starts the URL is its base; one that comes later is only data
-            built.append(" + ").append(written ? PACKAGE + "PageHtml.part(" + v.code() + ")" : RT + ".str(" + v.code() + ")");
-            written = true;
+        List<String> values = new ArrayList<>();
+        for (Piece p : pieces) if (p.expression) values.add(shown(value(p.text, context, p.line), p.line).code());
+        line("h.attribute(" + WiringWriter.quote(name) + ", " + PACKAGE + "PageHtml.safeUrl(" + address(pieces, values, context) + "));");
+    }
+
+    /**
+     * The code for an address of several pieces, the {@code values} of its expressions already worked out. A value that starts it is
+     * its base; one that comes later is only data.
+     */
+    private String address(List<Piece> pieces, List<String> values, Context context) {
+        Piece first = pieces.getFirst();
+        StringBuilder rest = new StringBuilder("\"\"");
+        int next = first.expression ? 1 : 0;
+        for (Piece p : pieces.subList(next, pieces.size())) {
+            rest.append(" + ").append(p.expression ? PACKAGE + "PageHtml.part(" + values.get(next++) + ")" : WiringWriter.quote(decode(p.text)));
+        }
+        if (first.expression) {
+            String base = mentionsAddress(first.text, context) ? value(first.text, addresses(context), first.line).code() : values.getFirst();
+            return PACKAGE + "PageHtml.from(" + RT + ".str(" + base + "), " + rest + ")";
         }
         // "/{a}/{b}" without an a would be //b, which is another site
-        String address = pieces.getFirst().text.equals("/") && !pieces.getFirst().expression ? PACKAGE + "PageHtml.local(" + built + ")" : built.toString();
-        line("h.attribute(" + WiringWriter.quote(name) + ", " + PACKAGE + "PageHtml.safeUrl(" + address + "));");
+        return decode(first.text).equals("/") ? PACKAGE + "PageHtml.local(" + rest + ")" : rest.toString();
+    }
+
+    /** The same names where an address is written: what a component was given counts with its values encoded. */
+    private static Context addresses(Context context) {
+        if (context.scope.values().stream().allMatch(v -> v.address() == null)) return context;
+        Map<String, Value> scope = new LinkedHashMap<>(context.scope);
+        scope.replaceAll((name, v) -> v.address() == null ? v : new Value(v.address(), v.type()));
+        return new Context(scope, context.slots);
+    }
+
+    /** Whether one of the names in it means something else in an address. Too often yes does no harm. */
+    private static boolean mentionsAddress(String expression, Context context) {
+        Matcher word = NAME.matcher(expression);
+        while (word.find()) {
+            Value v = context.scope.get(word.group());
+            if (v != null && v.address() != null) return true;
+        }
+        return false;
     }
 
     /** Whether a value decides which site an address leads to. */
@@ -702,18 +726,28 @@ final class PageCompiler {
         var expressions = expression("", context);
         if (source == null) return local(new Value("Boolean.TRUE", expressions.type("java.lang.Boolean")));
         List<Piece> pieces = pieces(source, at);
-        if (pieces.size() == 1 && pieces.getFirst().expression) return local(value(pieces.getFirst().text, context, at));
+        if (pieces.size() == 1 && pieces.getFirst().expression) {
+            String whole = pieces.getFirst().text;
+            Value v = local(value(whole, context, at));
+            return mentionsAddress(whole, context) ? new Value(v.code(), v.type(), value(whole, addresses(context), at).code()) : v;
+        }
         StringBuilder text = new StringBuilder("\"\"");
+        List<String> values = new ArrayList<>();
         for (Piece p : pieces) {
             // what a component gets is text, not markup: an entity left in it would be shown as it is written
             Matcher left = ENTITY.matcher(p.expression ? "" : p.text);
             while (left.find()) {
                 if (character(left).equals(left.group())) throw new Problem(template, p.line, "write the character itself instead of " + left.group());
             }
-            text.append(" + ").append(p.expression ? RT + ".str(" + shown(value(p.text, context, p.line), p.line).code() + ")"
-                    : WiringWriter.quote(decode(p.text)));
+            if (p.expression) {
+                values.add(local(shown(value(p.text, context, p.line), p.line)).code());
+                text.append(" + ").append(RT).append(".str(").append(values.getLast()).append(")");
+            } else {
+                text.append(" + ").append(WiringWriter.quote(decode(p.text)));
+            }
         }
-        return local(new Value(text.toString(), expressions.type("java.lang.String")));
+        Value given = local(new Value(text.toString(), expressions.type("java.lang.String")));
+        return values.isEmpty() ? given : new Value(given.code(), given.type(), address(pieces, values, context));
     }
 
     private Value local(Value v) {

@@ -1,5 +1,7 @@
 package io.github.b077as.summer.security;
 
+import io.github.b077as.summer.core.CurrentTransaction;
+
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -12,7 +14,7 @@ import java.util.Locale;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.LockSupport;
 
-/** The little of JDBC that the two stores need. A database that fails makes the request fail: nobody is let in on a guess. */
+/** The little of JDBC that the stores need. A database that fails makes the request fail: nobody is let in on a guess. */
 final class Jdbc {
     private static final int TIMEOUT_SECONDS = 10;
     private static final int TRIES = 5;
@@ -29,11 +31,55 @@ final class Jdbc {
 
     Jdbc(DataSource source) { this.source = source; }
 
+    /**
+     * For work that only reads. In a transaction that keeps other connections from writing it is done on that one's, to see what
+     * was written there.
+     */
+    <T> T read(Work<T> work) {
+        CurrentTransaction tx = CurrentTransaction.get();
+        Connection held = tx == null ? null : tx.held(source, Connection.class);
+        return held == null ? with(work, null) : on(held, tx, work);
+    }
+
+    /**
+     * For work that writes, and whose answer is needed. It stays whatever becomes of a transaction around it: on SQLite, where it
+     * has to be part of that one, it is done again if that is rolled back.
+     */
     <T> T with(Work<T> work) {
+        CurrentTransaction tx = CurrentTransaction.get();
+        Connection held = tx == null || tx.readOnly() ? null : tx.held(source, Connection.class);
+        return with(work, held);
+    }
+
+    /** As {@link #with(Work)} for work without an answer: inside a transaction that only reads it waits for the end of it. */
+    void change(Work<?> work) {
+        CurrentTransaction tx = CurrentTransaction.get();
+        if (tx != null && tx.readOnly() && tx.held(source, Connection.class) != null) tx.onEnd(source, kept -> with(work));
+        else with(work);
+    }
+
+    private <T> T with(Work<T> work, Connection held) {
+        if (held != null) {
+            CurrentTransaction tx = CurrentTransaction.get();
+            T answer = on(held, tx, work);
+            tx.onEnd(source, kept -> {
+                if (!kept) with(work);
+            });
+            return answer;
+        }
         try (Connection connection = source.getConnection()) {
             if (!connection.getAutoCommit()) connection.setAutoCommit(true);
             return work.run(connection);
         } catch (SQLException e) {
+            throw new IllegalStateException("security: the database failed", e);
+        }
+    }
+
+    private <T> T on(Connection held, CurrentTransaction tx, Work<T> work) {
+        try {
+            return work.run(held);
+        } catch (SQLException e) {
+            tx.failed(source, e);
             throw new IllegalStateException("security: the database failed", e);
         }
     }

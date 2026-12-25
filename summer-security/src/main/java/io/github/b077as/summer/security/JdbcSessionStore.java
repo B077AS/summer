@@ -42,7 +42,7 @@ public class JdbcSessionStore implements SessionStore {
     }
 
     @Override public void put(String key, Session session) {
-        jdbc.with(connection -> {
+        jdbc.change(connection -> {
             Jdbc.update(connection, "INSERT INTO summer_sessions (id, user_id, created, used, remembered) VALUES (?, ?, ?, ?, ?)",
                     key, session.userId(), session.created(), session.used(), session.remembered() ? 1 : 0);
             List<String> keys = Jdbc.query(connection, "SELECT id FROM summer_sessions WHERE user_id = ? AND id <> ? ORDER BY used DESC",
@@ -60,26 +60,26 @@ public class JdbcSessionStore implements SessionStore {
     }
 
     @Override public Session get(String key) {
-        return jdbc.with(connection -> Jdbc.query(connection, "SELECT s.user_id, s.created, s.used, v.version, s.remembered FROM summer_sessions s "
+        return jdbc.read(connection -> Jdbc.query(connection, "SELECT s.user_id, s.created, s.used, v.version, s.remembered FROM summer_sessions s "
                         + "LEFT JOIN summer_user_versions v ON v.user_id = s.user_id WHERE s.id = ?",
                 rows -> new Session(rows.getString(1), rows.getLong(2), rows.getLong(3), rows.getLong(4), rows.getInt(5) == 1), key)
                 .stream().findFirst().orElse(null));
     }
 
     @Override public void touch(String key, long used) {
-        jdbc.with(connection -> Jdbc.update(connection, "UPDATE summer_sessions SET used = ? WHERE id = ?", used, key));
+        jdbc.change(connection -> Jdbc.update(connection, "UPDATE summer_sessions SET used = ? WHERE id = ?", used, key));
     }
 
     @Override public void remove(String key) {
-        jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_sessions WHERE id = ?", key));
+        jdbc.change(connection -> Jdbc.update(connection, "DELETE FROM summer_sessions WHERE id = ?", key));
     }
 
     @Override public void removeAll(String userId) {
-        jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_sessions WHERE user_id = ?", userId));
+        jdbc.change(connection -> Jdbc.update(connection, "DELETE FROM summer_sessions WHERE user_id = ?", userId));
     }
 
     @Override public Map<String, Session> list(String userId) {
-        return jdbc.with(connection -> {
+        return jdbc.read(connection -> {
             Map<String, Session> own = new HashMap<>();
             Jdbc.query(connection, "SELECT id, created, used, remembered FROM summer_sessions WHERE user_id = ?", rows -> own.put(
                     rows.getString(1), new Session(userId, rows.getLong(2), rows.getLong(3), 0, rows.getInt(4) == 1)), userId);
@@ -88,11 +88,11 @@ public class JdbcSessionStore implements SessionStore {
     }
 
     @Override public void clear() {
-        jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_sessions"));
+        jdbc.change(connection -> Jdbc.update(connection, "DELETE FROM summer_sessions"));
     }
 
     @Override public void changed(String userId) {
-        jdbc.with(connection -> {
+        jdbc.change(connection -> {
             String bump = "UPDATE summer_user_versions SET version = version + 1 WHERE user_id = ?";
             if (Jdbc.update(connection, bump, userId) == 0
                     && !Jdbc.insert(connection, "INSERT INTO summer_user_versions (user_id, version) VALUES (?, 1)", userId)) {

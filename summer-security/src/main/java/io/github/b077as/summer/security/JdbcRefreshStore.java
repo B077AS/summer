@@ -31,7 +31,7 @@ public class JdbcRefreshStore implements RefreshStore {
     }
 
     @Override public void create(String login, String userId, String hash, long expires) {
-        jdbc.with(connection -> {
+        jdbc.change(connection -> {
             Jdbc.update(connection, "INSERT INTO summer_refresh (id, user_id, hash, expires) VALUES (?, ?, ?, ?)",
                     login, userId, hash, expires);
             List<String> others = Jdbc.query(connection, "SELECT id FROM summer_refresh WHERE user_id = ? AND id <> ? ORDER BY expires DESC",
@@ -65,15 +65,15 @@ public class JdbcRefreshStore implements RefreshStore {
     }
 
     @Override public void clear() {
-        jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_refresh"));
+        jdbc.change(connection -> Jdbc.update(connection, "DELETE FROM summer_refresh"));
     }
 
     @Override public void revokeAll(String userId) {
-        jdbc.with(connection -> Jdbc.update(connection, "DELETE FROM summer_refresh WHERE user_id = ?", userId));
+        jdbc.change(connection -> Jdbc.update(connection, "DELETE FROM summer_refresh WHERE user_id = ?", userId));
     }
 
     @Override public void revokeOthers(String userId, Set<String> logins) {
-        jdbc.with(connection -> {
+        jdbc.change(connection -> {
             for (String login : Jdbc.query(connection, "SELECT id FROM summer_refresh WHERE user_id = ?", rows -> rows.getString(1), userId)) {
                 if (!logins.contains(login)) Jdbc.update(connection, "DELETE FROM summer_refresh WHERE id = ?", login);
             }
