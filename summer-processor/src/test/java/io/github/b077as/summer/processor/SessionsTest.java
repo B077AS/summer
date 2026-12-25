@@ -316,10 +316,10 @@ class SessionsTest {
             + " return io.github.b077as.summer.processor.TestDb.at(url); } }";
 
     @Test void instancesShareLoginsLogoutsAndChanges() throws Exception {
-        Compile c = compile("{FormLogin.class, JdbcStores.class, Database.class}", API, DATABASE);
+        Compile c = compile("{FormLogin.class, Database.class}", API, DATABASE);
         String url = TestDb.fresh();
-        try (Container one = c.app("t.MainWiring").property("db.url", url).property("security.users.cache", "1h").start();
-             Container two = c.app("t.MainWiring").property("db.url", url).property("security.users.cache", "1h").start()) {
+        try (Container one = c.app("t.MainWiring").property("db.url", url).property("security.store", "database").property("security.users.cache", "1h").start();
+             Container two = c.app("t.MainWiring").property("db.url", url).property("security.store", "database").property("security.users.cache", "1h").start()) {
             Handler a = one.get(Handler.class);
             Handler b = two.get(Handler.class);
             String cookie = cookie(login(a, "ann", "secret"));
@@ -464,12 +464,12 @@ class SessionsTest {
     }
 
     @Test void stayingLoggedInOutlastsIdlingButNotLoggingOut() throws Exception {
-        Compile c = compile("{FormLogin.class, JdbcStores.class, Database.class}", API, DATABASE);
+        Compile c = compile("{FormLogin.class, Database.class}", API, DATABASE);
         Compile memory = compile("FormLogin.class", API);
         for (Compile app_ : List.of(memory, c)) {
             var builder = app_.app("t.MainWiring").property("security.session.idle", "200ms")
                     .property("security.session.remember", "2s");
-            if (app_ == c) builder.property("db.url", TestDb.fresh());
+            if (app_ == c) builder.property("db.url", TestDb.fresh()).property("security.store", "database");
             try (Container app = builder.start()) {
                 Handler h = app.get(Handler.class);
                 var short_ = login(h, "ann", "secret");
@@ -491,11 +491,11 @@ class SessionsTest {
     }
 
     @Test void aNewLoginPushesOutTheOldestPastTheLimit() throws Exception {
-        Compile c = compile("{FormLogin.class, JdbcStores.class, Database.class}", API, DATABASE);
+        Compile c = compile("{FormLogin.class, Database.class}", API, DATABASE);
         Compile memory = compile("FormLogin.class", API);
         for (Compile app_ : List.of(memory, c)) {
             var builder = app_.app("t.MainWiring").property("security.session.max-per-user", "2");
-            if (app_ == c) builder.property("db.url", TestDb.fresh());
+            if (app_ == c) builder.property("db.url", TestDb.fresh()).property("security.store", "database");
             try (Container app = builder.start()) {
                 Handler h = app.get(Handler.class);
                 String first = cookie(login(h, "ann", "secret"));

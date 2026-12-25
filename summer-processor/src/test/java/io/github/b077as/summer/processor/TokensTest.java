@@ -355,12 +355,12 @@ class TokensTest {
     }
 
     @Test void tokensWorkAcrossInstancesThatShareTheDatabase() throws Exception {
-        Compile c = compile("{TokenLogin.class, JdbcStores.class}", API, ACCOUNT, STORE,
+        Compile c = compile("TokenLogin.class", API, ACCOUNT, STORE,
                 "@Module public class Database { @Provide javax.sql.DataSource source(@Config(\"db.url\") String url) {"
                         + " return io.github.b077as.summer.processor.TestDb.at(url); } }");
         String url = TestDb.fresh();
-        try (Container one = c.app("t.MainWiring").property("db.url", url).property("security.jwt.secret", SECRET).start();
-             Container two = c.app("t.MainWiring").property("db.url", url).property("security.jwt.secret", SECRET).start()) {
+        try (Container one = c.app("t.MainWiring").property("db.url", url).property("security.store", "database").property("security.jwt.secret", SECRET).start();
+             Container two = c.app("t.MainWiring").property("db.url", url).property("security.store", "database").property("security.jwt.secret", SECRET).start()) {
             var issued = form(one.get(Handler.class), "/token", "login=ann&password=secret");
             assertEquals("ann", me(two.get(Handler.class), "Authorization", "Bearer " + field(issued, "access_token")).text());
             String refresh = field(issued, "refresh_token");

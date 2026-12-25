@@ -74,7 +74,7 @@ public final class SummerProcessor extends AbstractProcessor {
         }
         if (done || round.processingOver()) return false;
         Set<TypeElement> found = new LinkedHashSet<>();
-        for (Class<? extends Annotation> a : List.of(App.class, Component.class, io.github.b077as.summer.core.Module.class, Config.class)) {
+        for (Class<? extends Annotation> a : List.of(App.class, Component.class, io.github.b077as.summer.core.Module.class, Config.class, Use.class)) {
             for (Element e : round.getElementsAnnotatedWith(a)) {
                 if (e instanceof TypeElement t) found.add(t);
             }
@@ -137,6 +137,7 @@ public final class SummerProcessor extends AbstractProcessor {
             if (Annotations.has(t, Entities.TABLE)) graph.repositories.register(graph.entities.of(t, t));
         }
         graph.build(sorted);
+        if (!graph.views.isEmpty() && !graph.has(PageCompiler.PACKAGE + "PageFilter")) unscripted(graph);
         if (graph.failed()) return graph;
 
         WiringWriter writer = new WiringWriter(processingEnv, graph);
@@ -162,6 +163,29 @@ public final class SummerProcessor extends AbstractProcessor {
             processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "cannot write the wiring: " + e.getMessage(), app);
         }
         return graph;
+    }
+
+    /** A template asks for the scripts that only {@code Pages} serves. */
+    private void unscripted(Graph graph) {
+        try {
+            Path folder = output().resolve("templates");
+            if (!Files.isDirectory(folder)) return;
+            List<Path> all;
+            try (var files = Files.walk(folder)) {
+                all = files.filter(f -> f.toString().endsWith(".html")).sorted().toList();
+            }
+            for (Path f : all) {
+                String text = Files.readString(f);
+                for (String script : List.of("/summer/pages.js", "/summer/htmx.js")) {
+                    if (!text.contains("\"" + script + "\"")) continue;
+                    graph.error(graph.app, "nothing would serve " + script + ", which templates/" + folder.relativize(f).toString().replace('\\', '/')
+                            + " loads: add @Use(Pages.class)");
+                    return;
+                }
+            }
+        } catch (IOException e) {
+            graph.error(graph.app, "cannot read the templates: " + e.getMessage());
+        }
     }
 
     /** Each {@code @View} gets its class in the round that declares it, so that the wiring can call it. */

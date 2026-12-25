@@ -1,9 +1,5 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.Config;
-import io.github.b077as.summer.core.Default;
-
 import javax.sql.DataSource;
 import java.util.HashSet;
 import java.util.List;
@@ -12,14 +8,11 @@ import java.util.Set;
 
 /**
  * Second factors in the application's database.
- *
- * @see JdbcStores
  */
-@Component
 public class JdbcSecondFactorStore implements SecondFactorStore {
     private final Jdbc jdbc;
 
-    public JdbcSecondFactorStore(DataSource source, @Config("security.jdbc.create-tables") @Default("true") boolean create) {
+    public JdbcSecondFactorStore(DataSource source, boolean create) {
         this.jdbc = new Jdbc(source);
         if (create) {
             jdbc.create("summer_factors", "user_id VARCHAR(255) NOT NULL PRIMARY KEY, secret VARCHAR(255) NOT NULL, "

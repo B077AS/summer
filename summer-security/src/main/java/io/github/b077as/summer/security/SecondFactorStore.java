@@ -4,7 +4,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Where second factors are kept, one for each user at most. {@link JdbcStores} is one; an application with its own
+ * Where second factors are kept, one for each user at most. {@code security.store=database} has one; an application with its own
  * database writes this. There is none in memory: a restart would quietly turn everybody's second factor off.
  */
 public interface SecondFactorStore {

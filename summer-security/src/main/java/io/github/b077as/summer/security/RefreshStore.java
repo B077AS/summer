@@ -4,7 +4,7 @@ import java.util.Set;
 
 /**
  * Refresh tokens: one entry for each login, holding the hash of the only token of it that still works. The default keeps
- * them in memory; {@link JdbcStores} in a database.
+ * them in memory; {@code security.store=database} in a database.
  */
 public interface RefreshStore {
     void create(String login, String userId, String hash, long expires);

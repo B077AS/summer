@@ -28,10 +28,16 @@
 
 ```java
 @App
-@Use({ServerModule.class, Database.class})
+@Use(Modules.class)
 public class NotesApp {
     void main(String[] args) { Summer.run(args); }
 }
+
+@Use({
+        ServerModule.class,
+        Database.class
+})
+public class Modules { }
 
 @Table("notes")
 public record Note(@Id long id, String text) { }
@@ -86,7 +92,7 @@ mvn package            # target/my-app.jar
 
 ## Modules
 
-Take what you need, and switch it on with `@Use`.
+Take what you need, and switch it on in your `Modules` class, one per line.
 
 | Module | What |
 |---|---|

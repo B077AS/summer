@@ -48,7 +48,7 @@ import java.util.stream.Collectors;
  * browser goes after logging in.
  */
 @Component
-@Use({Security.class, Sessions.class, Users.class, Logins.class})
+@Use({Security.class, Sessions.class, Users.class, Logins.class, Stores.OfSecondFactors.class})
 public class Totp {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
     private static final int PERIOD = 30;

@@ -1,8 +1,5 @@
 package io.github.b077as.summer.scheduler;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.When;
-
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -17,8 +14,6 @@ import java.util.TreeSet;
 import java.util.function.Function;
 
 /** Jobs in memory: one instance, and a restart forgets them. */
-@Component
-@When(missing = JobStore.class)
 public class MemoryJobStore implements JobStore {
 
     /** The rows of one job, those that wait in the order in which they become due: a long backlog is not searched. */

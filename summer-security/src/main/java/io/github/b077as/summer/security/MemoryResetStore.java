@@ -1,16 +1,11 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.When;
-
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
 /** Resets under way, in memory: after a restart the user asks again. */
-@Component
-@When(missing = ResetStore.class)
 public class MemoryResetStore implements ResetStore {
     private static final int LIMIT = 10_000;
 

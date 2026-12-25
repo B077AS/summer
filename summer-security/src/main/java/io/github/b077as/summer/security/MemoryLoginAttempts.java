@@ -1,10 +1,5 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.Config;
-import io.github.b077as.summer.core.Default;
-import io.github.b077as.summer.core.When;
-
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -16,8 +11,6 @@ import java.util.Map;
  * first is low and the last high, so that guessing is slow and locking someone else out takes many addresses. From a known
  * browser: per device only, {@code security.login.attempts} of them.
  */
-@Component
-@When(missing = LoginAttempts.class)
 public class MemoryLoginAttempts implements LoginAttempts {
     static final long WINDOW = 15 * 60_000L;
     static final long TRUSTED_FOR = Duration.ofDays(90).toMillis();
@@ -31,7 +24,7 @@ public class MemoryLoginAttempts implements LoginAttempts {
     private final int limit;
     private final Map<String, Map<String, Long>> devices = bounded(LIMIT);
 
-    public MemoryLoginAttempts(@Config("security.login.attempts") @Default("5") int perPair) { this(perPair, LIMIT); }
+    public MemoryLoginAttempts(int perPair) { this(perPair, LIMIT); }
 
     /** With a size a test chooses. */
     static MemoryLoginAttempts sized(int perPair, int limit) { return new MemoryLoginAttempts(perPair, limit); }

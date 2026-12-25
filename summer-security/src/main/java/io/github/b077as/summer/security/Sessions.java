@@ -38,7 +38,7 @@ import java.util.Optional;
  */
 @Component
 @Order(-900)
-@Use({Security.class, Https.class, Users.class, Logins.class, MemorySessionStore.class})
+@Use({Security.class, Https.class, Users.class, Logins.class, Stores.OfSessions.class})
 public class Sessions implements Authenticator, Filter {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
     private static final ScopedValue<Exchange> CURRENT = ScopedValue.newInstance();

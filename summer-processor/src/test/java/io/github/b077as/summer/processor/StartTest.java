@@ -52,6 +52,29 @@ class StartTest {
         started(c, "t.Main", "none");
     }
 
+    private static String logged(Compile c) throws Exception {
+        var log = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(Container.class);
+        var said = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        said.start();
+        log.addAppender(said);
+        try {
+            main(c.type("t.Main"));
+            ((Container) c.type("t.Main").getField("app").get(null)).close();
+        } finally {
+            log.detachAppender(said);
+        }
+        return String.join("\n", said.list.stream().map(e -> e.getFormattedMessage()).toList());
+    }
+
+    @Test void routesThatNothingServesAreReported() throws Exception {
+        String web = "import io.github.b077as.summer.web.*; ", run = "public class Main { public static Container app; void main() { app = Summer.run(); } }";
+        String api = web + "@Controller public class Api { @Get(\"/a\") String a() { return \"a\"; } }";
+        assertTrue(logged(compile("@App " + run, api)).contains("nothing serves the routes of Api: add @Use(ServerModule.class)"));
+        // the application has a server of its own, or none is wanted
+        assertFalse(logged(compile("@App " + run, api, "@Component public class Own { public Own(io.github.b077as.summer.http.Handler h) { } }")).contains("nothing serves"));
+        assertFalse(logged(compile("@App " + run, NAME)).contains("nothing serves"));
+    }
+
     @Test void argumentsArePassedOn() throws Exception {
         Compile c = compile(NAME, """
                 @App public class Main {

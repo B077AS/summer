@@ -1,9 +1,5 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.Config;
-import io.github.b077as.summer.core.Default;
-
 import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -19,10 +15,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * The limits of {@link MemoryLoginAttempts}, counted in a database for all instances together. Every count goes up with one
  * conditional update, so parallel guesses on different instances cannot pass a limit. Logins and addresses are stored
  * hashed.
- *
- * @see JdbcStores
  */
-@Component
 public class JdbcLoginAttempts implements LoginAttempts {
     private static final long PURGE_EVERY = 10 * 60_000L;
 
@@ -30,8 +23,8 @@ public class JdbcLoginAttempts implements LoginAttempts {
     private final int perPair;
     private final AtomicLong purged = new AtomicLong();
 
-    public JdbcLoginAttempts(DataSource source, @Config("security.login.attempts") @Default("5") int perPair,
-                             @Config("security.jdbc.create-tables") @Default("true") boolean create) {
+    public JdbcLoginAttempts(DataSource source, int perPair,
+                             boolean create) {
         if (perPair < 1) throw new IllegalArgumentException("security.login.attempts is at least 1");
         this.jdbc = new Jdbc(source);
         this.perPair = perPair;

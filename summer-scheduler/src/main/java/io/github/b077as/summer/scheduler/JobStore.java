@@ -20,7 +20,7 @@ public interface JobStore {
      * @throws UnsupportedOperationException if this store is not a database
      */
     default JobStore on(Connection connection) {
-        throw new UnsupportedOperationException("to join a transaction the jobs must be in the database: add @Use(JdbcSchedule.class)");
+        throw new UnsupportedOperationException("to join a transaction the jobs must be in the database: set scheduler.store=database");
     }
 
     /**

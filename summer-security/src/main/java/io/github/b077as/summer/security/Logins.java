@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  * for a wrong login and a wrong password, and the events.
  */
 @Component
-@Use(MemoryLoginAttempts.class)
+@Use(Stores.OfLogins.class)
 public class Logins {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
     private static final int MAX_LOGIN = 256;

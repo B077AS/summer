@@ -80,6 +80,16 @@ public final class Container implements AutoCloseable {
     }
 
     /**
+     * As {@link #current(Class)}, for the component of that name among several. It finds {@code blogPool} of a further database too,
+     * which asking by type alone leaves out.
+     */
+    public static <T> Optional<T> current(Class<T> type, String name) {
+        if (!CURRENT.isBound()) return Optional.empty();
+        return CURRENT.get().entries.stream().filter(e -> e.name().equals(name) && (e.types().isEmpty() || e.types().contains(type)))
+                .map(e -> e.instance().get()).filter(type::isInstance).map(type::cast).findFirst();
+    }
+
+    /**
      * For a component that works in the background, such as a queue reader, to call in its {@code @Start} or constructor: the
      * program then stays up until the application is closed, though {@code main} has ended. The web server and the scheduler do.
      * It counts for an application started with {@link Summer#run}, and does nothing anywhere else.
@@ -96,8 +106,12 @@ public final class Container implements AutoCloseable {
         }
     }
 
+    /** For generated code: something is missing that a program needs, and a test may well do without. */
+    public void missing(String what) { missing = what; }
+
     /** From now on the program lasts as long as this does, if there is something for it to do. */
     void isTheProgram() {
+        if (missing != null) LOG.log(System.Logger.Level.WARNING, missing);
         lifecycle.lock();
         try {
             program = true;
@@ -107,6 +121,8 @@ public final class Container implements AutoCloseable {
             lifecycle.unlock();
         }
     }
+
+    private String missing;
 
     /** All other threads are daemons, which Java does not wait for. */
     private void keep() {

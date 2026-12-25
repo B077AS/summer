@@ -1,9 +1,5 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.Config;
-import io.github.b077as.summer.core.Default;
-
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -14,17 +10,14 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * {@link RateLimiter} counted in the database for all instances together, whose clocks have to agree. An accepted call is
  * one conditional update.
- *
- * @see JdbcStores
  */
-@Component
 public class JdbcRateLimiter implements RateLimiter {
     private static final long PURGE_EVERY = 10 * 60_000_000L;
 
     private final Jdbc jdbc;
     private final AtomicLong purged = new AtomicLong();
 
-    public JdbcRateLimiter(DataSource source, @Config("security.jdbc.create-tables") @Default("true") boolean create) {
+    public JdbcRateLimiter(DataSource source, boolean create) {
         this.jdbc = new Jdbc(source);
         if (create) {
             jdbc.create("summer_rates", "id VARCHAR(64) NOT NULL PRIMARY KEY, tat BIGINT NOT NULL");

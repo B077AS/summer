@@ -1,22 +1,15 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.Config;
-import io.github.b077as.summer.core.Default;
-
 import javax.sql.DataSource;
 import java.util.Optional;
 
 /**
  * Resets under way, in the application's database, so that any instance can finish one.
- *
- * @see JdbcStores
  */
-@Component
 public class JdbcResetStore implements ResetStore {
     private final Jdbc jdbc;
 
-    public JdbcResetStore(DataSource source, @Config("security.jdbc.create-tables") @Default("true") boolean create) {
+    public JdbcResetStore(DataSource source, boolean create) {
         this.jdbc = new Jdbc(source);
         if (create) {
             jdbc.create("summer_resets", "user_id VARCHAR(255) NOT NULL PRIMARY KEY, token VARCHAR(64) NOT NULL, expires BIGINT NOT NULL",

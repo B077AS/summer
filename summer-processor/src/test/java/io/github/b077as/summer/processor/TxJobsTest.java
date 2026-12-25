@@ -67,7 +67,7 @@ class TxJobsTest {
 
     private Compile compile(boolean memory) throws Exception {
         return new Compile(dir.resolve("c" + System.nanoTime())).sources("t",
-                IMPORTS + "@App @Use({Database.class, Scheduler.class, Outbox.class" + (memory ? "" : ", JdbcSchedule.class") + "}) public class Main { }",
+                IMPORTS + "@App @Use({Database.class, Scheduler.class, Outbox.class}) public class Main { }",
                 SHOP, job("Mark", ""), job("Again", "@Tx")).expectSuccess();
     }
 
@@ -97,7 +97,7 @@ class TxJobsTest {
 
         @SuppressWarnings("unchecked")
         Running(String kind, Compile c, String... properties) throws Exception {
-            Summer.Builder builder = c.app("t.MainWiring").property("db.url", url(kind)).property("db.pools.documents", "2")
+            Summer.Builder builder = c.app("t.MainWiring").property("db.url", url(kind)).property("db.pools.documents", "2").property("scheduler.store", kind.equals("memory") ? "memory" : "database")
                     .property("mail.capture", "true").property("mail.from", "app@example.com");
             List<String> given = new ArrayList<>(List.of(properties));
             if (!given.contains("scheduler.poll")) given.addAll(List.of("scheduler.poll", "1h"));     // so that only being woken starts a job in time
@@ -334,7 +334,7 @@ class TxJobsTest {
     @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
     void aTransactionOfAnotherDatabaseRefuses(String kind) throws Exception {
         Compile both = new Compile(dir.resolve("both")).sources("t",
-                IMPORTS + "@App @Use({Database.class, Scheduler.class, Outbox.class, JdbcSchedule.class}) @Databases(\"blog\") public class Main { }",
+                IMPORTS + "@App @Use({Database.class, Scheduler.class, Outbox.class}) @Databases(\"blog\") public class Main { }",
                 SHOP, job("Mark", ""), job("Again", "@Tx"),
                 IMPORTS + "@Component public class Blog implements java.util.function.Supplier<Db> { private final Db blog; public Blog(Db blog) { this.blog = blog; } public Db get() { return blog; } }").expectSuccess();
         try (Running r = new Running(kind, both, "db.blog.url", "jdbc:h2:mem:b" + System.nanoTime() + ";DB_CLOSE_DELAY=-1")) {
@@ -349,6 +349,35 @@ class TxJobsTest {
                 assertEquals(List.of(), r.seen);
                 assertEquals(0, blog.sql("select count(*) from post").one(Integer.class));
             }
+        }
+    }
+
+    /** With {@code scheduler.store=blog} it is the other way round. */
+    @Test void jobsInAnotherDatabaseJoinItsTransactions() throws Exception {
+        Compile both = new Compile(dir.resolve("other")).sources("t",
+                IMPORTS + "@App @Use({Database.class, Scheduler.class, Outbox.class}) @Databases(\"blog\") public class Main { }",
+                SHOP, job("Mark", ""), job("Again", "@Tx"),
+                IMPORTS + "@Component public class Blog implements java.util.function.Supplier<Db> { private final Db blog; public Blog(Db blog) { this.blog = blog; } public Db get() { return blog; } }").expectSuccess();
+        try (Running r = new Running("h2", both, "db.blog.url", "jdbc:h2:mem:b" + System.nanoTime() + ";DB_CLOSE_DELAY=-1", "scheduler.store", "blog")) {
+            Db blog = (Db) both.value(r.app, "t.Blog");
+            blog.sql("create table post (id int)").update();
+            assertThrows(RuntimeException.class, () -> r.shop.accept("tx", () -> {
+                blog.sql("insert into post values (1)").update();
+                r.mark.now("lost", "lost");
+                throw new IllegalStateException("undone");
+            }));
+            r.shop.accept("tx", () -> {
+                blog.sql("insert into post values (2)").update();
+                r.mark.now("kept", "kept");
+            });
+            r.waitFor("the job runs", () -> r.seen.contains("kept"));
+            assertEquals(List.of("kept"), r.seen);
+            assertEquals(1, blog.sql("select count(*) from post").one(Integer.class));
+            String said = said(assertThrows(DataException.class, () -> r.shop.accept("tx", () -> {
+                r.sale("x");
+                r.mark.now("a", "a");
+            })));
+            assertTrue(said.contains("a transaction writes to one database"), said);
         }
     }
 

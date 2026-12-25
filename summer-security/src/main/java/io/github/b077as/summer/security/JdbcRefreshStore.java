@@ -1,9 +1,5 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.Config;
-import io.github.b077as.summer.core.Default;
-
 import javax.sql.DataSource;
 import java.util.List;
 import java.util.Set;
@@ -12,17 +8,14 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Refresh tokens in a database that every instance shares. A rotation is one conditional update, so of two instances given
  * the same token only one can succeed.
- *
- * @see JdbcStores
  */
-@Component
 public class JdbcRefreshStore implements RefreshStore {
     private static final long PURGE_EVERY = 10 * 60_000L;
 
     private final Jdbc jdbc;
     private final AtomicLong purged = new AtomicLong();
 
-    public JdbcRefreshStore(DataSource source, @Config("security.jdbc.create-tables") @Default("true") boolean create) {
+    public JdbcRefreshStore(DataSource source, boolean create) {
         this.jdbc = new Jdbc(source);
         if (create) {
             jdbc.create("summer_refresh", "id VARCHAR(64) NOT NULL PRIMARY KEY, user_id VARCHAR(255) NOT NULL, "

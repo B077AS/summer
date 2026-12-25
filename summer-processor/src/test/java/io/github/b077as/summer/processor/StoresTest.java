@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** What {@code JdbcStores} keeps, on every database, through the pool of summer-data as an application has it. */
+/** What {@code security.store=database} keeps, on every database, through the pool of summer-data as an application has it. */
 class StoresTest {
     @TempDir Path dir;
 
@@ -75,14 +75,14 @@ class StoresTest {
     void sessionsAreSharedAndOutliveARestart(String kind) throws Exception {
         String url = url(kind);
         Compile c = new Compile(dir.resolve("c" + System.nanoTime())).sources("t",
-                IMPORTS + "@App @Use({io.github.b077as.summer.data.Database.class, FormLogin.class, JdbcStores.class}) public class Main { }",
+                IMPORTS + "@App @Use({io.github.b077as.summer.data.Database.class, FormLogin.class}) public class Main { }",
                 IMPORTS + "public record Account(String id, String passwordHash) implements User { }",
                 IMPORTS + "@Component public class Accounts implements UserStore { private final String hash = Passwords.hash(\"secret\");"
                         + " public Optional<Account> byId(String id) { return Optional.of(new Account(id, hash)); }"
                         + " public Optional<Account> byLogin(String login) { return byId(login); } }",
                 IMPORTS + "@Controller public class Api { @Get(\"/me\") String me() { return Auth.user(Account.class).id(); } }").expectSuccess();
         // started together, as containers are
-        List<Container> two = together(2, i -> () -> c.app("t.MainWiring").property("db.url", url).start());
+        List<Container> two = together(2, i -> () -> c.app("t.MainWiring").property("db.url", url).property("security.store", "database").start());
         String cookie;
         try (Container one = two.get(0); Container other = two.get(1)) {
             var in = InProcess.post("/login").header("Content-Type", "application/x-www-form-urlencoded").body("login=ann&password=secret").send(one.get(Handler.class));
@@ -90,8 +90,8 @@ class StoresTest {
             cookie = in.header("Set-Cookie").split(";")[0];
             assertEquals("ann", me(other, cookie).text());
         }
-        try (Container again = c.app("t.MainWiring").property("db.url", url).start();
-             Container other = c.app("t.MainWiring").property("db.url", url).start()) {
+        try (Container again = c.app("t.MainWiring").property("db.url", url).property("security.store", "database").start();
+             Container other = c.app("t.MainWiring").property("db.url", url).property("security.store", "database").start()) {
             assertEquals("ann", me(again, cookie).text(), "after a restart");
             other.get(Sessions.class).logoutAll("ann");
             assertEquals(401, me(again, cookie).status());
@@ -380,7 +380,7 @@ class StoresTest {
                 });
             });
             String said = assertThrows(IllegalStateException.class, () -> new JdbcResetStore(oracle, true)).getMessage();
-            assertTrue(said.contains("JdbcStores works with") && said.endsWith("not with Oracle"), said);
+            assertTrue(said.contains("security.store=database works with") && said.endsWith("not with Oracle"), said);
             assertFalse(said.contains("23"));
         }
     }

@@ -176,6 +176,6 @@ final class Jdbc {
         if (product.contains("mariadb")) return exact + "utf8mb4_nopad_bin";
         if (product.startsWith("mysql")) return exact + "utf8mb4_0900_bin";
         if (product.startsWith("postgresql") || product.startsWith("h2") || product.startsWith("sqlite")) return "";
-        throw new IllegalStateException("security: JdbcStores works with PostgreSQL, MySQL, MariaDB, SQLite and H2, not with " + name);
+        throw new IllegalStateException("security: security.store=database works with PostgreSQL, MySQL, MariaDB, SQLite and H2, not with " + name);
     }
 }

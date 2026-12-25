@@ -1,9 +1,5 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.Config;
-import io.github.b077as.summer.core.Default;
-
 import javax.sql.DataSource;
 import java.time.Duration;
 import java.util.HashMap;
@@ -14,10 +10,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Sessions in a database that every instance shares, so that a login, a logout and a changed user count on all of them.
  * Each authenticated request is one query by primary key: give it a pooled {@link DataSource}.
- *
- * @see JdbcStores
  */
-@Component
 public class JdbcSessionStore implements SessionStore {
     private static final long PURGE_EVERY = 10 * 60_000L;
 
@@ -26,10 +19,10 @@ public class JdbcSessionStore implements SessionStore {
     private final int perUser;
     private final AtomicLong purged = new AtomicLong();
 
-    public JdbcSessionStore(DataSource source, @Config("security.session.lifetime") @Default("12h") Duration lifetime,
-                            @Config("security.session.remember") @Default("30d") Duration remember,
-                            @Config("security.session.max-per-user") @Default("50") int perUser,
-                            @Config("security.jdbc.create-tables") @Default("true") boolean create) {
+    public JdbcSessionStore(DataSource source, Duration lifetime,
+                            Duration remember,
+                            int perUser,
+                            boolean create) {
         this.jdbc = new Jdbc(source);
         this.longest = Math.max(lifetime.toMillis(), remember.toMillis());
         if (perUser < 1) throw new IllegalArgumentException("security.session.max-per-user is at least 1");

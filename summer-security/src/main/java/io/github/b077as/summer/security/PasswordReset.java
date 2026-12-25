@@ -28,7 +28,7 @@ import java.util.concurrent.Semaphore;
  * logs nobody in and leaves a second factor as it was.
  */
 @Controller
-@Use({Security.class, Https.class, Users.class, MemoryResetStore.class})
+@Use({Security.class, Https.class, Users.class, Stores.OfResets.class})
 public class PasswordReset {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
     private static final int MAX_LOGIN = 256;

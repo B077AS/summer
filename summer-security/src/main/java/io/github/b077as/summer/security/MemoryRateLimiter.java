@@ -1,8 +1,5 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.When;
-
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,8 +10,6 @@ import java.util.function.LongSupplier;
  * A token bucket per key in memory, one number each. Past 100,000 keys those nearest to a full bucket are forgotten first,
  * so a flood of new keys does not release a caller who is being refused.
  */
-@Component
-@When(missing = RateLimiter.class)
 public class MemoryRateLimiter implements RateLimiter {
     private static final int LIMIT = 100_000;
 

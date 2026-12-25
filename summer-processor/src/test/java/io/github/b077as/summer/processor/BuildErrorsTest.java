@@ -168,6 +168,26 @@ class BuildErrorsTest {
         }
     }
 
+    /** The recommended way: a class of its own holds the list. */
+    @Test void aClassOfItsOwnHoldsTheList() throws Exception {
+        Path out = dir.resolve("modules");
+        Compile lib = new Compile(dir.resolve("lib")).sources("lib", "@Component public class One { }", "@Component public class Two { }").expectSuccess();
+        for (String app : List.of("@App @Use(Modules.class) public class Main { }", "@App public class Main { }")) {
+            Path to = out.resolve(app.contains("Use") ? "named" : "alone");
+            Compile first = new Compile(to).library(lib).sources("t", app, "@Use(lib.One.class) public class Modules { }").expectSuccess();
+            try (Container c = first.app("t.MainWiring").start()) {
+                assertEquals(1, c.componentCount());
+            }
+            // only the list changes, as an IDE would compile it
+            Files.delete(to.resolve("t/MainWiring.class"));
+            Files.delete(to.resolve("t/MainWiring.java"));
+            Compile second = new Compile(to).library(lib).sources("t", "@Use({lib.One.class, lib.Two.class}) public class Modules { }").expectSuccess();
+            try (Container c = second.app("t.MainWiring").start()) {
+                assertEquals(2, c.componentCount());
+            }
+        }
+    }
+
     @Test void compilingOnlyTheChangedFilesStillWiresEverything() throws Exception {
         Path out = dir.resolve("incremental");
         String main = "@App public class Main { }";

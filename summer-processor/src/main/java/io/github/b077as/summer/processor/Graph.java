@@ -95,6 +95,23 @@ final class Graph {
         if (!failed) sort();
     }
 
+    /** What to say when the application has routes and neither a server nor anything of its own that takes them; or null. */
+    String unserved() {
+        Node router = components.stream().filter(n -> n.kind == Node.Kind.ROUTER && n.site == null).findFirst().orElse(null);
+        if (router == null) return null;
+        TypeElement server = elements.getTypeElement("io.github.b077as.summer.starter.WebServer");
+        if (server != null && !candidates(server.asType()).isEmpty()) return null;
+        for (Node n : components) for (Node.Dep d : n.deps) if (d.resolved.contains(router)) return null;
+        String first = router.controllers.stream().filter(n -> Routes.isEndpoint(n.typeElement)).findFirst().orElseThrow().typeElement.getSimpleName().toString();
+        return "nothing serves the routes of " + first + ": add @Use(ServerModule.class), from summer-starter";
+    }
+
+    /** Whether something of this type is part of the application. */
+    boolean has(String type) {
+        TypeElement t = elements.getTypeElement(type);
+        return t != null && !candidates(t.asType()).isEmpty();
+    }
+
     // ------------------------------------------------------------------ discovery
 
     private void imports(TypeElement from, Set<TypeElement> into) {
@@ -494,8 +511,8 @@ final class Graph {
         AnnotationMirror declared = Annotations.find(app, DATA + "Databases");
         if (declared != null) {
             for (String name : Annotations.strings(declared, "value")) {
-                if (!name.matches("[a-z][a-z0-9]*") || Set.of("url", "user", "password", "pool", "pools", "query", "schema", "changes", "pending", "db").contains(name)) {
-                    error(app, "@Databases: \"" + name + "\" is not a name for a database: lower case letters and digits, and not a db.* property");
+                if (!name.matches("[a-z][a-z0-9]*") || Set.of("url", "user", "password", "pool", "pools", "query", "schema", "changes", "pending", "db", "memory", "database").contains(name)) {
+                    error(app, "@Databases: \"" + name + "\" is not a name for a database: lower case letters and digits, and not a db.* property, memory or database");
                 } else if (!databaseNames.add(name)) {
                     error(app, "@Databases names " + name + " twice");
                 }
@@ -557,13 +574,16 @@ final class Graph {
         List<Node> named = found.stream().filter(x -> x.database != null && (name.equals(x.database) || name.equals(x.database + "Db")
                 || name.equals(x.database + "Pool") || name.equals(x.database + "DataSource"))).toList();
         if (!named.isEmpty()) return new ArrayList<>(named);
-        // for a @Provide method, whose code it is, not what it returns
-        Element written = consumer.kind == Node.Kind.PROVIDE ? consumer.element.getEnclosingElement() : consumer.typeElement;
-        boolean framework = written instanceof TypeElement t && t.getQualifiedName().toString().startsWith("io.github.b077as.summer.");
-        if (framework || Set.of("db", "database", "pool", "dataSource", "source").contains(name)) {
+        if (ofSummer(consumer) || Set.of("db", "database", "pool", "dataSource", "source").contains(name)) {
             return new ArrayList<>(found.stream().filter(x -> x.database == null).toList());
         }
         return found;
+    }
+
+    /** For a {@code @Provide} method, whose code it is, not what it returns. */
+    private static boolean ofSummer(Node consumer) {
+        Element written = consumer.kind == Node.Kind.PROVIDE ? consumer.element.getEnclosingElement() : consumer.typeElement;
+        return written instanceof TypeElement t && t.getQualifiedName().toString().startsWith("io.github.b077as.summer.");
     }
 
     // ------------------------------------------------------------------ routes
@@ -941,6 +961,9 @@ final class Graph {
             chosen = direct.getFirst();
         } else {
             List<Node> named = direct.stream().filter(x -> x.name.contentEquals(p.getSimpleName())).toList();
+            // Summer's own stores ask for a database they may not need: they say so at the start, if they do
+            if (named.size() != 1 && need == Node.Need.OPTIONAL && ofSummer(consumer)
+                    && types.erasure(target).toString().equals("javax.sql.DataSource")) return d;
             if (named.size() != 1) {
                 StringJoiner names = new StringJoiner(", ");
                 direct.forEach(x -> names.add(x.name));

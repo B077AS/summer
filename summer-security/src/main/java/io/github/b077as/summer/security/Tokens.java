@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
  */
 @Component
 @Order(-950)
-@Use({Security.class, Https.class, Users.class, Logins.class, MemoryRefreshStore.class})
+@Use({Security.class, Https.class, Users.class, Logins.class, Stores.OfRefreshTokens.class})
 public class Tokens implements Authenticator, Filter {
     private static final Pattern REFRESH = Pattern.compile("([A-Za-z0-9_-]{22})\\.([A-Za-z0-9_-]{43})");
 

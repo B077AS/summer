@@ -16,7 +16,7 @@ import java.util.Map;
  */
 public final class LogPalette {
     static final Map<String, String> DEFAULTS =
-            Map.of("error", "red", "warn", "yellow", "info", "blue", "debug", "green", "trace", "magenta", "logger", "cyan");
+            Map.of("error", "red", "warn", "yellow", "info", "bright-blue", "debug", "green", "trace", "magenta", "logger", "cyan");
     private static final List<String> COLORS = List.of("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white");
 
     /** The code of each part, empty where there are no colors. Null until the first line. */

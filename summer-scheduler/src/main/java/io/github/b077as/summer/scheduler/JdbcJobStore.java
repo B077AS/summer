@@ -1,9 +1,6 @@
 package io.github.b077as.summer.scheduler;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.CurrentTransaction;
-import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Named;
 
 import javax.sql.DataSource;
@@ -28,10 +25,7 @@ import java.util.stream.IntStream;
 /**
  * Jobs in one table. A write names the version it read, so of all instances that try exactly one succeeds. Times are
  * milliseconds since 1970, by the database's clock.
- *
- * @see JdbcSchedule
  */
-@Component
 public class JdbcJobStore implements JobStore {
     private static final int TIMEOUT_SECONDS = 10;
     private static final int SQLITE_BUSY = 5;
@@ -74,8 +68,8 @@ public class JdbcJobStore implements JobStore {
     private volatile long offset;
     private volatile long checked;
 
-    public JdbcJobStore(DataSource source, @Config("scheduler.jdbc.create-tables") @Default("true") boolean create,
-                        @Config("scheduler.pool") @Default("") String pool) {
+    public JdbcJobStore(DataSource source, boolean create,
+                        String pool) {
         this.given = source;
         this.source = pool.isBlank() ? source : own(source, pool.strip());
         this.joined = null;
@@ -86,7 +80,7 @@ public class JdbcJobStore implements JobStore {
         this.mysql = mariadb || product.startsWith("MySQL");
         this.sqlite = product.startsWith("SQLite");
         if (!mysql && !sqlite && !product.startsWith("PostgreSQL") && !product.startsWith("H2")) {
-            throw new IllegalStateException("scheduler: JdbcSchedule works with PostgreSQL, MySQL, MariaDB, SQLite and H2, not with " + product.lines().findFirst().orElse(""));
+            throw new IllegalStateException("scheduler: scheduler.store=database works with PostgreSQL, MySQL, MariaDB, SQLite and H2, not with " + product.lines().findFirst().orElse(""));
         }
         if (create) {
             create("CREATE TABLE IF NOT EXISTS summer_jobs (name VARCHAR(150) NOT NULL, job_key VARCHAR(200) NOT NULL, due BIGINT, "

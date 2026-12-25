@@ -291,6 +291,6 @@ abstract class DatabaseTests extends JobsTest {
 
     @Test void theMemoryStoreCannotJoinATransaction() {
         UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class, () -> new MemoryJobStore().on(null));
-        assertTrue(e.getMessage().contains("JdbcSchedule"));
+        assertTrue(e.getMessage().contains("scheduler.store=database"));
     }
 }

@@ -59,7 +59,7 @@ class LogTest {
         assertEquals("""
                 ^[31mERROR^[0m ^[36mapp.Notes^[0m - e
                 ^[33mWARN ^[0m ^[36mapp.Notes^[0m - w
-                ^[34mINFO ^[0m ^[36mapp.Notes^[0m - è
+                ^[94mINFO ^[0m ^[36mapp.Notes^[0m - è
                 """, printed());
     }
 

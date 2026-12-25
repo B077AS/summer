@@ -1,16 +1,11 @@
 package io.github.b077as.summer.security;
 
-import io.github.b077as.summer.core.Component;
-import io.github.b077as.summer.core.When;
-
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /** At most {@code PER_USER} logins for one user and {@code LIMIT} in all; past either, the one that ends first goes. */
-@Component
-@When(missing = RefreshStore.class)
 public class MemoryRefreshStore implements RefreshStore {
     static final int LIMIT = 100_000;
     static final int PER_USER = 50;

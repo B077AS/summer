@@ -8,7 +8,7 @@ import io.github.b077as.summer.scheduler.Retry;
 import java.sql.Connection;
 
 /**
- * {@code @Use({Outbox.class, Scheduler.class, JdbcSchedule.class})}: mail that is stored before it is sent, so that neither a
+ * {@code @Use({Outbox.class, Scheduler.class})}, with {@code scheduler.store=database}: mail that is stored before it is sent, so that neither a
  * restart nor a mail server that is away loses it. It is tried seven times over about half an hour, then stays listed as a
  * failed job. In a cluster any instance may send it; a crash just after the server took it sends it a second time.
  */

@@ -61,10 +61,10 @@ class SecondFactorTest {
         if (compiled == null) {
             compiled = new Compile(dir.resolve("app")).sources("t",
                     IMPORTS + "@App @Use({FormLogin.class, TokenLogin.class, BasicAuth.class, Totp.class, PasswordReset.class,"
-                            + " JdbcStores.class, Database.class}) public class Main { }",
+                            + " Database.class}) public class Main { }",
                     IMPORTS + STORE, IMPORTS + API, IMPORTS + MAIL, IMPORTS + DATABASE).expectSuccess();
         }
-        var app = compiled.app("t.MainWiring").property("db.url", TestDb.fresh())
+        var app = compiled.app("t.MainWiring").property("db.url", TestDb.fresh()).property("security.store", "database")
                 .property("security.totp.key", Base64.getEncoder().encodeToString(new byte[32]));
         for (int i = 0; i < properties.length; i += 2) app.property(properties[i], properties[i + 1]);
         return app.start();

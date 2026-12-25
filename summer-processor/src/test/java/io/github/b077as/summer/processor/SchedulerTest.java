@@ -115,10 +115,10 @@ class SchedulerTest {
 
     @Test void inADatabaseWhatWasScheduledAndPausedOutlivesARestart() throws Exception {
         Compile compiled = new Compile(dir.resolve("db")).sources("t",
-                IMPORTS + "@App @Use({Scheduler.class, JdbcSchedule.class, Database.class}) public class Main { }",
+                IMPORTS + "@App @Use({Scheduler.class, Database.class}) public class Main { }",
                 LOG, DATABASE, CENSUS, BATCH, SYNC, ONLY_ON_POSTGRES).expectSuccess();
         String url = "jdbc:h2:mem:app" + System.nanoTime() + ";DB_CLOSE_DELAY=-1";
-        try (Container app = compiled.app("t.MainWiring").property("scheduler.manual", "true").property("db.url", url).start()) {
+        try (Container app = compiled.app("t.MainWiring").property("scheduler.manual", "true").property("db.url", url).property("scheduler.store", "database").start()) {
             Jobs jobs = app.get(Jobs.class);
             assertEquals(List.of("batch.send-due", "census", "sync"), jobs.list().stream().map(JobInfo::name).sorted().toList(),
                     "the other profile's job is not there");
@@ -128,7 +128,7 @@ class SchedulerTest {
             assertEquals("batch", compiled.value(app, "t.Log"), "census paused itself");
             later(app, compiled, "t.Sync", "customer-7");
         }
-        try (Container app = compiled.app("t.MainWiring").property("scheduler.manual", "true").property("db.url", url).start()) {
+        try (Container app = compiled.app("t.MainWiring").property("scheduler.manual", "true").property("db.url", url).property("scheduler.store", "database").start()) {
             Jobs jobs = app.get(Jobs.class);
             assertTrue(jobs.list().stream().filter(j -> j.name().equals("census")).findFirst().orElseThrow().paused());
             jobs.advance(Duration.ofHours(1));

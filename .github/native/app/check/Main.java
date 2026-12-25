@@ -9,7 +9,6 @@ import io.github.b077as.summer.mail.Mail;
 import io.github.b077as.summer.mail.Mailer;
 import io.github.b077as.summer.scheduler.Scheduler;
 import io.github.b077as.summer.security.FormLogin;
-import io.github.b077as.summer.security.JdbcStores;
 import io.github.b077as.summer.security.Passwords;
 import io.github.b077as.summer.security.TokenLogin;
 import io.github.b077as.summer.starter.ServerModule;
@@ -36,7 +35,7 @@ import javax.net.ssl.TrustManagerFactory;
  * reflection or resource hint shows up only when it is used. Arguments: a PKCS12 keystore for localhost, its password.
  */
 @App
-@Use({ServerModule.class, Database.class, FormLogin.class, TokenLogin.class, JdbcStores.class, Scheduler.class, Mailer.class})
+@Use({ServerModule.class, Database.class, FormLogin.class, TokenLogin.class, Scheduler.class, Mailer.class})
 public class Main {
     static final String PASSWORD = "correct horse battery";
     private static int failures;
@@ -56,6 +55,7 @@ public class Main {
                 .property("server.host", "127.0.0.1").property("server.port", "8443")
                 .property("server.tls.keystore", args[0]).property("server.tls.keystore-password", args[1])
                 .property("db.url", "jdbc:h2:mem:check;DB_CLOSE_DELAY=-1").property("db.schema", "apply")
+                .property("security.store", "database").property("scheduler.store", "database")
                 .property("security.jwt.secret", Base64.getEncoder().encodeToString(new byte[48]))
                 .property("mail.folder", mail.toString()).property("mail.from", "Check <check@example.com>")
                 .property("mail.dkim.domain", "example.com").property("mail.dkim.selector", "s1").property("mail.dkim.key", "dkim.pem")

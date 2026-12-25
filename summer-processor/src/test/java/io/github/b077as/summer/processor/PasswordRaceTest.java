@@ -198,9 +198,9 @@ class PasswordRaceTest {
     /** The same for tokens: a login with the old password, before the commit, holds a refresh token that lasts for weeks. */
     @SuppressWarnings("unchecked")
     @Test void aRefreshTokenOfTheOldPasswordDoesNotOutliveTheCommit() throws Exception {
-        for (String stores : new String[] {"", ", JdbcStores.class"}) {
+        for (String stores : new String[] {"memory", "database"}) {
             Compile c = new Compile(dir.resolve("r" + stores.length())).sources("t",
-                    DATA + "@App @Use({Database.class, TokenLogin.class" + stores + "}) public class Main { }",
+                    DATA + "@App @Use({Database.class, TokenLogin.class}) public class Main { }",
                     DATA + "@Component public class Accounts implements UserStore { public record Account(String id, String passwordHash) implements User { }"
                             + " private final Db db; public Accounts(Db db) { this.db = db; }"
                             + " @Start public void fill() { db.sql(\"create table who (id varchar(9) primary key, hash varchar(200))\").update();"
@@ -212,7 +212,7 @@ class PasswordRaceTest {
                             + " public Changes(Db db, Users users, Tokens tokens) { this.db = db; this.users = users; this.tokens = tokens; }"
                             + " @Tx public String apply(Runnable meanwhile) { db.sql(\"update who set hash = :h\").bind(\"h\", Passwords.hash(\"new password\")).update();"
                             + "   users.logoutAll(\"ann\"); String own = tokens.issue(User.of(\"ann\")).refreshToken(); meanwhile.run(); return own; } }").expectSuccess();
-            try (Container app = c.app("t.MainWiring").property("db.url", TestDb.fresh(null)).property("security.jwt.secret", "0123456789abcdef0123456789abcdef").start()) {
+            try (Container app = c.app("t.MainWiring").property("db.url", TestDb.fresh(null)).property("security.store", stores).property("security.jwt.secret", "0123456789abcdef0123456789abcdef").start()) {
                 Handler h = app.get(Handler.class);
                 var tokens = app.get(io.github.b077as.summer.security.Tokens.class);
                 var changes = (java.util.function.Function<Runnable, String>) app.get(c.type("t.Changes"));

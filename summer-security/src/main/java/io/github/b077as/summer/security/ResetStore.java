@@ -2,7 +2,7 @@ package io.github.b077as.summer.security;
 
 import java.util.Optional;
 
-/** The password resets that are under way, one for each user at most. In memory unless {@link JdbcStores} is used. */
+/** The password resets that are under way, one for each user at most. In memory unless {@code security.store=database}. */
 public interface ResetStore {
     /** Replaces the user's earlier one. {@code hash} is of the token: the token itself is never stored. */
     void put(String userId, String hash, long expires);

@@ -19,7 +19,7 @@ public final class TestDb implements DataSource {
 
     /**
      * A database of its own for each call, or the shared real one without our tables. {@code -Dsummer.test.stores=<url>} is any
-     * database, for the tests of what {@code JdbcStores} keeps.
+     * database, for the tests of what {@code security.store=database} keeps.
      */
     public static String fresh() { return fresh(System.getProperty("summer.test.stores", System.getProperty("summer.test.jdbc"))); }
 

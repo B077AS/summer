@@ -8,7 +8,7 @@ import io.github.b077as.summer.core.Use;
  * a {@link SecurityRules} component says otherwise. The application says who is calling with an {@link Authenticator}.
  */
 @Module
-@Use({SecurityGuard.class, SecurityHeaders.class, AuditLog.class, MemoryRateLimiter.class})
+@Use({SecurityGuard.class, SecurityHeaders.class, AuditLog.class, Stores.OfRates.class})
 public class Security {
     private Security() { }
 }

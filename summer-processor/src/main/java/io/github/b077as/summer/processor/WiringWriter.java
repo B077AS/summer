@@ -114,6 +114,7 @@ final class WiringWriter {
                 .append(config)
                 .append("        c.checkConfig();\n");
         for (String call : calls) src.append("        ").append(call).append("(c);\n");
+        if (graph.unserved() != null) src.append("        c.missing(").append(quote(graph.unserved())).append(");\n");
         src.append("    }\n").append(steps).append(methods).append("}\n");
         return src.toString();
     }

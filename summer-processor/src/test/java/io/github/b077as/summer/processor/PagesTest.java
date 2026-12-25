@@ -97,6 +97,17 @@ class PagesTest {
         rejected("Color color", "<td sm-match=\"color\"><b sm-case=\"RED\">r</b></td>", "sm-match misses GREEN");
     }
 
+    @Test void aPageWhoseScriptsNothingServesDoesNotCompile() throws Exception {
+        String view = "import io.github.b077as.summer.pages.View; @View(\"demo\") public record Demo(String name) { }";
+        for (String[] step : new String[][] {{"<script src=\"/summer/pages.js\"></script>", "nothing would serve /summer/pages.js, which templates/demo.html loads: add @Use(Pages.class)"}, {"<p>{name}</p>", null}}) {
+            Compile c = new Compile(dir.resolve("s" + System.nanoTime()));
+            c.resource("templates/demo.html", step[0]);
+            c.sources("t", "@App public class Main { }", view);
+            assertEquals(step[1] == null, c.ok, c.errors());
+            if (step[1] != null) assertTrue(c.errors().contains(step[1]), c.errors());
+        }
+    }
+
     @Test void scriptsGetOnlyWhatTheSampleNames() throws Exception {
         String template = """
                 <script>
