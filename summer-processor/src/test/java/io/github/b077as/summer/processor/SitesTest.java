@@ -74,10 +74,11 @@ class SitesTest {
     @Test void aSiteByHostNameSharesThePort() throws Exception {
         Compile c = compile(APP, HOME, BLOG).expectSuccess();
         try (Container app = c.app("t.MainWiring").property("server.port", "0").property("server.host", "127.0.0.1")
-                .property("server.sites.blog.domain", "blog.example.com").start()) {
+                .property("server.sites.blog.domain", "blog.example.com, blog.localhost").start()) {
             int port = app.get(WebServer.class).port().orElseThrow();
             assertAnswers(get(port, "/", "blog.example.com"), 200, "blog");
             assertAnswers(get(port, "/", "Blog.Example.COM.:" + port), 200, "blog");
+            assertAnswers(get(port, "/", "blog.localhost:" + port), 200, "blog");
             assertAnswers(get(port, "/", "example.com"), 200, "portfolio");
             assertAnswers(get(port, "/", "blog.example.com.evil.test"), 200, "portfolio");
         }
@@ -91,7 +92,7 @@ class SitesTest {
         refused("two routes for", APP, HOME, BLOG, "@Controller(site = \"blog\") public class Other { @Get(\"/\") public String i() { return \"\"; } }");
 
         Compile c = compile(APP, HOME, BLOG).expectSuccess();
-        for (String[] wrong : new String[][] {{"server.enabled", "true"}, {"server.sites.blgo.port", "1"}, {"web.sites.blgo.compression.enabled", "true"}}) {
+        for (String[] wrong : new String[][] {{"server.enabled", "true"}, {"server.sites.blog.domain", "a.example,,b.example"}, {"server.sites.blog.domain", "a.example,A.example"}, {"server.sites.blgo.port", "1"}, {"web.sites.blgo.compression.enabled", "true"}}) {
             var builder = c.app("t.MainWiring").property("server.port", "0").property(wrong[0], wrong[1]);
             assertThrows(Exception.class, () -> builder.start().close(), wrong[0]);
         }

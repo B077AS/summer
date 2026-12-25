@@ -40,7 +40,7 @@ public record ServerSettings(
         Optional<Tls> tls,
         Map<String, Listen> sites) {
 
-    /** {@code server.sites.<name>.*}: where one further site is reached, by a port of its own or by a host name. */
+    /** {@code server.sites.<name>.*}: where one further site is reached, by a port of its own or by a host name, or several: {@code blog.example.com,blog.localhost}. */
     public record Listen(Optional<Integer> port, Optional<String> host, Optional<String> domain) { }
 
     /** {@code server.tls.*}: a keystore, or a PEM certificate chain and private key. */

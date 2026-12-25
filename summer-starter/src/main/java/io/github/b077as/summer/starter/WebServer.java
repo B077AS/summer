@@ -83,7 +83,10 @@ public class WebServer {
                 throw new IllegalStateException("@Site(\"" + name + "\") needs either " + at + "port or " + at + "domain");
             }
             if (domain.isPresent()) {
-                if (domains.put(domainOf(domain.get()), routes) != null) throw new IllegalStateException("two sites answer for " + domain.get());
+                for (String one : domain.get().split(",", -1)) {
+                    if (one.isBlank()) throw new IllegalStateException(at + "domain is a host name, or several with a comma between them");
+                    if (domains.put(domainOf(one), routes) != null) throw new IllegalStateException("two sites answer for " + one.strip());
+                }
             } else {
                 // a test asks for any free port with server.port=0, and means all of them
                 int number = settings.port() == 0 ? 0 : Integer.parseInt(port.get().strip());
