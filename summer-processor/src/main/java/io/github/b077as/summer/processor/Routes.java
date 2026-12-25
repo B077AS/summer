@@ -422,12 +422,16 @@ final class Routes {
 
         String invocation = holder.field + "." + method.getSimpleName() + arguments;
         TypeMirror returns = method.getReturnType();
-        caught.put(thrown.getQualifiedName().toString(), returns);
+        boolean page = returns instanceof DeclaredType d && PageCompiler.viewAnnotation(d.asElement()) != null;
+        if (!page) caught.put(thrown.getQualifiedName().toString(), returns);   // API clients do not get the page
         String statement;
         if (isA(returns, WEB + "HttpError")) {
             statement = "throw " + invocation + ";";
+        } else if (page) {
+            statement = "call.errorPage(thrown);\n            " + PageCompiler.generatedName(graph.env, (TypeElement) ((DeclaredType) returns).asElement())
+                    + ".render(call, " + invocation + ");";
         } else if (!takesResponse) {
-            graph.error(method, "say which status to answer with: return an HttpError such as NotFound, or take Response and set it");
+            graph.error(method, "say which status to answer with: return an HttpError such as NotFound or a @View, or take Response and set it");
             return;
         } else if (returns.getKind() == TypeKind.VOID) {
             statement = invocation + ";";

@@ -34,6 +34,22 @@ public final class Call {
 
     public Response response() { return exchange.response(); }
 
+    /**
+     * For a {@link Catch} method that returns a page: sets the status and headers of {@code thrown}. A client that did not
+     * ask for a page gets the answer it would get without the method, so {@code thrown} is thrown again.
+     */
+    public void errorPage(Exception thrown) throws Exception {
+        response().header("Vary", "Accept, HX-Request");
+        String accept = request().headers().first("Accept");
+        double page = accept == null ? -1 : Accept.quality(accept, "text/html");
+        boolean wanted = page > 0 && page >= Accept.quality(accept, "application/json");
+        if (!wanted && !"true".equals(request().headers().first("HX-Request"))) throw thrown;
+        if (thrown instanceof HttpError e) {
+            response().status(e.status());
+            e.headers().forEach(response()::setHeader);
+        }
+    }
+
     private static <T> T convert(String what, String text, Function<String, T> type) {
         try {
             return type.apply(text);
