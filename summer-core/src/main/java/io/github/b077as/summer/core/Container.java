@@ -358,6 +358,9 @@ public final class Container implements AutoCloseable {
         throw new NoSuchElementException("no component '" + name + "' of type " + type.getName());
     }
 
+    /** Whether there is a component of the type, or several. */
+    public boolean has(Class<?> type) { return !matching(type).isEmpty(); }
+
     private List<Entry> matching(Class<?> type) {
         return entries.stream().filter(e -> e.types().contains(type)).toList();
     }

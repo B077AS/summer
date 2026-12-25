@@ -21,11 +21,14 @@ public final class SummerExtension implements ParameterResolver {
     }
 
     @Override public boolean supportsParameter(ParameterContext parameter, ExtensionContext context) {
-        return parameter.getDeclaringExecutable() instanceof java.lang.reflect.Method;
+        if (!(parameter.getDeclaringExecutable() instanceof java.lang.reflect.Method)) return false;
+        Class<?> type = parameter.getParameter().getType();
+        // what the application does not have is for others: the arguments of a @ParameterizedTest, a TestInfo
+        return type == Container.class || type == TestClient.class || running(context).app().has(type);
     }
 
     @Override public Object resolveParameter(ParameterContext parameter, ExtensionContext context) {
-        Running running = context.getStore(NAMESPACE).computeIfAbsent("app", key -> start(context.getRequiredTestClass()), Running.class);
+        Running running = running(context);
         Class<?> type = parameter.getParameter().getType();
         if (type == Container.class) return running.app();
         if (type == TestClient.class) {
@@ -34,6 +37,10 @@ public final class SummerExtension implements ParameterResolver {
                     : TestClient.to(running.app());
         }
         return running.app().get(type);
+    }
+
+    private static Running running(ExtensionContext context) {
+        return context.getStore(NAMESPACE).computeIfAbsent("app", key -> start(context.getRequiredTestClass()), Running.class);
     }
 
     private static Running start(Class<?> test) {
