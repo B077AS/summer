@@ -230,6 +230,13 @@ final class WiringWriter {
                     }
                 }
             }
+            if (b.database == null) graph.pools.forEach((name, where) -> {
+                TypeElement pool = b.deps.getFirst().resolved.getFirst().typeElement;
+                StringBuilder all = new StringBuilder();
+                for (Node other : graph.ordered) if (pool != null && other.typeElement == pool) all.append(", ").append(other.field);
+                methods.append("        c.onStart(").append(quote(b.name)).append(", () -> ").append(Rows.PACKAGE).append("Pool.named(")
+                        .append(quote(name)).append(", ").append(quote(where)).append(all).append("));\n");
+            });
             methods.append("        c.onStart(").append(quote(b.name)).append(", component::ready);\n");
         }
         String suffix = b.site == null ? "" : "_" + b.site;

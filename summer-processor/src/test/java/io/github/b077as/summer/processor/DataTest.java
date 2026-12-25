@@ -142,9 +142,18 @@ class DataTest {
         assertTrue(c.errors().contains("a @Row cannot read thread"), c.errors());
     }
 
+    @Test void aDatabaseThatIsNotSupportedStopsTheStart() {
+        for (String url : List.of("jdbc:oracle:thin:scott/tiger@//db/x", "jdbc:sqlserver://db;password=tiger", "jdbc:p6spy:h2:mem:x", "postgresql://u:tiger@db/x",
+                "jdbc:db2:x\ntiger", "x\ntiger", "jdbc:tiger", " jdbc:h2:tiger")) {
+            String said = assertThrows(IllegalArgumentException.class, () -> Pool.of(url, "", "", 1)).getMessage();
+            assertTrue(said.startsWith("db.url: Summer works with PostgreSQL, MySQL, MariaDB, SQLite and H2") && !said.contains("tiger"), said);
+        }
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Pool.of("jdbc:oracle:thin:@x", "", "", 1)).getMessage().endsWith("not with jdbc:oracle"));
+    }
+
     @Test void thePoolIsBoundedAndHandsBackCleanConnections() throws Exception {
         String url = url("h2");
-        try (Pool pool = new Pool(url, "", "", 2, java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(1))) {
+        try (Pool pool = new Pool(url, "", "", 2, java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(1), java.util.Map.of())) {
             Connection first = pool.getConnection();
             Connection second = pool.getConnection();
             assertThrows(java.sql.SQLTransientConnectionException.class, pool::getConnection);
@@ -168,7 +177,7 @@ class DataTest {
 
     /** The next request would have worked in another tenant's schema. */
     @Test void whatOneCallerSetsTheNextDoesNotInherit() throws Exception {
-        try (Pool pool = new Pool(url("h2"), "", "", 1, java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(1));
+        try (Pool pool = new Pool(url("h2"), "", "", 1, java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(1), java.util.Map.of());
              Connection keeps = java.sql.DriverManager.getConnection(url("h2"))) {
             String usual;
             try (Connection first = pool.getConnection()) {

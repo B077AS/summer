@@ -12,4 +12,11 @@ public @interface Tx {
      * whole seconds, rounded up. It holds for everything called from the method, except another {@code @Tx} with its own.
      */
     String timeout() default "";
+
+    /**
+     * Whose connections it uses: {@code "documents"} is the pool of {@code db.pools.documents=100}. What needs many of them, or must
+     * always get one, then neither takes them from the rest nor waits for it. It holds for everything called from the method. One that
+     * joins a transaction already running stays on the connection of that one.
+     */
+    String pool() default "";
 }

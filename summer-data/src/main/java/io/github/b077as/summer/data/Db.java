@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -625,6 +626,27 @@ public class Db {
     private ResultSet begun(PreparedStatement s) throws SQLException {
         try (var _ = limited(s)) {
             return s.executeQuery();
+        }
+    }
+
+    /**
+     * What runs in {@code work} takes its connections from the pool of {@code db.pools.<name>}, on this thread. It begins no transaction;
+     * those inside may be several: {@code db.on("documents", () -> { prepare(); send(); finish(); })}.
+     */
+    public void on(String pool, Transaction.Work work) {
+        on(pool, () -> {
+            work.run();
+            return null;
+        });
+    }
+
+    /** The same for work that returns a value. */
+    public <T> T on(String pool, Callable<T> work) {
+        this.pool.known(pool);
+        try {
+            return ScopedValue.where(Pool.NAME, pool).<T, Exception>call(work::call);
+        } catch (Exception e) {
+            throw Transaction.<RuntimeException>unchecked(e);
         }
     }
 

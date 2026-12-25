@@ -36,7 +36,7 @@ public class JdbcSessionStore implements SessionStore {
         this.perUser = perUser;
         if (create) {
             jdbc.create("summer_sessions", "id VARCHAR(64) NOT NULL PRIMARY KEY, user_id VARCHAR(255) NOT NULL, "
-                    + "created BIGINT NOT NULL, used BIGINT NOT NULL, remembered INT NOT NULL");
+                    + "created BIGINT NOT NULL, used BIGINT NOT NULL, remembered INT NOT NULL", "user_id");
             jdbc.create("summer_user_versions", "user_id VARCHAR(255) NOT NULL PRIMARY KEY, version BIGINT NOT NULL");
         }
     }

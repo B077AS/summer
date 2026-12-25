@@ -17,9 +17,13 @@ public final class TestDb implements DataSource {
 
     private TestDb(String url) { this.url = url; }
 
-    /** A database of its own for each name, or the shared real one with our tables emptied. */
-    public static String fresh() {
-        String real = System.getProperty("summer.test.jdbc");
+    /**
+     * A database of its own for each call, or the shared real one without our tables. {@code -Dsummer.test.stores=<url>} is any
+     * database, for the tests of what {@code JdbcStores} keeps.
+     */
+    public static String fresh() { return fresh(System.getProperty("summer.test.stores", System.getProperty("summer.test.jdbc"))); }
+
+    static String fresh(String real) {
         if (real == null) return "jdbc:h2:mem:t" + System.nanoTime() + ";DB_CLOSE_DELAY=-1";
         try (Connection c = DriverManager.getConnection(real)) {
             for (String table : new String[]{"sessions", "user_versions", "login_counts", "devices", "refresh", "limits", "rates", "factors", "recovery", "resets"}) {

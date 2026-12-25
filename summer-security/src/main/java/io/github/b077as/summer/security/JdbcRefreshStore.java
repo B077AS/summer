@@ -25,7 +25,7 @@ public class JdbcRefreshStore implements RefreshStore {
         this.jdbc = new Jdbc(source);
         if (create) {
             jdbc.create("summer_refresh", "id VARCHAR(64) NOT NULL PRIMARY KEY, user_id VARCHAR(255) NOT NULL, "
-                    + "hash VARCHAR(64) NOT NULL, expires BIGINT NOT NULL");
+                    + "hash VARCHAR(64) NOT NULL, expires BIGINT NOT NULL", "user_id");
         }
     }
 

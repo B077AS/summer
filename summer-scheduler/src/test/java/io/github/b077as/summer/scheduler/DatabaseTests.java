@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 abstract class DatabaseTests extends JobsTest {
-    private String url;
+    String url;
 
     /** An empty database. */
     protected abstract String url();
@@ -158,6 +158,16 @@ abstract class DatabaseTests extends JobsTest {
         manual(store(), r -> r.oneShot("close", Closure.class, JobOptions.NONE, probe));
         for (String key : new String[] {"a", "A", "a ", "à", "ß", "ss", "\ud83d\ude00", "\ud83d\ude01"}) {
             assertTrue(probe.now(key, new Closure(key, 1)), "'" + key + "'");
+        }
+    }
+
+    /** Ours is 10 s. On H2 it is the connection's, and would have cut off the application's long queries. */
+    @Test void theApplicationsQueriesDoNotGetOurTimeLimit() throws SQLException {
+        JobStore store = store();
+        assertTrue(store.insert(new JobRow("n", "k", null, null, null, false, false, null, null, 0, 0, 0, null, null, null, null)));
+        assertEquals(1, store.rows("n").size());
+        try (Connection c = new TestDb(url).getConnection(); Statement s = c.createStatement()) {
+            assertEquals(0, s.getQueryTimeout());
         }
     }
 

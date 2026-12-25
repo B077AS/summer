@@ -29,6 +29,8 @@ public final class Transaction {
     private static final class Context {
         final boolean readOnly;
         final Thread owner = Thread.currentThread();
+        /** What {@link Pool#NAME} was at its start: one that joins does not move it. */
+        final String pool = Pool.NAME.isBound() ? Pool.NAME.get() : null;
         final Map<Pool, Connection> connections = new LinkedHashMap<>(2);
         final List<Runnable> afterCommit = new ArrayList<>(0);
         final List<Runnable> undo = new ArrayList<>(0);
@@ -77,6 +79,11 @@ public final class Transaction {
     public static <T> T call(boolean readOnly, Duration timeout, Callable<T> work) {
         if (timeout.isNegative()) throw new IllegalArgumentException("a time limit is not negative");
         return ScopedValue.where(LIMIT, Db.seconds(timeout)).call(() -> call(readOnly, work));
+    }
+
+    /** For generated code: as the others, on the connections of a pool of {@code db.pools}. {@code timeout} may be null. */
+    public static <T> T call(boolean readOnly, Duration timeout, String pool, Callable<T> work) {
+        return ScopedValue.where(Pool.NAME, pool).call(() -> timeout == null ? call(readOnly, work) : call(readOnly, timeout, work));
     }
 
     /** What {@code @Tx(timeout)} says here, in seconds, or null. */
@@ -183,7 +190,7 @@ public final class Transaction {
             if (writes) pool.lockWriter();      // before taking a connection, so that waiting holds none
             boolean ready = false;
             try {
-                c = pool.getConnection();
+                c = pool.connection(context.pool);
                 if (pool.sqlite()) {
                     // said here: the driver would begin again after its commit, taking the lock a second time
                     execute(c, context.readOnly ? "begin" : "begin immediate");
@@ -213,5 +220,5 @@ public final class Transaction {
     }
 
     @SuppressWarnings("unchecked")
-    private static <E extends Throwable> E unchecked(Throwable e) throws E { throw (E) e; }
+    static <E extends Throwable> E unchecked(Throwable e) throws E { throw (E) e; }
 }

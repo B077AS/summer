@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -195,6 +196,9 @@ final class Graph {
         return b;
     }
 
+    /** The names in {@code @Tx(pool)}, and where one is. */
+    final Map<String, String> pools = new LinkedHashMap<>();
+
     private void transactional(Node b, TypeElement t) {
         List<ExecutableElement> methods = TxSubclass.methods(env, t);
         if (methods.isEmpty()) return;
@@ -211,6 +215,10 @@ final class Graph {
                 error(m, "a @Tx method inherited from another package must be public");
             }
             if (m.getThrownTypes().stream().anyMatch(x -> x.toString().equals("java.lang.Throwable"))) error(m, "a @Tx method cannot throw Throwable");
+        }
+        for (ExecutableElement m : methods) {
+            String pool = TxSubclass.pool(m);
+            if (!pool.isEmpty()) pools.putIfAbsent(pool, t.getQualifiedName() + "." + m.getSimpleName() + ", @Tx(pool)");
         }
         b.transactional.addAll(methods);
     }
@@ -457,7 +465,7 @@ final class Graph {
         AnnotationMirror declared = Annotations.find(app, DATA + "Databases");
         if (declared != null) {
             for (String name : Annotations.strings(declared, "value")) {
-                if (!name.matches("[a-z][a-z0-9]*") || Set.of("url", "user", "password", "pool", "schema", "changes", "pending", "db").contains(name)) {
+                if (!name.matches("[a-z][a-z0-9]*") || Set.of("url", "user", "password", "pool", "pools", "query", "schema", "changes", "pending", "db").contains(name)) {
                     error(app, "@Databases: \"" + name + "\" is not a name for a database: lower case letters and digits, and not a db.* property");
                 } else if (!databaseNames.add(name)) {
                     error(app, "@Databases names " + name + " twice");

@@ -21,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 /**
  * Jobs in one table. A write names the version it read, so of all instances that try exactly one succeeds. Times are
@@ -31,6 +32,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Component
 public class JdbcJobStore implements JobStore {
     private static final int TIMEOUT_SECONDS = 10;
+    private static final int SQLITE_BUSY = 5;
+    private static final String BUSY = "scheduler: SQLite has one writer at a time, and another transaction has the file. If it is the one this "
+            + "is called from, a job scheduled in it waits for itself: use with(connection), before the transaction reads anything, or schedule after the commit";
     private static final long CLOCK_CHECK_NANOS = 30_000_000_000L;
     private static final long CLOCK_RETRY_NANOS = 5_000_000_000L;
     private static final long CLOCK_DOUBT_MILLIS = 20;
@@ -52,6 +56,8 @@ public class JdbcJobStore implements JobStore {
     private final Connection joined;
     private final AtomicBoolean checking = new AtomicBoolean();
     private final boolean mysql;
+    /** A file on this machine: its clock is ours, and it has one writer at a time instead of locks on rows. */
+    private final boolean sqlite;
     /** In a transaction of the caller's: something was written that it cannot see, so read what is there now. */
     private boolean current;
     private volatile long offset;
@@ -63,6 +69,10 @@ public class JdbcJobStore implements JobStore {
         String product = with(connection -> connection.getMetaData().getDatabaseProductName() + " " + connection.getMetaData().getDatabaseProductVersion());
         boolean mariadb = product.toLowerCase(Locale.ROOT).contains("mariadb");   // MySQL's driver calls it MySQL, with this in the version
         this.mysql = mariadb || product.startsWith("MySQL");
+        this.sqlite = product.startsWith("SQLite");
+        if (!mysql && !sqlite && !product.startsWith("PostgreSQL") && !product.startsWith("H2")) {
+            throw new IllegalStateException("scheduler: JdbcSchedule works with PostgreSQL, MySQL, MariaDB, SQLite and H2, not with " + product.lines().findFirst().orElse(""));
+        }
         if (create) {
             create("CREATE TABLE IF NOT EXISTS summer_jobs (name VARCHAR(150) NOT NULL, job_key VARCHAR(200) NOT NULL, due BIGINT, "
                     + "schedule VARCHAR(500), data " + (mysql ? "LONGTEXT" : "VARCHAR") + ", paused BOOLEAN NOT NULL, requested BOOLEAN NOT NULL, "
@@ -84,6 +94,7 @@ public class JdbcJobStore implements JobStore {
         this.source = from.source;
         this.joined = joined;
         this.mysql = from.mysql;
+        this.sqlite = from.sqlite;
         this.offset = from.offset;
         this.checked = from.checked;
     }
@@ -106,6 +117,10 @@ public class JdbcJobStore implements JobStore {
 
     /** How far the database's clock is from ours. Asked now and then, not on every call. */
     private void readClock() {
+        if (sqlite) {
+            checked = System.nanoTime();
+            return;
+        }
         offset = with(connection -> {
             long best = Long.MAX_VALUE;
             long difference = 0;
@@ -113,7 +128,7 @@ public class JdbcJobStore implements JobStore {
             for (int i = 0; i < 3 && best > CLOCK_DOUBT_MILLIS; i++) {
                 long before = System.currentTimeMillis();
                 long started = System.nanoTime();
-                try (PreparedStatement statement = prepare(connection, mysql ? MYSQL_CLOCK : "SELECT CURRENT_TIMESTAMP"); ResultSet rows = statement.executeQuery()) {
+                try (PreparedStatement statement = prepare(connection, mysql ? MYSQL_CLOCK : "SELECT CURRENT_TIMESTAMP"); var _ = limited(statement); ResultSet rows = statement.executeQuery()) {
                     rows.next();
                     long took = (System.nanoTime() - started) / 1_000_000;
                     if (took >= best) continue;
@@ -129,10 +144,12 @@ public class JdbcJobStore implements JobStore {
 
     /**
      * In a transaction of the caller's on MySQL, whose default isolation shows the rows as they were when it began, a row that
-     * is there is read again as it is now: a job that has ended since must not count as waiting.
+     * is there is read again as it is now: a job that has ended since must not count as waiting. On SQLite the lock is taken
+     * before reading: a transaction that has read and then wants to write is refused at once if somebody else is writing.
      */
     @Override public Optional<JobRow> read(String name, String key) {
         String one = "name = ? AND job_key = ?";
+        if (joined != null && sqlite) with(connection -> update(connection, "UPDATE summer_jobs SET version = version WHERE 1 = 0"));
         if (joined == null || !mysql) return select(one, 0, name, key).stream().findFirst();
         if (!current && select(one, 0, name, key).isEmpty()) return Optional.empty();
         return select(one + " FOR UPDATE", 0, name, key).stream().findFirst();
@@ -151,13 +168,18 @@ public class JdbcJobStore implements JobStore {
                 return true;
             } catch (SQLException e) {
                 if (before != null) connection.rollback(before);
-                if (e.getSQLState() != null && e.getSQLState().startsWith("23")) {
+                if (duplicate(e)) {
                     current = true;
                     return false;
                 }
                 throw e;
             }
         });
+    }
+
+    /** SQLite's driver gives no state, only words. */
+    private static boolean duplicate(SQLException e) {
+        return e.getSQLState() != null ? e.getSQLState().startsWith("23") : e.getMessage() != null && e.getMessage().contains("UNIQUE constraint failed");
     }
 
     @Override public boolean replace(JobRow row) { return write(REPLACE, values(row)); }
@@ -170,7 +192,8 @@ public class JdbcJobStore implements JobStore {
 
     /**
      * One transaction. It first locks the rows that nobody else has locked, so it never waits: not for another instance that
-     * claims the same rows, nor for an application's transaction that has rescheduled one of them and is still open.
+     * claims the same rows, nor for an application's transaction that has rescheduled one of them and is still open. On SQLite it waits for whoever is
+     * writing, as every write does.
      */
     @Override public boolean[] replaceAll(List<JobRow> rows) {
         if (rows.isEmpty()) return new boolean[0];
@@ -182,9 +205,10 @@ public class JdbcJobStore implements JobStore {
             if (mysql) connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             connection.setAutoCommit(false);
             try {
-                List<Integer> ours = lockFree(connection, rows);
+                // SQLite: the first update takes the only lock there is
+                List<Integer> ours = sqlite ? IntStream.range(0, rows.size()).boxed().toList() : lockFree(connection, rows);
                 if (!ours.isEmpty()) {
-                    try (PreparedStatement statement = prepare(connection, REPLACE)) {
+                    try (PreparedStatement statement = prepare(connection, REPLACE); var _ = limited(statement)) {
                         for (int i : ours) {
                             set(statement, values(rows.get(i)));
                             statement.addBatch();
@@ -222,7 +246,7 @@ public class JdbcJobStore implements JobStore {
         String one = "(name = ? AND job_key = ? AND version = ?)";
         String sql = "SELECT name, job_key FROM summer_jobs WHERE " + one + (" OR " + one).repeat(rows.size() - 1) + " FOR UPDATE SKIP LOCKED";
         List<Integer> out = new ArrayList<>();
-        try (PreparedStatement statement = prepare(connection, sql, values.toArray()); ResultSet found = statement.executeQuery()) {
+        try (PreparedStatement statement = prepare(connection, sql, values.toArray()); var _ = limited(statement); ResultSet found = statement.executeQuery()) {
             while (found.next()) out.add(places.get(List.of(found.getString(1), found.getString(2))));
         }
         return out;
@@ -273,7 +297,7 @@ public class JdbcJobStore implements JobStore {
                 + " AND due > ? AND (owner IS NULL OR lease_until <= ?) UNION ALL "
                 + "SELECT MIN(lease_until) AS moment FROM summer_jobs WHERE name IN " + marks(names) + " AND lease_until > ? AND due IS NOT NULL) times";
         return with(connection -> {
-            try (PreparedStatement statement = prepare(connection, sql, values.toArray()); ResultSet rows = statement.executeQuery()) {
+            try (PreparedStatement statement = prepare(connection, sql, values.toArray()); var _ = limited(statement); ResultSet rows = statement.executeQuery()) {
                 rows.next();
                 return Optional.ofNullable(instant(rows, 1));
             }
@@ -291,7 +315,7 @@ public class JdbcJobStore implements JobStore {
     private List<JobRow> select(String where, int limit, Object... values) {
         return with(connection -> {
             try (PreparedStatement statement = prepare(connection, "SELECT " + COLUMNS + " FROM summer_jobs WHERE " + where
-                    + (limit > 0 ? " LIMIT " + limit : ""), values)) {
+                    + (limit > 0 ? " LIMIT " + limit : ""), values); var _ = limited(statement)) {
                 try (ResultSet rows = statement.executeQuery()) {
                     List<JobRow> out = new ArrayList<>();
                     while (rows.next()) {
@@ -313,6 +337,7 @@ public class JdbcJobStore implements JobStore {
                 return work.run(connection);
             }
         } catch (SQLException e) {
+            if (sqlite && (e.getErrorCode() & 0xff) == SQLITE_BUSY) throw new IllegalStateException(BUSY, e);
             throw new IllegalStateException("scheduler: the database failed", e);
         }
     }
@@ -323,7 +348,7 @@ public class JdbcJobStore implements JobStore {
             try (Statement statement = connection.createStatement()) {
                 statement.execute(sql);
             } catch (SQLException e) {
-                try (PreparedStatement check = prepare(connection, "SELECT 1 FROM summer_jobs WHERE 1 = 0")) {
+                try (PreparedStatement check = prepare(connection, "SELECT 1 FROM summer_jobs WHERE 1 = 0"); var _ = limited(check)) {
                     check.executeQuery().close();   // throws if it is not there
                 }
             }
@@ -347,7 +372,7 @@ public class JdbcJobStore implements JobStore {
     }
 
     private static boolean hasPlanned(Connection connection) {
-        try (PreparedStatement check = prepare(connection, "SELECT planned FROM summer_jobs WHERE 1 = 0")) {
+        try (PreparedStatement check = prepare(connection, "SELECT planned FROM summer_jobs WHERE 1 = 0"); var _ = limited(check)) {
             check.executeQuery().close();
             return true;
         } catch (SQLException e) {
@@ -356,14 +381,24 @@ public class JdbcJobStore implements JobStore {
     }
 
     private static int update(Connection connection, String sql, Object... values) throws SQLException {
-        try (PreparedStatement statement = prepare(connection, sql, values)) {
+        try (PreparedStatement statement = prepare(connection, sql, values); var _ = limited(statement)) {
             return statement.executeUpdate();
         }
     }
 
+    private interface Limited extends AutoCloseable {
+        @Override void close() throws SQLException;
+    }
+
+    /** Until closed: H2 has one limit for the whole connection, and the application's queries come after ours on it. */
+    private static Limited limited(Statement statement) throws SQLException {
+        int before = statement.getQueryTimeout();
+        statement.setQueryTimeout(TIMEOUT_SECONDS);
+        return () -> statement.setQueryTimeout(before);
+    }
+
     private static PreparedStatement prepare(Connection connection, String sql, Object... values) throws SQLException {
         PreparedStatement statement = connection.prepareStatement(sql);
-        statement.setQueryTimeout(TIMEOUT_SECONDS);
         set(statement, values);
         return statement;
     }

@@ -463,7 +463,7 @@ class DataPromisesTest {
     }
 
     @Test void aLongTransactionDoesNotCollectItsStatements() throws Exception {
-        try (Pool pool = new Pool(url("h2", dir), "", "", 1, Duration.ofSeconds(1), Duration.ofMinutes(1)); Connection c = pool.getConnection()) {
+        try (Pool pool = new Pool(url("h2", dir), "", "", 1, Duration.ofSeconds(1), Duration.ofMinutes(1), java.util.Map.of()); Connection c = pool.getConnection()) {
             for (int i = 0; i < 5000; i++) c.prepareStatement("select 1").close();
             var kept = c.getClass().getDeclaredField("statements");
             kept.setAccessible(true);

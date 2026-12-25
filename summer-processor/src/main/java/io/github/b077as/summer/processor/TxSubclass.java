@@ -62,12 +62,21 @@ final class TxSubclass {
             boolean nothing = as.getReturnType().getKind() == TypeKind.VOID;
             out.append("\n    @Override ").append(m.getModifiers().contains(Modifier.PUBLIC) ? "public " : m.getModifiers().contains(Modifier.PROTECTED) ? "protected " : "")
                     .append(name.apply(as.getReturnType())).append(' ').append(m.getSimpleName()).append(declared).append(thrown(m.getThrownTypes(), name))
-                    .append(" {\n        ").append(nothing ? "" : "return ").append(Rows.PACKAGE).append("Transaction.call(").append(readOnly).append(timeout(graph, m)).append(", () -> {\n            ")
+                    .append(" {\n        ").append(nothing ? "" : "return ").append(Rows.PACKAGE).append("Transaction.call(").append(readOnly).append(limits(graph, m)).append(", () -> {\n            ")
                     .append(nothing ? "" : "return ").append("super.").append(m.getSimpleName()).append(passed).append(";\n")
                     .append(nothing ? "            return null;\n" : "").append("        });\n    }\n");
         }
         out.append("}\n");
         Entities.source(env, qualified, out.toString(), type);
+    }
+
+    static String pool(ExecutableElement m) { return Annotations.value(Annotations.find(m, TX), "pool") instanceof String name ? name : ""; }
+
+    private static String limits(Graph graph, ExecutableElement m) {
+        String timeout = timeout(graph, m);
+        String pool = pool(m);
+        if (pool.isEmpty()) return timeout;
+        return (timeout.isEmpty() ? ", null" : timeout) + ", " + graph.env.getElementUtils().getConstantExpression(pool);
     }
 
     private static String timeout(Graph graph, ExecutableElement m) {
