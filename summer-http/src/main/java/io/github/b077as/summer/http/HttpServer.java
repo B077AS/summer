@@ -97,7 +97,7 @@ public final class HttpServer implements AutoCloseable {
         }
         sweeper = Thread.ofPlatform().name("summer-http-sweeper").daemon(true).start(this::sweepLoop);
         acceptor = Thread.ofPlatform().name("summer-http-accept").daemon(true).start(this::acceptLoop);
-        LOG.log(System.Logger.Level.INFO, "summer-http listening on port {0} ({1} loops{2}{3})", port(), loops.length, tls != null ? ", TLS enabled, plaintext " + cfg.plaintext : "", cfg.proxyTrusted != null ? ", PROXY protocol required" : "");
+        LOG.log(System.Logger.Level.INFO, "summer-http listening on port {0} ({1} loops{2}{3})", String.valueOf(port()), loops.length, tls != null ? ", TLS enabled, plaintext " + cfg.plaintext : "", cfg.proxyTrusted != null ? ", PROXY protocol required" : "");
     }
 
     public static HttpServer start(ServerConfig config, Handler handler) throws IOException {
