@@ -118,11 +118,15 @@ Put a load balancer in front, and what they have to share into the database:
 ```properties
 security.store=database
 scheduler.store=database
+events.store=database
 ```
 
-Now a login counts on all of them, a limit is counted together, and each job runs on one of them. The tables are made by themselves.
+Now a login counts on all of them, a limit is counted together, each job runs on one of them, and an event that is [`@Shared`](../reference/core-annotations.md#shared) reaches
+all of them. The tables are made by themselves.
 
-What stays on each server alone: WebSocket connections, and everything that you keep in a field.
+A WebSocket is connected to one server. To reach the clients of the others too, [publish a shared event](../web/live-updates.md#several-servers).
+
+What stays on each server alone is everything that you keep in a field.
 
 ## Limits
 

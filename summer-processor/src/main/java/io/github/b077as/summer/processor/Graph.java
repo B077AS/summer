@@ -8,6 +8,7 @@ import io.github.b077as.summer.scheduler.Job;
 import io.github.b077as.summer.core.Order;
 import io.github.b077as.summer.core.PerRequest;
 import io.github.b077as.summer.core.Provide;
+import io.github.b077as.summer.core.Shared;
 import io.github.b077as.summer.core.Start;
 import io.github.b077as.summer.core.Stop;
 import io.github.b077as.summer.core.Use;
@@ -61,6 +62,8 @@ final class Graph {
     private final Map<TypeElement, Node> configNodes = new HashMap<>();
     /** Types beside the components that the wiring is written from: it is out of date when one changes. */
     final Set<TypeElement> read = new LinkedHashSet<>();
+    /** The events that go to the other servers too. */
+    final Set<TypeElement> shared = new LinkedHashSet<>();
     private boolean failed;
 
     Graph(ProcessingEnvironment env, TypeElement app) {
@@ -489,6 +492,26 @@ final class Graph {
             if (!e.getModifiers().contains(Modifier.PUBLIC) && !samePackage(e)) return false;
         }
         return true;
+    }
+
+    /** Collects the {@code @Shared} events: those among {@code own}, the application's types, and those of libraries that are listened to. */
+    void shared(List<TypeElement> own) {
+        List<ExecutableElement> listeners = ordered.stream().flatMap(n -> n.listeners.stream()).toList();
+        for (TypeElement t : own) {
+            if (t.getAnnotation(Shared.class) == null || t.getModifiers().contains(Modifier.ABSTRACT) || !t.getTypeParameters().isEmpty()) continue;
+            if (listeners.stream().noneMatch(m -> types.isAssignable(t.asType(), m.getParameters().getFirst().asType()))) {
+                error(t, "@Shared would do nothing: no @On method takes a " + t.getSimpleName());
+            } else if (visible(t, t)) {
+                shared.add(t);
+            }
+        }
+        for (ExecutableElement m : listeners) {
+            TypeElement event = (TypeElement) ((DeclaredType) m.getParameters().getFirst().asType()).asElement();
+            if (event.getAnnotation(Shared.class) != null) shared.add(event);
+        }
+        if (!shared.isEmpty() && elements.getTypeElement("io.github.b077as.json.Json77") == null) {
+            error(shared.iterator().next(), "@Shared needs json77, which comes with summer-web (with modules: requires io.github.b077as.json)");
+        }
     }
 
     private boolean visible(TypeElement t, Element at) {

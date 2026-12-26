@@ -7,6 +7,7 @@ import io.github.b077as.summer.core.HealthCheck;
 import io.github.b077as.summer.core.Measured;
 import io.github.b077as.summer.core.Metrics;
 import io.github.b077as.summer.core.Named;
+import io.github.b077as.summer.core.Signals;
 import io.github.b077as.summer.core.Stop;
 
 import javax.sql.DataSource;
@@ -14,6 +15,7 @@ import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.SQLTransientConnectionException;
@@ -30,6 +32,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 /**
@@ -38,7 +41,7 @@ import java.util.logging.Logger;
  * network timeout or the like was set is not used again. What SQL itself sets ({@code set search_path}) is not noticed.
  */
 @Component
-public final class Pool implements DataSource, Named<DataSource>, HealthCheck, Measured, AutoCloseable {
+public final class Pool implements DataSource, Named<DataSource>, HealthCheck, Measured, Signals, AutoCloseable {
     private static final System.Logger LOG = System.getLogger(Pool.class.getName());
     /** Idle longer than this, a connection is asked whether it still works before it is handed out. */
     private static final long CHECK_AFTER = TimeUnit.SECONDS.toNanos(2);
@@ -269,6 +272,26 @@ public final class Pool implements DataSource, Named<DataSource>, HealthCheck, M
             }
         }
         return opened;
+    }
+
+    /** On PostgreSQL, on a connection beside those of the pool. */
+    @Override public boolean listen(String channel, Runnable ready, Consumer<String> heard) throws SQLException {
+        if (!url.startsWith("jdbc:postgresql:")) return false;
+        Connection own = connect();
+        try {
+            PostgresSignals.listen(own, channel, ready, heard);
+        } finally {
+            discard(own);
+        }
+        return true;
+    }
+
+    @Override public void signal(String channel, String text) throws SQLException {
+        try (Connection connection = getConnection(); PreparedStatement statement = connection.prepareStatement("SELECT pg_notify(?, ?)")) {
+            statement.setString(1, channel);
+            statement.setString(2, text);
+            statement.execute();
+        }
     }
 
     void giveBack(PooledConnection lent, List<Statement> statements) {

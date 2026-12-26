@@ -13,6 +13,8 @@
     <description>A connection pool, plain SQL and rows mapped by generated code. The application brings the JDBC driver.</description>
 
     <dependencies>
+        <!-- only for being told of shared events by PostgreSQL, if the application has its driver -->
+        <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.8</version><scope>provided</scope><optional>true</optional></dependency>
         <!-- only for the annotation that says how One and Many look in JSON -->
         <dependency><groupId>io.github.b077as</groupId><artifactId>json77</artifactId><version>${json77.version}</version><optional>true</optional></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-core</artifactId><version>${project.version}</version></dependency>

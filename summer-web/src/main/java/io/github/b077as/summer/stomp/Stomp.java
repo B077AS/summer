@@ -1,6 +1,11 @@
 package io.github.b077as.summer.stomp;
 
 import io.github.b077as.json.Json77;
+import io.github.b077as.summer.core.ConfigException;
+import io.github.b077as.summer.core.Container;
+import io.github.b077as.summer.core.CurrentTransaction;
+import io.github.b077as.summer.core.Events;
+import io.github.b077as.summer.core.Settings;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.WebSocket;
@@ -22,6 +27,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * A small STOMP 1.2 broker on {@code /stomp}. Clients follow destinations under {@code /topic/}, which only the server
  * publishes to, and send to the destinations that have a {@link Topic} method. To use another path or to allow other web
  * origins, extend it: {@code @Socket("/ws") public class Ws extends Stomp}.
+ * <p>
+ * With {@code stomp.shared=true} and {@code events.store=database}, what is sent reaches the clients of the application's other servers too.
  * <p>
  * Transactions, acknowledgements and STOMP heartbeats are not offered; the WebSocket's own pings keep connections honest.
  */
@@ -63,9 +70,23 @@ public class Stomp implements SocketHandler {
     private final Map<String, Map<WebSocket, List<String>>> topics = new ConcurrentHashMap<>();
     private final AtomicLong messages = new AtomicLong();
     private Subscriptions allowed = destination -> { };
+    /** Null unless {@code stomp.shared}. */
+    private final Events.Relay others;
 
     public Stomp(Optional<JsonCodec> codec) {
         this.json = codec.orElseGet(Stomp::json77);
+        this.others = Container.current(Settings.class).filter(Stomp::shared)
+                .flatMap(s -> Container.current(Events.class)).map(events -> events.relay("summer.stomp." + getClass().getName(), this::arrived)).orElse(null);
+    }
+
+    private static boolean shared(Settings settings) {
+        String shared = settings.get("stomp.shared", "false").strip();
+        if (shared.equals("false")) return false;
+        if (!shared.equals("true")) throw new ConfigException(List.of("stomp.shared: true or false"));
+        if (settings.get("events.store", "memory").strip().equals("memory")) {
+            throw new ConfigException(List.of("stomp.shared=true needs events.store=database, which carries the messages to the other servers"));
+        }
+        return true;
     }
 
     private static JsonCodec json77() {
@@ -94,14 +115,37 @@ public class Stomp implements SocketHandler {
     /**
      * Publishes to everyone following {@code destination}: a {@code String} as it is, anything else as JSON. A string cannot
      * hold the character NUL, which ends a message in this protocol: what came after it would be read as another one.
+     * <p>
+     * With {@code stomp.shared=true} this reaches those on the other servers too, and in a transaction it happens once that has committed. Do not
+     * call it from a listener of a {@code @Shared} event then: each server would send it to all.
      */
     public void send(String destination, Object message) {
         if (!destination.startsWith(TOPICS)) throw new IllegalArgumentException("topics start with " + TOPICS + ": " + destination);
         if (message instanceof String text && text.indexOf('\0') >= 0) throw new IllegalArgumentException("a message cannot hold the character NUL");
+        boolean plain = message instanceof String;
+        if (others == null || !others.on()) {
+            if (topics.containsKey(destination)) deliver(destination, plain, body(message));
+            return;
+        }
+        String body = body(message);
+        others.send((plain ? "t" : "j") + destination.length() + ":" + destination + body);
+        CurrentTransaction tx = CurrentTransaction.get();
+        if (tx == null) deliver(destination, plain, body);
+        else tx.onCommit(() -> deliver(destination, plain, body));
+    }
+
+    private String body(Object message) { return message instanceof String text ? text : new String(json.write(message), StandardCharsets.UTF_8); }
+
+    /** What {@link #send} said on another server: the kind of the message, how long the destination is, the destination, the message. */
+    private void arrived(String text) {
+        int colon = text.indexOf(':');
+        int end = colon + 1 + Integer.parseInt(text.substring(1, colon));
+        deliver(text.substring(colon + 1, end), text.charAt(0) == 't', text.substring(end));
+    }
+
+    private void deliver(String destination, boolean plain, String body) {
         Map<WebSocket, List<String>> followers = topics.get(destination);
         if (followers == null) return;
-        boolean plain = message instanceof String;
-        String body = plain ? (String) message : new String(json.write(message), StandardCharsets.UTF_8);
         String id = Long.toString(messages.incrementAndGet());
         followers.forEach((socket, subscriptions) -> {
             for (String subscription : subscriptions) {

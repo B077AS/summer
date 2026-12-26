@@ -233,6 +233,51 @@ public class Listener {
 }
 ```
 
+## `@Shared`
+
+An event that happens on every server of the application, not only on the one that publishes it.
+
+**Goes on:** the class or record of an event.
+
+**Values:** none
+
+```java PriceChanged.java
+@Shared
+public record PriceChanged(long product, int cents) {
+}
+```
+
+```java Prices.java
+@Component
+@RequiredArgsConstructor
+public class Prices {
+    private final Events events;
+    private final Map<Long, Integer> known = new ConcurrentHashMap<>();
+
+    void change(long product, int cents) {
+        events.publish(new PriceChanged(product, cents));
+    }
+
+    // runs on every server
+    @On
+    void changed(PriceChanged event) {
+        known.put(event.product(), event.cents());
+    }
+}
+```
+
+It needs [`events.store=database`](settings.md#events). Without it, the event stays on this server.
+
+- **The other servers get a copy**, made from JSON. A field with `@JsonIgnore` is missing in it.
+- **In a transaction** (`@Tx`) it happens once that has committed, here too. If it is rolled back, it never happened.
+- **A listener runs on each server.** What may happen only once, such as sending a mail, does not belong there: do it where you publish, or in a [job](../jobs/jobs.md).
+- **Do not publish a shared event from a listener of another one.** Every server would, and all would get it several times. The log warns you.
+- **An event comes at most once.** A server that is down, or a database that does not answer for longer than a minute, misses it.
+- **The events of one server arrive in their order**, one after the other. A listener that takes long holds up the next one: give it `async = true` if the order does not matter.
+- **It is small:** at most 65,536 characters of JSON. Share the id of a large thing, not the thing.
+
+It does not compile on an interface, an abstract or a generic class, or if no `@On` method takes the event.
+
 ## `@Config`
 
 Reads settings. On a parameter or field it is one setting; on a class it is all that begin with a name.

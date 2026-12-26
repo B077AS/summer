@@ -108,11 +108,17 @@ final class WiringWriter {
                 .append("@SuppressWarnings({\"unchecked\", \"rawtypes\", \"deprecation\", \"removal\"})\n")
                 .append("public final class ").append(simpleName()).append(" implements ").append(CORE).append("Wiring {\n")
                 .append(fields)
+                .append(graph.shared.isEmpty() ? "" : "    private static final io.github.b077as.json.Json77 JSON = io.github.b077as.json.Json77.builder().build();\n")
                 .append("    private ").append(CORE).append("Container container;\n")
                 .append("\n    @Override\n    public void wire(").append(CORE).append("Container c) throws Exception {\n")
                 .append("        container = c;\n")
                 .append(config)
                 .append("        c.checkConfig();\n");
+        for (TypeElement event : graph.shared) {
+            String type = type(event.asType());
+            hints.add(event.asType());
+            src.append("        c.share(").append(type).append(".class, JSON::write, text -> JSON.read(text, ").append(type).append(".class));\n");
+        }
         for (String call : calls) src.append("        ").append(call).append("(c);\n");
         if (graph.unserved() != null) src.append("        c.missing(").append(quote(graph.unserved())).append(");\n");
         src.append("    }\n").append(steps).append(methods).append("}\n");

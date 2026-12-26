@@ -25,10 +25,13 @@ import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
+import javax.sql.DataSource;
 
 /**
  * What the sample does not use, in one application that calls itself and says what failed: security, TLS, HTTP/2, the
@@ -57,6 +60,7 @@ public class Main {
                 .property("server.tls.keystore", args[0]).property("server.tls.keystore-password", args[1])
                 .property("db.url", "jdbc:h2:mem:check;DB_CLOSE_DELAY=-1").property("db.schema", "apply")
                 .property("security.store", "database").property("scheduler.store", "database")
+                .property("events.store", "database")
                 .property("security.jwt.secret", Base64.getEncoder().encodeToString(new byte[48]))
                 .property("mail.folder", mail.toString()).property("mail.from", "Check <check@example.com>")
                 .property("mail.dkim.domain", "example.com").property("mail.dkim.selector", "s1").property("mail.dkim.key", "dkim.pem")
@@ -140,6 +144,23 @@ public class Main {
             var work = app.get(Work.class);
             for (int i = 0; i < 100 && (work.repeated.get() < 2 || !work.once.contains("first")); i++) Thread.sleep(100);
             expect(work.repeated.get() >= 2 && work.once.contains("first"), work.repeated.get() + " " + work.once);
+        });
+        check("a shared event, written by another server", () -> {
+            app.events().publish(new Moved("here", List.of(new Moved.Step(1, 2))));
+            var work = app.get(Work.class);
+            try (var connection = app.get(DataSource.class).getConnection(); var statement = connection.createStatement()) {
+                String own = "";
+                for (int i = 0; i < 100 && own.isEmpty(); i++) {
+                    Thread.sleep(50);
+                    try (var rows = statement.executeQuery("select data from summer_events where name = 'check.Moved'")) {
+                        if (rows.next()) own = rows.getString(1);
+                    }
+                }
+                expect(own.equals("{\"to\":\"here\",\"steps\":[{\"x\":1,\"y\":2}]}"), "written as " + own);
+                statement.execute("insert into summer_events (sender, number, name, data) values ('other', 1, 'check.Moved', '" + own.replace("here", "there") + "')");
+            }
+            for (int i = 0; i < 100 && !work.moves.contains("there 2"); i++) Thread.sleep(50);
+            expect(work.moves.equals(Set.of("here 2", "there 2")), work.moves);
         });
         check("the HTTP client", () -> {
             try (var client = io.github.b077as.summer.client.Http.to("https://localhost:8443").trust(trusted)

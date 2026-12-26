@@ -231,6 +231,17 @@ scheduler.jobs.close.schedule=monthly last 23:00 except holidays
 scheduler.jobs.special.schedule=cron 0 30 2 ? * MON#1
 ```
 
+## Events
+
+For events that are [`@Shared`](core-annotations.md#shared).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `events.store` | `memory` | who hears them. `memory`: only this server. `database`: all servers with the same database. Or the name of one of the `@Databases` |
+| `events.poll` | `250ms` | how often to look for those of other servers. PostgreSQL says by itself when there is one, on a connection of its own, and is asked every 5 seconds only to be sure |
+| `events.jdbc.create-tables` | `true` | make the table `summer_events` when it is not there |
+| `stomp.shared` | `false` | `true`: what `stomp.send` sends reaches the clients of all servers. Needs `events.store` |
+
 ## Security
 
 | Setting | Default | Meaning |
@@ -241,7 +252,7 @@ scheduler.jobs.special.schedule=cron 0 30 2 ? * MON#1
 | `security.require-https` | `true` | take passwords, keys and cookies only over HTTPS. `localhost` works without |
 | `security.trusted-origins` | none | other sites whose forms and scripts may act for a logged-in user |
 | `security.strict-paths` | `true` | refuse addresses with hidden slashes and double encoding |
-| `security.socket.recheck` | `1m` | how often to check that the user of an open WebSocket may still be there |
+| `security.socket.recheck` | `1m` | how often to check that the user of an open WebSocket may still be there. After a logout it is checked at once: on this server, and with `events.store=database` on all |
 | `security.users.cache` | `0s` | how long a user is remembered. `0s` reads them again for every request |
 | `security.audit.log` | `true` | write logins, wrong logins and refusals to the log |
 | `security.headers` | `true` | send the usual security headers |

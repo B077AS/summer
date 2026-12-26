@@ -218,6 +218,8 @@ public class Listeners {
 - `@On(async = true)` runs on a thread of its own. The sender does not wait, and an exception goes to the log.
 - `@Order` says who comes first. Lower numbers do.
 
+If your application runs on several servers, an event stays on the one that published it. With [`@Shared`](../reference/core-annotations.md#shared) on the event, it reaches the others too.
+
 ## Only under a condition
 
 | Write | The component exists |

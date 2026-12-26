@@ -85,6 +85,9 @@ What is there without a line of code:
 | `db_pool_in_use`, `db_pool_size`, `db_pool_waiting` | the connections to the database, and who waits for one |
 | `db_pool_timeouts_total` | who waited in vain. Above 0, the pool is too small or a query too slow |
 | `job_duration_seconds` | runs of your jobs: which one, whether it went well, how long it took |
+| `shared_events_sent_total`, `shared_events_received_total` | `@Shared` events for other servers, and from them |
+| `shared_events_dropped_total` | events that did not reach the others, because the database did not answer or did not keep up |
+| `shared_events_waiting` | events not written yet |
 | `jobs_running` | jobs at work now |
 | `health_check_up` | 1 or 0 for each check |
 | `jvm_memory_used_bytes`, `jvm_gc_seconds_total`, `process_cpu_seconds_total` and a few more | memory, garbage collection, processor |

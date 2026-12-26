@@ -2,7 +2,7 @@
 title: WebSocket and live updates
 group: Web
 position: 120
-description: Send data to the browser when something happens, with server-sent events, a WebSocket, typed messages or STOMP.
+description: Send data to the browser when something happens, with server-sent events, a WebSocket, typed messages or STOMP, on one server or several.
 ---
 
 There are four ways. Take the first one that is enough:
@@ -184,3 +184,64 @@ public class MyStomp extends Stomp {
 - Pages from other websites are refused. To allow one, override `allowOrigin`.
 - With `summer-security`, `@Allow`, `@Can`, `@Public` and `@Limit` work on sockets and on their messages as they do on routes. When a user logs out, their
   sockets are closed.
+
+## Several servers
+
+A client is connected to one server, and `send` reaches the clients of that one. To reach all of them, do not send at once: publish an event that is `@Shared`. It happens on every server,
+and each one sends to its own clients.
+
+```java Posted.java
+@Shared
+public record Posted(String room, String text) {
+}
+```
+
+```java Visitor.java
+public record Visitor(String room) {
+}
+```
+
+```java RoomSocket.java
+@Socket("/rooms")
+@RequiredArgsConstructor
+public class RoomSocket extends JsonSocket<Visitor> {
+    private final Events events;
+
+    @Override
+    protected Visitor connected(WebSocket socket) {
+        // a page connects to /rooms?garden
+        return new Visitor(socket.request().rawQuery());
+    }
+
+    @Receive("SAY")
+    void say(Say message, Visitor from) {
+        events.publish(new Posted(from.room(), message.text()));
+    }
+
+    // runs on every server
+    @On
+    void posted(Posted event) {
+        send(visitor -> visitor.room().equals(event.room()), "SAID", event);
+    }
+}
+```
+
+```properties
+events.store=database
+```
+
+Without that line the same code runs on one server, and needs no database. A stream of server-sent events can listen to such an event in the same way.
+
+With STOMP there is nothing to change in the code. This line makes `stomp.send` reach the clients of all servers:
+
+```properties
+stomp.shared=true
+```
+
+Do not do both: a listener of a `@Shared` event that calls `stomp.send` would send the message once for every server.
+
+What to know about it:
+
+- **It takes a moment.** On PostgreSQL about 10 milliseconds, elsewhere up to a quarter of a second, which is how often each server looks (`events.poll`).
+- **It is news, not storage.** A server that is down misses what happens meanwhile. What must not be lost belongs in a table, or in a [job](../jobs/jobs.md).
+- **`connections()` knows only the clients of its own server.**

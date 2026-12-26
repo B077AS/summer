@@ -5,6 +5,7 @@ import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.On;
 import io.github.b077as.summer.core.Provide;
+import io.github.b077as.summer.core.Shared;
 import io.github.b077as.summer.core.Start;
 import io.github.b077as.summer.core.Stop;
 import io.github.b077as.summer.core.Use;
@@ -72,12 +73,13 @@ public final class SummerProcessor extends AbstractProcessor {
             unreceived(round);
             unscheduled(round);
             idle(round);
+            unshared(round);
             undone(round);
         }
         if (done || round.processingOver()) return false;
         Set<TypeElement> found = new LinkedHashSet<>();
         for (TypeElement t : everyPage(round)) found.add(t);
-        for (Class<? extends Annotation> a : List.of(App.class, Component.class, io.github.b077as.summer.core.Module.class, Config.class, Use.class)) {
+        for (Class<? extends Annotation> a : List.of(App.class, Component.class, io.github.b077as.summer.core.Module.class, Config.class, Use.class, Shared.class)) {
             for (Element e : round.getElementsAnnotatedWith(a)) {
                 if (e instanceof TypeElement t) found.add(t);
             }
@@ -141,6 +143,7 @@ public final class SummerProcessor extends AbstractProcessor {
             if (Annotations.has(t, Entities.TABLE)) graph.repositories.register(graph.entities.of(t, t));
         }
         graph.build(sorted);
+        graph.shared(sorted);
         if (!graph.views.isEmpty() && !graph.has(PageCompiler.PACKAGE + "PageFilter")) unscripted(graph);
         if (graph.pages() == null) for (Node n : graph.everyPage()) graph.error(n.element, "@EveryPage: nothing would give it to the pages: add @Use(Pages.class)");
         if (graph.failed()) return graph;
@@ -340,6 +343,18 @@ public final class SummerProcessor extends AbstractProcessor {
         }
     }
 
+    /** {@code @Shared} on a type that no event has as its class. */
+    private void unshared(RoundEnvironment round) {
+        for (Element e : round.getElementsAnnotatedWith(Shared.class)) {
+            if (!(e instanceof TypeElement t)) continue;
+            String why = t.getKind() != ElementKind.CLASS && t.getKind() != ElementKind.RECORD || t.getModifiers().contains(Modifier.ABSTRACT)
+                    ? "stands on the class or record that is published: this is one that others extend"
+                    : !t.getTypeParameters().isEmpty() ? "cannot stand on a generic type: the other servers would not know what to make of the JSON"
+                    : t.getNestingKind().isNested() && !t.getModifiers().contains(Modifier.STATIC) ? "cannot stand on an inner class: make it static" : null;
+            if (why != null) processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@Shared " + why, e);
+        }
+    }
+
     /** A method nobody would call: its class is not one the graph looks at, or not one it looks for such methods in. */
     private void idle(RoundEnvironment round) {
         for (String verb : List.of("Get", "Post", "Put", "Patch", "Delete")) {
@@ -396,6 +411,7 @@ public final class SummerProcessor extends AbstractProcessor {
         return (t.getKind() == ElementKind.CLASS || t.getKind() == ElementKind.RECORD)
                 && (t.getAnnotation(App.class) != null || t.getAnnotation(Component.class) != null || t.getAnnotation(Use.class) != null
                 || t.getAnnotation(Config.class) != null || t.getAnnotation(io.github.b077as.summer.core.Module.class) != null
+                || t.getAnnotation(Shared.class) != null
                 || Routes.isEndpoint(t) || t.getAnnotation(io.github.b077as.summer.scheduler.Job.class) != null || PageCompiler.everyPage(t) != null)
                 || t.getAnnotationMirrors().stream().anyMatch(m -> m.getAnnotationType().toString().equals(ApiSpec.PACKAGE + "DocsFor")
                 || m.getAnnotationType().toString().equals(Rows.ROW)

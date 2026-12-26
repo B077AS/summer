@@ -57,6 +57,10 @@ class SettingsTest {
         web.forEach((key, value) -> out.put("web." + key, value));
         out.put("web.sites.<name>.url", "");
         for (String name : List.of("Banner", "Settings", "Container")) find(source("core/" + name), "(?:get|norm|when)\\(\"(summer\\.[^\"]+)\"(?:, \"([^\"]*)\")?", out);
+        Map<String, String> events = new TreeMap<>();
+        find(source("core/Container"), "shared\\.value\\(\"([^\"]+)\", Converters\\.[A-Z]+, \"([^\"]*)\"", events);
+        events.forEach((key, value) -> out.put("events." + key, value));
+        find(Files.readString(Path.of("../summer-web/src/main/java/io/github/b077as/summer/stomp/Stomp.java")), "get\\(\"(stomp\\.[^\"]+)\", \"([^\"]*)\"", out);
         find(source("starter/RequestLog"), "get\\(\"(summer\\.[^\"]+)\", \"([^\"]*)\"", out);
         find(source("starter/log/LogPalette"), "get\\(\"(log\\.[a-z]+)\", \"([^\"]*)\"", out);
         var colors = Pattern.compile("(?s) DEFAULTS =(.*?)\\);").matcher(source("starter/log/LogPalette"));

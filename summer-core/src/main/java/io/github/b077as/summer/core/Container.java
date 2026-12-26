@@ -1,5 +1,6 @@
 package io.github.b077as.summer.core;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -9,6 +10,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -41,6 +43,9 @@ public final class Container implements AutoCloseable {
 
     private final Settings settings;
     private final Events events = new Events();
+    private String eventStore = "memory";
+    private Duration eventPoll;
+    private boolean createEvents;
     private final List<Entry> entries = new CopyOnWriteArrayList<>();
     private final List<String> configProblems = new ArrayList<>();
     private final List<String> boundPrefixes = new ArrayList<>();
@@ -154,6 +159,12 @@ public final class Container implements AutoCloseable {
 
     /** Fails with every configuration problem at once, before any component is built. */
     public void checkConfig() {
+        Binder shared = bind("events");
+        eventStore = shared.value("store", Converters.STRING, "memory");
+        eventPoll = shared.value("poll", Converters.DURATION, "250ms");
+        Boolean create = shared.value("jdbc.create-tables", Converters.BOOLEAN, "true");
+        createEvents = create != null && create;
+        if (eventPoll != null && (eventPoll.toMillis() < 10 || eventPoll.toMinutes() >= 1)) configProblems.add("events.poll: from 10ms to under a minute");
         if (!configProblems.isEmpty()) throw new ConfigException(configProblems);
         for (String unknown : settings.unusedUnder(boundPrefixes)) LOG.log(System.Logger.Level.WARNING, "unknown configuration key: {0}", unknown);
     }
@@ -264,6 +275,9 @@ public final class Container implements AutoCloseable {
         }
     }
 
+    /** Registers a {@link Shared} event with its JSON. */
+    public <E> void share(Class<E> type, Function<E, String> write, Function<String, E> read) { events.share(type, write, read); }
+
     public <E> void listen(Class<E> type, int order, boolean async, Listener<E> listener) {
         events.subscribe(type, order, async, listener);
     }
@@ -271,10 +285,57 @@ public final class Container implements AutoCloseable {
     // ---------------------------------------------------------------- lifecycle
 
     void start() {
-        events.open();
+        events.open(sharedEvents());
         starting = true;
         for (int i = 0; i < starters.size(); i++) invoke("starting " + starters.get(i).name(), starters.get(i).task());
         starters.clear();
+    }
+
+    /** Null for {@code events.store=memory}. */
+    private SharedEvents sharedEvents() {
+        String store = eventStore.strip();
+        if (store.equals("memory")) {
+            if (events.sharing() && (elsewhere("security.store") || elsewhere("scheduler.store"))) {
+                LOG.log(System.Logger.Level.INFO, "events: @Shared events stay on this server (events.store=memory). Several servers need events.store=database");
+            }
+            return null;
+        }
+        Object source = DataSources.find(this, store);
+        SharedEvents shared = DataSources.shared(source, eventPoll, createEvents);
+        lifecycle.lock();
+        try {
+            // closed after all that publishes, and before the database it writes to
+            int at = 0;
+            for (int i = 0; i < closers.size(); i++) if (closers.get(i).component == source) at = i + 1;
+            closers.add(at, new Closer(shared, shared::close));
+        } finally {
+            lifecycle.unlock();
+        }
+        return shared;
+    }
+
+    private boolean elsewhere(String key) { return !settings.get(key, "memory").strip().equals("memory"); }
+
+    /** Apart, because a program without a database may run on a Java without {@code java.sql}. */
+    private static final class DataSources {
+        static Object find(Container c, String store) {
+            List<Entry> all = c.matching(javax.sql.DataSource.class);
+            if (store.equals("database")) {
+                if (all.size() > 1) all = all.stream().filter(e -> e.name().equals("dataSource")).toList();
+                if (all.size() != 1) {
+                    throw new ConfigException(List.of("events.store=database needs a database: add Database.class, from summer-data, to your @Use, "
+                            + "or provide a DataSource (of several, one named dataSource)"));
+                }
+                return all.getFirst().instance().get();
+            }
+            for (String name : List.of(store, store + "Pool")) {
+                // by its name: blogPool of a further database is not listed as a DataSource
+                for (Entry e : c.entries) if (e.name().equals(name) && e.instance().get() instanceof javax.sql.DataSource found) return found;
+            }
+            throw new ConfigException(List.of("events.store is neither memory nor database, nor the name of one of your databases (@Databases)"));
+        }
+
+        static SharedEvents shared(Object source, Duration poll, boolean create) { return SharedEvents.of((javax.sql.DataSource) source, poll, create); }
     }
 
     private static void invoke(String what, Task task) {

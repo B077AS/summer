@@ -2,6 +2,7 @@ package io.github.b077as.summer.monitor;
 
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.Measured;
 import io.github.b077as.summer.core.Metrics;
 import io.github.b077as.summer.core.Start;
@@ -27,15 +28,17 @@ public class MonitorRoutes {
     private final Health health;
     private final Metrics metrics;
     private final List<Measured> measured;
+    private final Events events;
     private final byte[] token;       // null: none
     private final boolean open;
     private boolean jvm;
 
-    public MonitorRoutes(Health health, Metrics metrics, List<Measured> measured, @Config("metrics.token") @Default("") String token,
-                         @Config("metrics.open") @Default("false") boolean open) {
+    public MonitorRoutes(Health health, Metrics metrics, List<Measured> measured, Events events,
+                         @Config("metrics.token") @Default("") String token, @Config("metrics.open") @Default("false") boolean open) {
         this.health = health;
         this.metrics = metrics;
         this.measured = measured;
+        this.events = events;
         this.open = open;
         String secret = token.strip();
         if (!secret.isEmpty() && open) throw new IllegalArgumentException("metrics.open=true shows the metrics to everybody: leave out metrics.token, or metrics.open");
@@ -46,6 +49,7 @@ public class MonitorRoutes {
     @Start
     public void start() {
         for (Measured each : measured) each.measure(metrics);
+        events.measure(metrics);
         if (token == null && !open) LOG.log(System.Logger.Level.INFO, "GET /metrics is closed: set metrics.token, or metrics.open=true if only you can reach this server");
     }
 

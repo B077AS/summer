@@ -4,6 +4,7 @@ import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.CurrentTransaction;
 import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.Provider;
 import io.github.b077as.summer.core.Start;
 
@@ -35,14 +36,17 @@ public class Users {
     private final long cacheFor;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
     private final AtomicLong forgotten = new AtomicLong();
+    /** Tells the other servers to look again at a user they hold a socket of. Without it they do so by themselves, only later. */
+    private final Events.Relay others;
 
     public Users(UserStore store, Optional<SessionStore> sessions, Optional<RefreshStore> refreshTokens,
-                 Provider<SecurityGuard> guard, @Config("security.users.cache") @Default("0s") Duration cache) {
+                 Provider<SecurityGuard> guard, Events events, @Config("security.users.cache") @Default("0s") Duration cache) {
         this.store = store;
         this.sessions = sessions;
         this.refreshTokens = refreshTokens;
         this.guard = guard;
         this.cacheFor = cache.toMillis();
+        this.others = events.relay("summer.users", this::told);
     }
 
     @Start
@@ -100,11 +104,24 @@ public class Users {
 
     private Set<String> started(CurrentTransaction tx) { return tx.part(this, Started.class, () -> new Started(new HashSet<>())).keys(); }
 
+    /** What another server says: {@code =} and the id of a user, or {@code *} for all. */
+    private void told(String who) {
+        forgotten.incrementAndGet();
+        if (who.startsWith("=")) {
+            cache.remove(who.substring(1));
+            guard.get().recheckSockets(who.substring(1));
+        } else {
+            cache.clear();
+            Thread.ofVirtual().name("summer-recheck").start(() -> guard.get().recheckSockets());    // may be thousands: other events are waiting
+        }
+    }
+
     /** Call after changing a user, so that nothing goes on using what was read before, here or on another instance. */
     public void forget(String userId) {
         changed(userId);
         CurrentTransaction tx = CurrentTransaction.get();
         if (tx != null) tx.onCommit(() -> changed(userId));   // others were still reading the user as it was before
+        others.send("=" + userId);
     }
 
     private void changed(String userId) {
@@ -121,7 +138,11 @@ public class Users {
         forgotten.incrementAndGet();
         cache.clear();
         guard.get().recheckSockets();
+        others.send("*");
     }
 
-    void closeSockets(String userId) { guard.get().recheckSockets(userId); }
+    void closeSockets(String userId) {
+        guard.get().recheckSockets(userId);
+        others.send("=" + userId);
+    }
 }
