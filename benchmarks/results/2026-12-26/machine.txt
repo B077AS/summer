@@ -1,0 +1,11 @@
+Sat Dec 26 16:21:35 UTC 2026
+Docker 28.5.1
+6.6.87.2-microsoft-standard-WSL2
+model name	: AMD Ryzen 5 5600 6-Core Processor
+wrk debian/4.1.0-4+b1 [epoll] Copyright (C) 2012 Will Glozer
+h2load nghttp2/1.64.0
+openjdk version "25.0.5.1" 2026-11-17 LTS
+OpenJDK Runtime Environment Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS)
+OpenJDK 64-Bit Server VM Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS, mixed mode, sharing)
+postgres (PostgreSQL) 17.12 (Debian 17.12-1.pgdg13+1)
+server CPUs 0,2, load 4-7, database 8-11; warm-up 6 s, measured 6 s, three rounds, run in pieces

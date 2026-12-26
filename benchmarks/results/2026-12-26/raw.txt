@@ -1,0 +1,2323 @@
+== 1 summer text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   515.51us  203.80us   8.03ms   73.74%
+    Req/Sec    31.01k     1.53k   42.38k    76.67%
+  Latency Distribution
+     50%  511.00us
+     75%  604.00us
+     90%  759.00us
+     99%    1.05ms
+  740412 requests in 6.02s, 91.79MB read
+  Socket errors: connect 0, read 0, write 0, timeout 44
+Requests/sec: 122898.89
+Transfer/sec:     15.24MB
+== 1 summer json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   640.70us  319.05us   8.07ms   74.30%
+    Req/Sec    25.34k     4.12k   42.88k    66.53%
+  Latency Distribution
+     50%  600.00us
+     75%  784.00us
+     90%    1.01ms
+     99%    1.64ms
+  609967 requests in 6.10s, 78.53MB read
+Requests/sec:  99999.89
+Transfer/sec:     12.87MB
+== 1 summer json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     6.18ms    4.51ms  49.14ms   72.16%
+    Req/Sec    21.92k     5.68k   41.06k    73.73%
+  Latency Distribution
+     50%    6.17ms
+     75%    8.32ms
+     90%   10.62ms
+     99%   22.73ms
+  516262 requests in 6.04s, 66.47MB read
+Requests/sec:  85519.21
+Transfer/sec:     11.01MB
+== 1 summer path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.87ms  624.29us  19.15ms   85.15%
+    Req/Sec    19.06k     3.75k   57.54k    78.42%
+  Latency Distribution
+     50%  777.00us
+     75%    1.07ms
+     90%    1.44ms
+     99%    2.81ms
+  457078 requests in 6.10s, 60.06MB read
+Requests/sec:  74931.90
+Transfer/sec:      9.85MB
+== 1 summer echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.87ms  431.47us   8.06ms   72.41%
+    Req/Sec    18.74k     1.73k   22.72k    69.17%
+  Latency Distribution
+     50%  837.00us
+     75%    1.11ms
+     90%    1.36ms
+     99%    2.04ms
+  447405 requests in 6.03s, 66.56MB read
+  Socket errors: connect 0, read 0, write 0, timeout 64
+Requests/sec:  74218.00
+Transfer/sec:     11.04MB
+== 1 summer database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     3.56ms    1.50ms  18.31ms   74.75%
+    Req/Sec     4.56k     0.87k   12.99k    83.82%
+  Latency Distribution
+     50%    3.46ms
+     75%    4.31ms
+     90%    5.23ms
+     99%    8.70ms
+  109305 requests in 6.10s, 15.82MB read
+Requests/sec:  17918.45
+Transfer/sec:      2.59MB
+== 1 spring text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.10ms    1.12ms  24.04ms   82.75%
+    Req/Sec     7.82k     0.96k   12.30k    73.97%
+  Latency Distribution
+     50%    1.90ms
+     75%    2.70ms
+     90%    3.24ms
+     99%    5.56ms
+  188416 requests in 6.10s, 22.82MB read
+Requests/sec:  30887.71
+Transfer/sec:      3.74MB
+== 1 spring json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.01ms    1.02ms  21.99ms   84.58%
+    Req/Sec     8.17k   806.38    16.68k    82.50%
+  Latency Distribution
+     50%    1.81ms
+     75%    2.63ms
+     90%    2.97ms
+     99%    4.99ms
+  195089 requests in 6.05s, 24.74MB read
+  Socket errors: connect 0, read 0, write 0, timeout 4
+Requests/sec:  32257.80
+Transfer/sec:      4.09MB
+== 1 spring json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency    13.20ms    8.17ms 236.31ms   95.36%
+    Req/Sec     9.53k     0.92k   11.95k    78.66%
+  Latency Distribution
+     50%   12.70ms
+     75%   14.55ms
+     90%   17.21ms
+     99%   26.02ms
+  226666 requests in 6.08s, 28.75MB read
+Requests/sec:  37270.45
+Transfer/sec:      4.73MB
+== 1 spring path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.88ms    1.69ms  32.33ms   84.55%
+    Req/Sec     5.81k     1.01k    8.01k    67.08%
+  Latency Distribution
+     50%    2.54ms
+     75%    3.48ms
+     90%    4.55ms
+     99%    9.31ms
+  138605 requests in 6.02s, 17.95MB read
+Requests/sec:  23030.67
+Transfer/sec:      2.98MB
+== 1 spring echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.82ms    1.32ms  25.66ms   78.68%
+    Req/Sec     5.80k   719.81    10.64k    78.10%
+  Latency Distribution
+     50%    2.56ms
+     75%    3.51ms
+     90%    4.33ms
+     99%    6.91ms
+  139520 requests in 6.10s, 20.49MB read
+Requests/sec:  22871.64
+Transfer/sec:      3.36MB
+== 1 spring database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     5.90ms    6.71ms  72.34ms   86.77%
+    Req/Sec     3.78k     0.89k   13.61k    87.55%
+  Latency Distribution
+     50%    3.18ms
+     75%    8.44ms
+     90%   14.47ms
+     99%   30.59ms
+  90637 requests in 6.10s, 12.95MB read
+Requests/sec:  14860.62
+Transfer/sec:      2.12MB
+== 1 quarkus text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   792.53us  464.56us  13.59ms   91.27%
+    Req/Sec    21.03k     3.24k   41.58k    80.17%
+  Latency Distribution
+     50%  698.00us
+     75%    0.88ms
+     90%    1.14ms
+     99%    2.49ms
+  506387 requests in 6.10s, 44.43MB read
+Requests/sec:  83015.98
+Transfer/sec:      7.28MB
+== 1 quarkus json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   846.55us  540.63us  15.65ms   90.89%
+    Req/Sec    19.91k     3.48k   47.79k    85.12%
+  Latency Distribution
+     50%  729.00us
+     75%    0.94ms
+     90%    1.25ms
+     99%    3.12ms
+  479459 requests in 6.10s, 44.81MB read
+Requests/sec:  78599.69
+Transfer/sec:      7.35MB
+== 1 quarkus json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     6.89ms    1.83ms  43.21ms   83.69%
+    Req/Sec    18.70k     3.97k   54.81k    91.60%
+  Latency Distribution
+     50%    6.71ms
+     75%    7.73ms
+     90%    8.70ms
+     99%   12.91ms
+  442756 requests in 6.08s, 41.38MB read
+Requests/sec:  72763.31
+Transfer/sec:      6.80MB
+== 1 quarkus path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   765.45us  310.23us   9.15ms   87.06%
+    Req/Sec    21.03k     3.14k   61.38k    91.70%
+  Latency Distribution
+     50%  713.00us
+     75%    0.89ms
+     90%    1.08ms
+     99%    1.81ms
+  504039 requests in 6.10s, 48.44MB read
+Requests/sec:  82634.74
+Transfer/sec:      7.94MB
+== 1 quarkus echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.92ms  488.96us  18.75ms   91.70%
+    Req/Sec    17.88k     3.54k   63.00k    91.29%
+  Latency Distribution
+     50%  829.00us
+     75%    1.03ms
+     90%    1.27ms
+     99%    2.32ms
+  428639 requests in 6.10s, 48.65MB read
+Requests/sec:  70274.10
+Transfer/sec:      7.98MB
+== 1 quarkus database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.80ms    1.58ms  30.40ms   79.38%
+    Req/Sec     5.91k     1.32k   20.95k    88.38%
+  Latency Distribution
+     50%    2.51ms
+     75%    3.44ms
+     90%    4.62ms
+     99%    8.06ms
+  141692 requests in 6.10s, 15.51MB read
+Requests/sec:  23231.38
+Transfer/sec:      2.54MB
+== 1 tomcat text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.53ms    0.87ms  21.23ms   86.64%
+    Req/Sec    10.81k     1.22k   20.48k    78.93%
+  Latency Distribution
+     50%    1.44ms
+     75%    1.85ms
+     90%    2.30ms
+     99%    4.16ms
+  260377 requests in 6.10s, 28.06MB read
+Requests/sec:  42686.52
+Transfer/sec:      4.60MB
+== 1 tomcat json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.50ms    0.90ms  23.66ms   90.52%
+    Req/Sec    11.08k     1.04k   13.37k    67.50%
+  Latency Distribution
+     50%    1.39ms
+     75%    1.83ms
+     90%    2.17ms
+     99%    4.20ms
+  264568 requests in 6.02s, 33.56MB read
+Requests/sec:  43918.04
+Transfer/sec:      5.57MB
+== 1 tomcat json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     9.94ms    4.95ms 150.04ms   89.04%
+    Req/Sec    13.06k     2.03k   24.53k    78.99%
+  Latency Distribution
+     50%    9.30ms
+     75%   11.27ms
+     90%   13.59ms
+     99%   25.17ms
+  309338 requests in 6.10s, 39.24MB read
+Requests/sec:  50724.98
+Transfer/sec:      6.43MB
+== 1 tomcat path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.62ms    0.91ms  24.73ms   85.57%
+    Req/Sec    10.20k     1.81k   34.25k    94.61%
+  Latency Distribution
+     50%    1.50ms
+     75%    2.01ms
+     90%    2.43ms
+     99%    5.29ms
+  244572 requests in 6.10s, 31.67MB read
+Requests/sec:  40098.91
+Transfer/sec:      5.19MB
+== 1 tomcat echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.92ms    1.15ms  31.17ms   85.15%
+    Req/Sec     8.70k     1.82k   27.76k    83.40%
+  Latency Distribution
+     50%    1.74ms
+     75%    2.34ms
+     90%    3.01ms
+     99%    6.39ms
+  208675 requests in 6.10s, 30.65MB read
+Requests/sec:  34212.76
+Transfer/sec:      5.02MB
+== 1 tomcat database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     4.65ms    5.07ms  62.81ms   86.70%
+    Req/Sec     4.62k   710.11     8.48k    71.49%
+  Latency Distribution
+     50%    2.66ms
+     75%    6.45ms
+     90%   11.17ms
+     99%   23.57ms
+  111303 requests in 6.10s, 15.90MB read
+Requests/sec:  18246.25
+Transfer/sec:      2.61MB
+== 1 netty text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   648.83us  524.10us  12.37ms   94.43%
+    Req/Sec    27.05k     3.51k   54.61k    84.71%
+  Latency Distribution
+     50%  535.00us
+     75%  674.00us
+     90%    0.90ms
+     99%    3.53ms
+  651419 requests in 6.10s, 71.44MB read
+Requests/sec: 106787.83
+Transfer/sec:     11.71MB
+== 1 netty json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   741.51us  571.52us   9.28ms   94.02%
+    Req/Sec    23.71k     3.00k   35.99k    70.83%
+  Latency Distribution
+     50%  616.00us
+     75%  766.00us
+     90%    1.01ms
+     99%    3.97ms
+  566137 requests in 6.02s, 72.89MB read
+  Socket errors: connect 0, read 0, write 0, timeout 5
+Requests/sec:  93983.07
+Transfer/sec:     12.10MB
+== 1 netty json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     5.83ms    1.72ms  58.31ms   86.45%
+    Req/Sec    22.21k     2.86k   32.92k    75.42%
+  Latency Distribution
+     50%    5.64ms
+     75%    6.37ms
+     90%    7.22ms
+     99%   13.00ms
+  530203 requests in 6.09s, 68.26MB read
+Requests/sec:  87020.22
+Transfer/sec:     11.20MB
+== 1 netty path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   658.98us  498.74us   9.25ms   94.77%
+    Req/Sec    26.02k     2.95k   34.39k    65.00%
+  Latency Distribution
+     50%  556.00us
+     75%  698.00us
+     90%    0.91ms
+     99%    3.30ms
+  621359 requests in 6.03s, 81.64MB read
+  Socket errors: connect 0, read 0, write 0, timeout 62
+Requests/sec: 102972.53
+Transfer/sec:     13.53MB
+== 1 netty echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.99ms  769.89us  10.01ms   92.40%
+    Req/Sec    18.31k     2.54k   26.80k    71.19%
+  Latency Distribution
+     50%  763.00us
+     75%    0.98ms
+     90%    1.43ms
+     99%    4.76ms
+  442613 requests in 6.10s, 65.85MB read
+Requests/sec:  72561.11
+Transfer/sec:     10.80MB
+== 1 go text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.00ms  762.10us  12.64ms   72.19%
+    Req/Sec    17.22k     2.10k   32.46k    87.19%
+  Latency Distribution
+     50%    0.90ms
+     75%    1.40ms
+     90%    1.92ms
+     99%    3.27ms
+  414691 requests in 6.10s, 45.48MB read
+Requests/sec:  67983.94
+Transfer/sec:      7.46MB
+== 1 go json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.17ms    0.88ms  10.29ms   71.02%
+    Req/Sec    14.64k     1.49k   22.99k    80.99%
+  Latency Distribution
+     50%    1.06ms
+     75%    1.65ms
+     90%    2.27ms
+     99%    3.87ms
+  352500 requests in 6.10s, 45.38MB read
+Requests/sec:  57785.45
+Transfer/sec:      7.44MB
+== 1 go json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     9.36ms    3.40ms  33.44ms   76.37%
+    Req/Sec    13.80k     1.24k   18.74k    74.17%
+  Latency Distribution
+     50%    9.20ms
+     75%   11.17ms
+     90%   13.14ms
+     99%   20.12ms
+  329629 requests in 6.10s, 42.44MB read
+Requests/sec:  54064.17
+Transfer/sec:      6.96MB
+== 1 go path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.46ms    1.64ms  36.21ms   93.48%
+    Req/Sec    12.77k     2.04k   19.90k    84.58%
+  Latency Distribution
+     50%    1.19ms
+     75%    1.90ms
+     90%    2.71ms
+     99%    7.44ms
+  304768 requests in 6.04s, 40.05MB read
+Requests/sec:  50462.81
+Transfer/sec:      6.63MB
+== 1 go echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.66ms    1.22ms  12.20ms   68.48%
+    Req/Sec    10.33k     1.09k   13.75k    72.84%
+  Latency Distribution
+     50%    1.51ms
+     75%    2.35ms
+     90%    3.26ms
+     99%    5.35ms
+  249720 requests in 6.10s, 37.15MB read
+Requests/sec:  40939.01
+Transfer/sec:      6.09MB
+== 1 go database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     3.28ms    1.21ms  15.32ms   84.16%
+    Req/Sec     4.95k     1.20k   21.73k    97.51%
+  Latency Distribution
+     50%    2.99ms
+     75%    3.70ms
+     90%    4.64ms
+     99%    8.28ms
+  118710 requests in 6.10s, 17.18MB read
+Requests/sec:  19462.10
+Transfer/sec:      2.82MB
+== 2 go text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.09ms    0.94ms  12.53ms   81.50%
+    Req/Sec    16.38k     3.05k   55.51k    93.36%
+  Latency Distribution
+     50%    0.94ms
+     75%    1.48ms
+     90%    2.07ms
+     99%    4.85ms
+  392617 requests in 6.10s, 43.06MB read
+Requests/sec:  64365.50
+Transfer/sec:      7.06MB
+== 2 go json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.20ms    0.92ms  11.36ms   70.74%
+    Req/Sec    14.36k     3.28k   57.01k    97.10%
+  Latency Distribution
+     50%    1.08ms
+     75%    1.69ms
+     90%    2.35ms
+     99%    3.99ms
+  344220 requests in 6.10s, 44.32MB read
+Requests/sec:  56436.60
+Transfer/sec:      7.27MB
+== 2 go json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency    10.50ms    4.01ms  40.45ms   76.26%
+    Req/Sec    12.30k     1.61k   16.19k    69.49%
+  Latency Distribution
+     50%   10.16ms
+     75%   12.50ms
+     90%   15.15ms
+     99%   23.28ms
+  288926 requests in 6.02s, 37.20MB read
+Requests/sec:  47987.27
+Transfer/sec:      6.18MB
+== 2 go path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.24ms    0.92ms  12.48ms   70.22%
+    Req/Sec    13.79k     1.49k   25.14k    85.12%
+  Latency Distribution
+     50%    1.12ms
+     75%    1.75ms
+     90%    2.41ms
+     99%    3.94ms
+  332100 requests in 6.10s, 43.64MB read
+Requests/sec:  54441.94
+Transfer/sec:      7.15MB
+== 2 go echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.51ms    1.19ms  18.49ms   73.34%
+    Req/Sec    11.45k     1.02k   14.98k    72.50%
+  Latency Distribution
+     50%    1.37ms
+     75%    2.12ms
+     90%    2.93ms
+     99%    5.14ms
+  273387 requests in 6.03s, 40.67MB read
+Requests/sec:  45352.81
+Transfer/sec:      6.75MB
+== 2 go database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     3.03ms    0.99ms  15.59ms   83.86%
+    Req/Sec     5.35k     0.90k   16.35k    92.53%
+  Latency Distribution
+     50%    2.82ms
+     75%    3.33ms
+     90%    4.14ms
+     99%    6.75ms
+  128181 requests in 6.10s, 18.55MB read
+Requests/sec:  21013.46
+Transfer/sec:      3.04MB
+== 2 netty text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   763.24us  565.18us  12.07ms   91.00%
+    Req/Sec    22.57k     2.34k   30.22k    73.33%
+  Latency Distribution
+     50%  631.00us
+     75%  819.00us
+     90%    1.20ms
+     99%    3.40ms
+  538983 requests in 6.04s, 59.11MB read
+  Socket errors: connect 0, read 0, write 0, timeout 63
+Requests/sec:  89263.08
+Transfer/sec:      9.79MB
+== 2 netty json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   738.01us  515.39us   9.69ms   93.36%
+    Req/Sec    23.26k     2.69k   32.51k    69.96%
+  Latency Distribution
+     50%  625.00us
+     75%  786.00us
+     90%    1.06ms
+     99%    3.38ms
+  562169 requests in 6.10s, 72.38MB read
+Requests/sec:  92157.61
+Transfer/sec:     11.86MB
+== 2 netty json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     6.14ms    2.07ms  66.19ms   86.82%
+    Req/Sec    21.08k     3.58k   26.59k    60.42%
+  Latency Distribution
+     50%    5.71ms
+     75%    6.88ms
+     90%    8.20ms
+     99%   13.16ms
+  503610 requests in 6.10s, 64.84MB read
+Requests/sec:  82620.26
+Transfer/sec:     10.64MB
+== 2 netty path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   695.66us  497.40us  10.88ms   92.22%
+    Req/Sec    24.58k     3.53k   40.45k    73.97%
+  Latency Distribution
+     50%  586.00us
+     75%  749.00us
+     90%    1.05ms
+     99%    3.28ms
+  591618 requests in 6.10s, 77.74MB read
+Requests/sec:  96989.59
+Transfer/sec:     12.74MB
+== 2 netty echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.05ms    0.86ms  13.84ms   92.01%
+    Req/Sec    17.40k     2.58k   27.61k    67.92%
+  Latency Distribution
+     50%  811.00us
+     75%    1.06ms
+     90%    1.63ms
+     99%    4.96ms
+  415394 requests in 6.04s, 61.80MB read
+  Socket errors: connect 0, read 0, write 0, timeout 59
+Requests/sec:  68790.38
+Transfer/sec:     10.23MB
+== 2 tomcat text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.46ms  834.34us  24.76ms   89.20%
+    Req/Sec    11.31k   838.08    13.83k    70.37%
+  Latency Distribution
+     50%    1.35ms
+     75%    1.79ms
+     90%    2.13ms
+     99%    3.88ms
+  273574 requests in 6.10s, 29.48MB read
+Requests/sec:  44848.76
+Transfer/sec:      4.83MB
+== 2 tomcat json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.83ms    2.25ms  61.47ms   97.22%
+    Req/Sec     9.86k     2.42k   36.86k    89.21%
+  Latency Distribution
+     50%    1.54ms
+     75%    2.04ms
+     90%    2.65ms
+     99%    8.35ms
+  236284 requests in 6.10s, 29.97MB read
+Requests/sec:  38739.62
+Transfer/sec:      4.91MB
+== 2 tomcat json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     9.09ms    2.87ms  87.37ms   76.92%
+    Req/Sec    13.79k     1.26k   17.91k    67.78%
+  Latency Distribution
+     50%    8.79ms
+     75%   10.51ms
+     90%   12.51ms
+     99%   17.98ms
+  327958 requests in 6.07s, 41.60MB read
+Requests/sec:  53991.30
+Transfer/sec:      6.85MB
+== 2 tomcat path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.61ms    0.94ms  27.65ms   86.85%
+    Req/Sec    10.28k     1.30k   16.07k    75.62%
+  Latency Distribution
+     50%    1.52ms
+     75%    1.95ms
+     90%    2.45ms
+     99%    5.18ms
+  247467 requests in 6.10s, 32.04MB read
+Requests/sec:  40570.18
+Transfer/sec:      5.25MB
+== 2 tomcat echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.87ms    1.06ms  23.85ms   83.44%
+    Req/Sec     8.88k     1.64k   28.95k    93.36%
+  Latency Distribution
+     50%    1.70ms
+     75%    2.31ms
+     90%    2.93ms
+     99%    5.98ms
+  212896 requests in 6.10s, 31.27MB read
+Requests/sec:  34900.25
+Transfer/sec:      5.13MB
+== 2 tomcat database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     5.21ms    5.32ms  69.80ms   86.64%
+    Req/Sec     3.92k   539.58     5.72k    70.42%
+  Latency Distribution
+     50%    3.23ms
+     75%    7.06ms
+     90%   12.12ms
+     99%   24.88ms
+  93606 requests in 6.02s, 13.37MB read
+Requests/sec:  15551.95
+Transfer/sec:      2.22MB
+== 1 summer https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.88ms    9.04ms 175.78ms   98.55%
+    Req/Sec    17.24k     3.16k   25.24k    94.54%
+  Latency Distribution
+     50%  834.00us
+     75%    1.04ms
+     90%    1.44ms
+     99%   37.63ms
+  408150 requests in 6.03s, 52.55MB read
+Requests/sec:  67712.33
+Transfer/sec:      8.72MB
+== 1 summer h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #3.
+Warm-up started for thread #0.
+Warm-up started for thread #1.
+progress: 6% of clients started
+Warm-up started for thread #2.
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+progress: 68% of clients started
+progress: 75% of clients started
+progress: 81% of clients started
+progress: 87% of clients started
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_256_GCM_SHA384
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+
+finished in 6.04s, 270792.50 req/s, 23.24MB/s
+requests: 1624755 total, 1625395 started, 1624755 done, 1624755 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 1624755 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 139.46MB (146229870) total, 69.73MB (73113975) headers (space savings 48.28%), 41.84MB (43868385) data
+                     min         max         mean         sd        +/- sd
+time for request:       96us    123.54ms      2.30ms      2.24ms    93.65%
+time for connect:     5.57ms    156.86ms     64.73ms     48.36ms    62.50%
+time to 1st byte:    41.20ms    159.13ms     94.29ms     38.22ms    59.38%
+req/s           :    4154.82     4336.61     4230.34       45.52    68.75%
+== 1 spring https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.53ms    1.75ms  81.49ms   90.39%
+    Req/Sec     6.54k     1.19k    8.62k    76.69%
+  Latency Distribution
+     50%    2.23ms
+     75%    3.02ms
+     90%    3.94ms
+     99%    7.11ms
+  153898 requests in 6.04s, 19.52MB read
+Requests/sec:  25490.70
+Transfer/sec:      3.23MB
+== 1 spring h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #2.
+Warm-up started for thread #1.
+Warm-up started for thread #0.
+progress: 6% of clients started
+progress: 12% of clients started
+Warm-up started for thread #3.
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+progress: 68% of clients started
+progress: 75% of clients started
+progress: 81% of clients started
+progress: 87% of clients started
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_128_GCM_SHA256
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Main benchmark duration is over for thread #1. Stopping all clients.
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #1
+Stopped all clients for thread #2
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+
+finished in 6.02s, 17459.00 req/s, 1.33MB/s
+requests: 104754 total, 105394 started, 104754 done, 104754 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 104754 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 8.00MB (8383712) total, 3.50MB (3667158) headers (space savings 59.76%), 2.70MB (2828358) data
+                     min         max         mean         sd        +/- sd
+time for request:     1.25ms    319.15ms     36.08ms     24.69ms    85.20%
+time for connect:    57.17ms    139.14ms     67.35ms     14.77ms    92.19%
+time to 1st byte:    72.30ms    245.18ms    126.93ms     41.57ms    68.75%
+req/s           :     224.95      298.62      272.75       13.27    71.88%
+== 1 quarkus https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.50ms    3.50ms 113.74ms   98.19%
+    Req/Sec    13.86k     2.63k   23.04k    87.39%
+  Latency Distribution
+     50%    1.04ms
+     75%    1.34ms
+     90%    1.90ms
+     99%    9.14ms
+  328805 requests in 6.03s, 30.73MB read
+Requests/sec:  54483.30
+Transfer/sec:      5.09MB
+== 1 quarkus h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #1.
+Warm-up started for thread #2.
+Warm-up started for thread #3.
+Warm-up started for thread #0.
+progress: 6% of clients started
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+progress: 68% of clients started
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+progress: 75% of clients started
+progress: 81% of clients started
+progress: 87% of clients started
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_256_GCM_SHA384
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+
+finished in 6.03s, 129896.67 req/s, 6.57MB/s
+requests: 779380 total, 780020 started, 779380 done, 779380 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 779380 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 39.40MB (41310788) total, 2.23MB (2339420) headers (space savings 94.44%), 20.07MB (21043260) data
+                     min         max         mean         sd        +/- sd
+time for request:     1.80ms     78.97ms      4.88ms      2.70ms    90.49%
+time for connect:     5.90ms     82.69ms     38.50ms     20.66ms    65.63%
+time to 1st byte:    37.52ms    122.11ms     83.37ms     21.22ms    67.19%
+req/s           :    1038.14     2143.29     2029.40      249.94    93.75%
+== 1 go https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.30ms    0.98ms  12.69ms   70.61%
+    Req/Sec    13.20k     1.76k   36.07k    93.36%
+  Latency Distribution
+     50%    1.17ms
+     75%    1.83ms
+     90%    2.53ms
+     99%    4.26ms
+  316519 requests in 6.10s, 40.75MB read
+Requests/sec:  51886.65
+Transfer/sec:      6.68MB
+== 1 go h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #3.
+Warm-up started for thread #0.
+Warm-up started for thread #2.
+progress: 6% of clients started
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+progress: 62% of clients started
+Warm-up started for thread #1.
+progress: 68% of clients started
+progress: 75% of clients started
+progress: 81% of clients started
+progress: 87% of clients started
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_128_GCM_SHA256
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+
+finished in 6.02s, 41357.33 req/s, 1.94MB/s
+requests: 248144 total, 248784 started, 248144 done, 248144 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 248233 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 11.61MB (12175765) total, 980.66KB (1004196) headers (space savings 95.35%), 6.39MB (6699888) data
+                     min         max         mean         sd        +/- sd
+time for request:       82us     72.93ms     15.40ms      7.40ms    72.35%
+time for connect:     3.52ms     16.94ms      9.68ms      3.85ms    59.38%
+time to 1st byte:    12.54ms     40.92ms     21.89ms      7.29ms    57.81%
+req/s           :     621.60      677.80      646.15       13.67    71.88%
+== 2 quarkus text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   718.50us  452.67us  13.07ms   93.98%
+    Req/Sec    23.32k     2.88k   37.85k    71.19%
+  Latency Distribution
+     50%  611.00us
+     75%  792.00us
+     90%    1.03ms
+     99%    2.29ms
+  563749 requests in 6.10s, 49.46MB read
+Requests/sec:  92420.23
+Transfer/sec:      8.11MB
+== 2 quarkus json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   780.48us  392.72us  10.52ms   89.84%
+    Req/Sec    21.10k     3.24k   57.04k    92.53%
+  Latency Distribution
+     50%  691.00us
+     75%    0.87ms
+     90%    1.13ms
+     99%    2.15ms
+  505821 requests in 6.10s, 47.27MB read
+Requests/sec:  82931.64
+Transfer/sec:      7.75MB
+== 2 quarkus json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     6.59ms    1.61ms  39.57ms   79.32%
+    Req/Sec    19.55k     2.46k   24.72k    72.88%
+  Latency Distribution
+     50%    6.35ms
+     75%    7.33ms
+     90%    8.32ms
+     99%   11.94ms
+  459009 requests in 6.02s, 42.90MB read
+Requests/sec:  76221.48
+Transfer/sec:      7.12MB
+== 2 quarkus path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.94ms  505.82us  11.56ms   88.33%
+    Req/Sec    17.41k     4.01k   52.58k    84.30%
+  Latency Distribution
+     50%    0.86ms
+     75%    1.06ms
+     90%    1.38ms
+     99%    2.80ms
+  419315 requests in 6.10s, 40.30MB read
+Requests/sec:  68738.50
+Transfer/sec:      6.61MB
+== 2 quarkus echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.92ms  354.99us   6.99ms   88.71%
+    Req/Sec    17.69k     2.12k   27.73k    76.54%
+  Latency Distribution
+     50%  836.00us
+     75%    1.05ms
+     90%    1.26ms
+     99%    2.21ms
+  427722 requests in 6.10s, 48.54MB read
+Requests/sec:  70120.05
+Transfer/sec:      7.96MB
+== 2 quarkus database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.69ms    1.38ms  23.04ms   76.92%
+    Req/Sec     6.10k   639.64    11.49k    79.58%
+  Latency Distribution
+     50%    2.44ms
+     75%    3.30ms
+     90%    4.34ms
+     99%    7.33ms
+  145691 requests in 6.03s, 15.95MB read
+Requests/sec:  24143.73
+Transfer/sec:      2.64MB
+== 2 spring text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.99ms    1.09ms  24.53ms   82.93%
+    Req/Sec     8.28k     1.36k   25.82k    94.19%
+  Latency Distribution
+     50%    1.76ms
+     75%    2.56ms
+     90%    3.09ms
+     99%    5.16ms
+  198585 requests in 6.10s, 24.05MB read
+Requests/sec:  32554.77
+Transfer/sec:      3.94MB
+== 2 spring json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.94ms    1.01ms  32.98ms   82.99%
+    Req/Sec     8.46k   730.61    10.22k    67.08%
+  Latency Distribution
+     50%    1.68ms
+     75%    2.52ms
+     90%    2.99ms
+     99%    4.63ms
+  201999 requests in 6.02s, 25.62MB read
+Requests/sec:  33575.74
+Transfer/sec:      4.26MB
+== 2 spring json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency    11.57ms    5.27ms 277.61ms   86.77%
+    Req/Sec    10.75k   818.04    15.49k    75.00%
+  Latency Distribution
+     50%   11.08ms
+     75%   13.01ms
+     90%   15.93ms
+     99%   25.43ms
+  256838 requests in 6.09s, 32.58MB read
+Requests/sec:  42148.54
+Transfer/sec:      5.35MB
+== 2 spring path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.11ms    1.05ms  24.10ms   84.45%
+    Req/Sec     7.80k   693.65     9.76k    66.67%
+  Latency Distribution
+     50%    1.84ms
+     75%    2.65ms
+     90%    3.15ms
+     99%    6.24ms
+  186090 requests in 6.04s, 24.10MB read
+Requests/sec:  30831.59
+Transfer/sec:      3.99MB
+== 2 spring echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.47ms    1.23ms  27.00ms   78.82%
+    Req/Sec     6.63k     0.93k   14.84k    86.72%
+  Latency Distribution
+     50%    2.17ms
+     75%    3.05ms
+     90%    3.85ms
+     99%    6.45ms
+  158949 requests in 6.10s, 23.34MB read
+Requests/sec:  26060.05
+Transfer/sec:      3.83MB
+== 2 spring database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     5.94ms    6.59ms  80.70ms   86.51%
+    Req/Sec     3.70k   574.38     5.11k    62.92%
+  Latency Distribution
+     50%    3.39ms
+     75%    8.47ms
+     90%   14.48ms
+     99%   29.78ms
+  88239 requests in 6.03s, 12.60MB read
+  Socket errors: connect 0, read 0, write 0, timeout 11
+Requests/sec:  14645.20
+Transfer/sec:      2.09MB
+== 2 summer text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   547.34us  245.01us  10.86ms   77.51%
+    Req/Sec    29.35k     1.96k   32.25k    74.49%
+  Latency Distribution
+     50%  547.00us
+     75%  641.00us
+     90%  790.00us
+     99%    1.12ms
+  709325 requests in 6.10s, 87.94MB read
+Requests/sec: 116284.52
+Transfer/sec:     14.42MB
+== 2 summer json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   747.56us    1.09ms  25.92ms   97.43%
+    Req/Sec    25.42k     5.33k   60.46k    77.18%
+  Latency Distribution
+     50%  580.00us
+     75%  809.00us
+     90%    1.01ms
+     99%    5.58ms
+  609964 requests in 6.10s, 78.53MB read
+Requests/sec:  99998.23
+Transfer/sec:     12.87MB
+== 2 summer json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     4.38ms    2.56ms  22.74ms   62.34%
+    Req/Sec    29.51k     3.04k   46.33k    79.58%
+  Latency Distribution
+     50%    4.75ms
+     75%    6.37ms
+     90%    7.36ms
+     99%    9.53ms
+  704463 requests in 6.10s, 90.70MB read
+Requests/sec: 115475.25
+Transfer/sec:     14.87MB
+== 2 summer path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.91ms  780.89us  18.11ms   93.11%
+    Req/Sec    18.83k     4.34k   53.98k    75.10%
+  Latency Distribution
+     50%  796.00us
+     75%    1.07ms
+     90%    1.42ms
+     99%    4.09ms
+  451518 requests in 6.10s, 59.33MB read
+Requests/sec:  74029.30
+Transfer/sec:      9.73MB
+== 2 summer echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   801.26us  422.16us   8.72ms   73.23%
+    Req/Sec    20.30k     3.40k   60.22k    84.65%
+  Latency Distribution
+     50%  776.00us
+     75%    1.02ms
+     90%    1.25ms
+     99%    1.92ms
+  486776 requests in 6.10s, 72.42MB read
+Requests/sec:  79804.15
+Transfer/sec:     11.87MB
+== 2 summer database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     3.18ms    1.18ms  14.85ms   72.44%
+    Req/Sec     5.06k   712.81     9.20k    73.97%
+  Latency Distribution
+     50%    3.23ms
+     75%    3.87ms
+     90%    4.51ms
+     99%    6.91ms
+  121954 requests in 6.10s, 17.65MB read
+Requests/sec:  19993.15
+Transfer/sec:      2.89MB
+== 2 go https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.16ms  842.38us   9.15ms   68.58%
+    Req/Sec    14.63k     2.12k   42.60k    95.02%
+  Latency Distribution
+     50%    1.06ms
+     75%    1.64ms
+     90%    2.25ms
+     99%    3.61ms
+  350827 requests in 6.10s, 45.17MB read
+Requests/sec:  57510.66
+Transfer/sec:      7.40MB
+== 2 go h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #3.
+Warm-up started for thread #2.
+Warm-up started for thread #0.
+Warm-up started for thread #1.
+progress: 6% of clients started
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+progress: 68% of clients started
+progress: 75% of clients started
+progress: 81% of clients started
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+progress: 87% of clients started
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_128_GCM_SHA256
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+
+finished in 6.05s, 49534.17 req/s, 2.32MB/s
+requests: 297205 total, 297845 started, 297205 done, 297205 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 297322 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 13.90MB (14580118) total, 1.14MB (1200552) headers (space savings 95.36%), 7.65MB (8024535) data
+                     min         max         mean         sd        +/- sd
+time for request:       64us     57.29ms     12.86ms      6.28ms    72.07%
+time for connect:     2.02ms     12.07ms      5.59ms      2.44ms    59.38%
+time to 1st byte:     6.96ms     31.01ms     21.41ms      6.99ms    65.63%
+req/s           :     736.24      825.12      773.91       16.86    68.75%
+== 2 quarkus https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.38ms    3.51ms  87.02ms   98.28%
+    Req/Sec    15.33k     3.98k   51.05k    90.46%
+  Latency Distribution
+     50%    0.90ms
+     75%    1.19ms
+     90%    1.61ms
+     99%    9.09ms
+  367750 requests in 6.10s, 34.37MB read
+Requests/sec:  60284.23
+Transfer/sec:      5.63MB
+== 2 quarkus h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #0.
+Warm-up started for thread #2.
+Warm-up started for thread #3.
+progress: 6% of clients started
+Warm-up started for thread #1.
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+progress: 68% of clients started
+progress: 75% of clients started
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+progress: 81% of clients started
+progress: 87% of clients started
+progress: 93% of clients started
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_256_GCM_SHA384
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+
+finished in 6.03s, 145588.33 req/s, 7.36MB/s
+requests: 873530 total, 874170 started, 873530 done, 873530 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 873530 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 44.16MB (46300738) total, 2.50MB (2621870) headers (space savings 94.44%), 22.49MB (23585310) data
+                     min         max         mean         sd        +/- sd
+time for request:      550us     63.34ms      4.36ms      2.21ms    89.35%
+time for connect:     3.05ms     71.32ms     30.74ms     18.38ms    64.06%
+time to 1st byte:    18.87ms    108.19ms     62.82ms     21.19ms    71.88%
+req/s           :    1173.21     2391.56     2274.63      261.81    92.19%
+== 2 spring https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.30ms    1.31ms  34.10ms   86.72%
+    Req/Sec     7.15k     1.33k   10.48k    77.82%
+  Latency Distribution
+     50%    2.04ms
+     75%    2.80ms
+     90%    3.48ms
+     99%    7.50ms
+  170292 requests in 6.04s, 21.60MB read
+Requests/sec:  28185.26
+Transfer/sec:      3.57MB
+== 2 spring h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #3.
+Warm-up started for thread #0.
+Warm-up started for thread #1.
+progress: 6% of clients started
+Warm-up started for thread #2.
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+progress: 68% of clients started
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+progress: 75% of clients started
+progress: 81% of clients started
+progress: 87% of clients started
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_128_GCM_SHA256
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+
+finished in 6.02s, 20573.50 req/s, 1.57MB/s
+requests: 123441 total, 124081 started, 123441 done, 123441 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 123442 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 9.42MB (9878716) total, 4.12MB (4321238) headers (space savings 59.76%), 3.18MB (3332907) data
+                     min         max         mean         sd        +/- sd
+time for request:      464us    437.97ms     30.57ms     24.17ms    88.29%
+time for connect:    13.40ms    170.06ms     77.39ms     52.56ms    70.31%
+time to 1st byte:    33.75ms    219.44ms    112.26ms     66.36ms    51.56%
+req/s           :     293.65      365.28      321.41       15.66    65.63%
+== 2 summer https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.60ms    7.44ms 147.04ms   98.91%
+    Req/Sec    17.52k     3.58k   26.95k    85.00%
+  Latency Distribution
+     50%  814.00us
+     75%    1.01ms
+     90%    1.38ms
+     99%   11.61ms
+  418416 requests in 6.04s, 53.87MB read
+Requests/sec:  69282.43
+Transfer/sec:      8.92MB
+== 2 summer h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #2.
+Warm-up started for thread #1.
+Warm-up started for thread #3.
+Warm-up started for thread #0.
+progress: 6% of clients started
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+progress: 68% of clients started
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+progress: 75% of clients started
+progress: 81% of clients started
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+progress: 87% of clients started
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_256_GCM_SHA384
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Main benchmark duration is over for thread #2. Stopping all clients.
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #2
+Stopped all clients for thread #3
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+
+finished in 6.03s, 359834.17 req/s, 30.89MB/s
+requests: 2159005 total, 2159645 started, 2159005 done, 2159005 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 2159005 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 185.31MB (194312370) total, 92.65MB (97155225) headers (space savings 48.28%), 55.59MB (58293135) data
+                     min         max         mean         sd        +/- sd
+time for request:       87us    113.16ms      1.69ms      1.50ms    94.14%
+time for connect:     3.92ms     87.82ms     43.81ms     22.69ms    67.19%
+time to 1st byte:    16.93ms    121.34ms     89.12ms     22.82ms    62.50%
+req/s           :    5571.13     5680.19     5621.62       24.64    71.88%
+== 3 spring text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.90ms    0.94ms  21.98ms   78.40%
+    Req/Sec     8.59k     1.05k   13.92k    75.83%
+  Latency Distribution
+     50%    1.66ms
+     75%    2.38ms
+     90%    3.00ms
+     99%    4.63ms
+  205159 requests in 6.05s, 24.85MB read
+  Socket errors: connect 0, read 0, write 0, timeout 63
+Requests/sec:  33936.63
+Transfer/sec:      4.11MB
+== 3 spring json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.03ms    1.02ms  23.00ms   83.50%
+    Req/Sec     8.09k     0.88k   14.97k    83.06%
+  Latency Distribution
+     50%    1.83ms
+     75%    2.61ms
+     90%    3.03ms
+     99%    5.03ms
+  194872 requests in 6.10s, 24.72MB read
+Requests/sec:  31949.65
+Transfer/sec:      4.05MB
+== 3 spring json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency    12.08ms    3.95ms 114.72ms   81.01%
+    Req/Sec    10.42k     0.89k   12.30k    70.71%
+  Latency Distribution
+     50%   11.66ms
+     75%   13.65ms
+     90%   16.15ms
+     99%   22.34ms
+  247787 requests in 6.09s, 31.43MB read
+Requests/sec:  40706.88
+Transfer/sec:      5.16MB
+== 3 spring path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.44ms    1.81ms  49.89ms   93.59%
+    Req/Sec     6.90k     0.87k   12.87k    74.79%
+  Latency Distribution
+     50%    2.18ms
+     75%    2.90ms
+     90%    3.58ms
+     99%    7.63ms
+  166206 requests in 6.10s, 21.52MB read
+Requests/sec:  27247.43
+Transfer/sec:      3.53MB
+== 3 spring echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.45ms    1.12ms  28.46ms   76.63%
+    Req/Sec     6.65k   498.93     8.35k    70.42%
+  Latency Distribution
+     50%    2.21ms
+     75%    3.06ms
+     90%    3.76ms
+     99%    5.77ms
+  158703 requests in 6.02s, 23.31MB read
+Requests/sec:  26341.96
+Transfer/sec:      3.87MB
+== 3 spring database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     6.98ms    7.47ms 101.46ms   86.73%
+    Req/Sec     3.01k   695.50     4.84k    69.58%
+  Latency Distribution
+     50%    4.21ms
+     75%    9.69ms
+     90%   16.52ms
+     99%   34.30ms
+  72003 requests in 6.04s, 10.28MB read
+Requests/sec:  11918.77
+Transfer/sec:      1.70MB
+== 3 netty text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   587.61us  482.20us   9.52ms   95.44%
+    Req/Sec    29.66k     3.94k   68.79k    80.50%
+  Latency Distribution
+     50%  478.00us
+     75%  600.00us
+     90%  778.00us
+     99%    3.36ms
+  711227 requests in 6.10s, 78.00MB read
+Requests/sec: 116593.41
+Transfer/sec:     12.79MB
+== 3 netty json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   593.38us  435.52us  12.26ms   95.91%
+    Req/Sec    28.74k     2.42k   37.68k    69.14%
+  Latency Distribution
+     50%  496.00us
+     75%  615.00us
+     90%  784.00us
+     99%    2.72ms
+  694621 requests in 6.10s, 89.43MB read
+Requests/sec: 113868.66
+Transfer/sec:     14.66MB
+== 3 netty json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     4.77ms    1.38ms  22.04ms   90.88%
+    Req/Sec    27.07k     3.67k   53.28k    81.93%
+  Latency Distribution
+     50%    4.44ms
+     75%    5.09ms
+     90%    5.89ms
+     99%    9.75ms
+  640785 requests in 6.08s, 82.50MB read
+Requests/sec: 105369.76
+Transfer/sec:     13.57MB
+== 3 netty path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   667.61us  543.64us   9.59ms   94.27%
+    Req/Sec    26.18k     3.81k   51.40k    68.05%
+  Latency Distribution
+     50%  555.00us
+     75%  688.00us
+     90%    0.92ms
+     99%    3.82ms
+  627739 requests in 6.10s, 82.48MB read
+Requests/sec: 102919.83
+Transfer/sec:     13.52MB
+== 3 netty echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     0.86ms  633.08us   9.58ms   92.74%
+    Req/Sec    20.41k     3.27k   39.11k    82.92%
+  Latency Distribution
+     50%  688.00us
+     75%    0.89ms
+     90%    1.19ms
+     99%    4.20ms
+  487257 requests in 6.04s, 72.49MB read
+Requests/sec:  80663.58
+Transfer/sec:     12.00MB
+== 3 summer text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   678.56us  353.80us   9.40ms   78.21%
+    Req/Sec    23.95k     3.70k   41.51k    66.25%
+  Latency Distribution
+     50%  612.00us
+     75%    0.91ms
+     90%    1.04ms
+     99%    1.60ms
+  571913 requests in 6.03s, 70.90MB read
+  Socket errors: connect 0, read 0, write 0, timeout 60
+Requests/sec:  94800.50
+Transfer/sec:     11.75MB
+== 3 summer json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   695.84us  386.64us  10.69ms   77.95%
+    Req/Sec    23.46k     4.33k   58.64k    72.20%
+  Latency Distribution
+     50%  639.00us
+     75%    0.91ms
+     90%    1.08ms
+     99%    1.72ms
+  562595 requests in 6.10s, 72.43MB read
+Requests/sec:  92233.60
+Transfer/sec:     11.87MB
+== 3 summer json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     4.48ms    2.63ms  12.47ms   60.12%
+    Req/Sec    28.72k     3.74k   75.81k    95.36%
+  Latency Distribution
+     50%    4.86ms
+     75%    6.57ms
+     90%    7.66ms
+     99%    9.55ms
+  677100 requests in 6.08s, 87.17MB read
+Requests/sec: 111309.44
+Transfer/sec:     14.33MB
+== 3 summer path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   704.77us  374.74us   9.09ms   79.30%
+    Req/Sec    23.00k     3.34k   36.38k    69.42%
+  Latency Distribution
+     50%  647.00us
+     75%    0.92ms
+     90%    1.06ms
+     99%    1.68ms
+  553673 requests in 6.10s, 72.75MB read
+Requests/sec:  90775.90
+Transfer/sec:     11.93MB
+== 3 summer echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   794.88us  423.92us  10.64ms   74.44%
+    Req/Sec    20.49k     2.39k   25.03k    68.72%
+  Latency Distribution
+     50%  767.00us
+     75%    1.00ms
+     90%    1.25ms
+     99%    1.90ms
+  495469 requests in 6.10s, 73.71MB read
+Requests/sec:  81222.51
+Transfer/sec:     12.08MB
+== 3 summer database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     3.17ms    1.24ms  18.27ms   75.11%
+    Req/Sec     5.10k     1.07k   17.45k    88.38%
+  Latency Distribution
+     50%    3.24ms
+     75%    3.79ms
+     90%    4.50ms
+     99%    7.18ms
+  122406 requests in 6.10s, 17.72MB read
+Requests/sec:  20068.52
+Transfer/sec:      2.90MB
+== 3 spring https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.34ms    1.64ms  54.02ms   93.64%
+    Req/Sec     7.11k     1.11k    8.71k    85.42%
+  Latency Distribution
+     50%    2.06ms
+     75%    2.83ms
+     90%    3.33ms
+     99%    7.32ms
+  169822 requests in 6.02s, 21.54MB read
+Requests/sec:  28198.05
+Transfer/sec:      3.58MB
+== 3 spring h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #2.
+Warm-up started for thread #0.
+Warm-up started for thread #1.
+progress: 6% of clients started
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+progress: 68% of clients started
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+progress: 75% of clients started
+progress: 81% of clients started
+progress: 87% of clients started
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+Warm-up started for thread #3.
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_128_GCM_SHA256
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+
+finished in 6.04s, 22344.33 req/s, 1.71MB/s
+requests: 134066 total, 134706 started, 134066 done, 134066 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 134071 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 10.23MB (10728892) total, 4.48MB (4693253) headers (space savings 59.76%), 3.45MB (3619782) data
+                     min         max         mean         sd        +/- sd
+time for request:      238us    311.33ms     27.85ms     19.91ms    86.44%
+time for connect:    33.45ms    114.92ms     60.93ms     16.96ms    70.31%
+time to 1st byte:    65.41ms    193.51ms    103.08ms     28.78ms    71.88%
+req/s           :     305.62      392.93      349.04       17.13    68.75%
+== 3 summer https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.70ms    9.23ms 192.32ms   99.00%
+    Req/Sec    18.83k     4.61k   29.55k    79.32%
+  Latency Distribution
+     50%  762.00us
+     75%    0.95ms
+     90%    1.23ms
+     99%   10.89ms
+  444428 requests in 6.03s, 57.22MB read
+  Socket errors: connect 0, read 0, write 0, timeout 20
+Requests/sec:  73731.37
+Transfer/sec:      9.49MB
+== 3 summer h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #1.
+Warm-up started for thread #0.
+Warm-up started for thread #2.
+progress: 6% of clients started
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+progress: 68% of clients started
+progress: 75% of clients started
+progress: 81% of clients started
+progress: 87% of clients started
+progress: 93% of clients started
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+Warm-up started for thread #3.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_256_GCM_SHA384
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+
+finished in 6.04s, 332581.67 req/s, 28.55MB/s
+requests: 1995490 total, 1996130 started, 1995490 done, 1995490 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 1995490 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 171.28MB (179596020) total, 85.64MB (89797050) headers (space savings 48.28%), 51.38MB (53878230) data
+                     min         max         mean         sd        +/- sd
+time for request:       90us     86.40ms      1.86ms      1.62ms    94.15%
+time for connect:     7.48ms     78.69ms     43.48ms     20.23ms    60.94%
+time to 1st byte:    76.08ms    119.82ms     97.69ms     14.59ms    40.63%
+req/s           :    5095.69     5315.73     5196.03       59.79    60.94%
+== 3 go https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.17ms  841.04us  12.07ms   68.80%
+    Req/Sec    14.46k     1.10k   18.34k    73.75%
+  Latency Distribution
+     50%    1.08ms
+     75%    1.65ms
+     90%    2.25ms
+     99%    3.56ms
+  345407 requests in 6.02s, 44.47MB read
+Requests/sec:  57361.18
+Transfer/sec:      7.39MB
+== 3 go h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #3.
+Warm-up started for thread #2.
+Warm-up started for thread #0.
+Warm-up started for thread #1.
+progress: 6% of clients started
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+progress: 68% of clients started
+progress: 75% of clients started
+progress: 81% of clients started
+progress: 87% of clients started
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Warm-up phase is over for thread #Main benchmark duration is started for thread #0.
+1.
+Main benchmark duration is started for thread #1.
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_128_GCM_SHA256
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+
+finished in 6.02s, 45298.83 req/s, 2.12MB/s
+requests: 271793 total, 272433 started, 271793 done, 271793 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 271814 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 12.72MB (13333682) total, 1.05MB (1098520) headers (space savings 95.35%), 7.00MB (7338411) data
+                     min         max         mean         sd        +/- sd
+time for request:       85us     57.13ms     14.06ms      6.76ms    72.05%
+time for connect:     2.22ms     17.96ms      9.18ms      5.16ms    57.81%
+time to 1st byte:     7.91ms     34.56ms     19.97ms      9.17ms    50.00%
+req/s           :     683.07      741.30      707.68       14.56    62.50%
+== 3 quarkus https 64
+Running 6s test @ https://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.26ms    2.48ms  75.04ms   98.05%
+    Req/Sec    15.38k     3.25k   32.83k    91.74%
+  Latency Distribution
+     50%    0.91ms
+     75%    1.19ms
+     90%    1.61ms
+     99%    6.06ms
+  370417 requests in 6.10s, 34.62MB read
+Requests/sec:  60718.42
+Transfer/sec:      5.67MB
+== 3 quarkus h2 64x10
+starting benchmark...
+spawning thread #0: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #1: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #2: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+spawning thread #3: 16 total client(s). Timing-based test with 0s of warm-up time and 6s of main duration for measurements.
+Warm-up started for thread #3.
+Warm-up started for thread #0.
+Warm-up started for thread #1.
+progress: 6% of clients started
+progress: 12% of clients started
+progress: 18% of clients started
+progress: 25% of clients started
+progress: 31% of clients started
+progress: 37% of clients started
+progress: 43% of clients started
+progress: 50% of clients started
+progress: 56% of clients started
+progress: 62% of clients started
+progress: 68% of clients started
+progress: 75% of clients started
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+progress: 81% of clients started
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+progress: 87% of clients started
+progress: 93% of clients started
+progress: 100% of clients started
+Warm-up started for thread #2.
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+TLS Protocol: TLSv1.3
+Cipher: TLS_AES_256_GCM_SHA384
+Server Temp Key: X25519 253 bits
+Application protocol: h2
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+
+finished in 6.04s, 165575.00 req/s, 8.37MB/s
+requests: 993450 total, 994090 started, 993450 done, 993450 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 993450 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 50.22MB (52656498) total, 2.84MB (2981630) headers (space savings 94.44%), 25.58MB (26823150) data
+                     min         max         mean         sd        +/- sd
+time for request:      398us     82.83ms      3.83ms      2.34ms    91.75%
+time for connect:     6.69ms     87.90ms     38.16ms     22.79ms    60.94%
+time to 1st byte:    36.75ms    125.55ms     82.32ms     23.84ms    62.50%
+req/s           :    1346.43     2716.57     2586.84      307.77    93.75%
+== 3 go text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.07ms    0.94ms  15.36ms   83.32%
+    Req/Sec    16.71k     2.24k   26.21k    78.75%
+  Latency Distribution
+     50%    0.92ms
+     75%    1.45ms
+     90%    2.02ms
+     99%    4.70ms
+  399202 requests in 6.03s, 43.78MB read
+Requests/sec:  66208.75
+Transfer/sec:      7.26MB
+== 3 go json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.05ms  828.36us  12.34ms   74.57%
+    Req/Sec    16.50k     2.07k   41.28k    89.63%
+  Latency Distribution
+     50%    0.94ms
+     75%    1.46ms
+     90%    2.01ms
+     99%    3.80ms
+  395739 requests in 6.10s, 50.95MB read
+Requests/sec:  64878.48
+Transfer/sec:      8.35MB
+== 3 go json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     8.44ms    3.16ms  34.52ms   77.49%
+    Req/Sec    15.33k     1.37k   20.41k    70.42%
+  Latency Distribution
+     50%    8.18ms
+     75%    9.97ms
+     90%   11.98ms
+     99%   18.90ms
+  366130 requests in 6.07s, 47.14MB read
+Requests/sec:  60282.22
+Transfer/sec:      7.76MB
+== 3 go path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.05ms  766.67us   8.79ms   69.19%
+    Req/Sec    16.07k     1.30k   24.28k    83.06%
+  Latency Distribution
+     50%    0.96ms
+     75%    1.48ms
+     90%    2.04ms
+     99%    3.30ms
+  387051 requests in 6.10s, 50.86MB read
+Requests/sec:  63453.71
+Transfer/sec:      8.34MB
+== 3 go echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.42ms    1.03ms  10.72ms   68.07%
+    Req/Sec    12.04k     1.69k   25.27k    88.43%
+  Latency Distribution
+     50%    1.30ms
+     75%    2.01ms
+     90%    2.76ms
+     99%    4.44ms
+  289813 requests in 6.10s, 43.12MB read
+Requests/sec:  47512.74
+Transfer/sec:      7.07MB
+== 3 go database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.75ms    1.04ms  16.51ms   85.95%
+    Req/Sec     5.92k   813.87    12.14k    82.64%
+  Latency Distribution
+     50%    2.42ms
+     75%    3.08ms
+     90%    3.89ms
+     99%    7.67ms
+  142544 requests in 6.10s, 20.63MB read
+Requests/sec:  23369.88
+Transfer/sec:      3.38MB
+== 3 quarkus text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   646.85us  362.51us  10.01ms   91.91%
+    Req/Sec    25.56k     3.10k   50.42k    86.78%
+  Latency Distribution
+     50%  558.00us
+     75%  692.00us
+     90%    0.91ms
+     99%    1.66ms
+  615050 requests in 6.10s, 53.96MB read
+Requests/sec: 100835.37
+Transfer/sec:      8.85MB
+== 3 quarkus json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   722.67us  412.88us  10.27ms   92.30%
+    Req/Sec    23.09k     2.87k   50.18k    90.08%
+  Latency Distribution
+     50%  614.00us
+     75%  771.00us
+     90%    1.01ms
+     99%    2.27ms
+  555803 requests in 6.10s, 51.95MB read
+  Socket errors: connect 0, read 0, write 0, timeout 63
+Requests/sec:  91113.21
+Transfer/sec:      8.52MB
+== 3 quarkus json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     5.34ms    1.18ms  27.42ms   86.65%
+    Req/Sec    24.12k     3.74k   59.76k    94.12%
+  Latency Distribution
+     50%    5.05ms
+     75%    5.70ms
+     90%    6.70ms
+     99%    8.89ms
+  570849 requests in 6.09s, 53.35MB read
+Requests/sec:  93798.03
+Transfer/sec:      8.77MB
+== 3 quarkus path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   651.20us  219.33us   4.84ms   84.64%
+    Req/Sec    24.62k     3.62k   60.43k    96.28%
+  Latency Distribution
+     50%  583.00us
+     75%  730.00us
+     90%    0.90ms
+     99%    1.48ms
+  592727 requests in 6.10s, 56.97MB read
+Requests/sec:  97174.41
+Transfer/sec:      9.34MB
+== 3 quarkus echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   762.09us  260.28us   7.05ms   85.40%
+    Req/Sec    21.17k     2.40k   38.23k    84.71%
+  Latency Distribution
+     50%  693.00us
+     75%  827.00us
+     90%    1.06ms
+     99%    1.64ms
+  509674 requests in 6.10s, 57.84MB read
+Requests/sec:  83553.66
+Transfer/sec:      9.48MB
+== 3 quarkus database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     2.98ms    2.13ms  51.80ms   90.01%
+    Req/Sec     5.77k     1.15k   16.95k    85.89%
+  Latency Distribution
+     50%    2.51ms
+     75%    3.45ms
+     90%    4.85ms
+     99%   11.57ms
+  138364 requests in 6.10s, 15.15MB read
+Requests/sec:  22683.15
+Transfer/sec:      2.48MB
+== 3 tomcat text 64
+Running 6s test @ http://127.0.0.1:8080/
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.34ms    0.88ms  27.55ms   92.34%
+    Req/Sec    12.42k     1.33k   19.89k    81.82%
+  Latency Distribution
+     50%    1.18ms
+     75%    1.68ms
+     90%    1.94ms
+     99%    3.62ms
+  299007 requests in 6.10s, 32.22MB read
+Requests/sec:  49016.43
+Transfer/sec:      5.28MB
+== 3 tomcat json 64
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.41ms  793.57us  22.15ms   88.89%
+    Req/Sec    11.74k     1.21k   21.07k    82.23%
+  Latency Distribution
+     50%    1.25ms
+     75%    1.78ms
+     90%    2.03ms
+     99%    3.75ms
+  282859 requests in 6.10s, 35.88MB read
+Requests/sec:  46371.70
+Transfer/sec:      5.88MB
+== 3 tomcat json 512
+Running 6s test @ http://127.0.0.1:8080/json
+  4 threads and 512 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     8.32ms    3.29ms 219.77ms   84.90%
+    Req/Sec    15.06k     1.28k   17.92k    79.92%
+  Latency Distribution
+     50%    8.03ms
+     75%    9.42ms
+     90%   11.31ms
+     99%   16.29ms
+  358170 requests in 6.07s, 45.43MB read
+Requests/sec:  58969.58
+Transfer/sec:      7.48MB
+== 3 tomcat path 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.60ms    0.92ms  26.90ms   89.99%
+    Req/Sec    10.38k     0.96k   16.97k    72.92%
+  Latency Distribution
+     50%    1.57ms
+     75%    1.92ms
+     90%    2.25ms
+     99%    4.91ms
+  247793 requests in 6.02s, 32.09MB read
+Requests/sec:  41162.91
+Transfer/sec:      5.33MB
+== 3 tomcat echo 64
+Running 6s test @ http://127.0.0.1:8080/echo
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     1.69ms    0.95ms  22.24ms   87.56%
+    Req/Sec     9.79k     1.05k   15.81k    82.23%
+  Latency Distribution
+     50%    1.54ms
+     75%    2.13ms
+     90%    2.47ms
+     99%    4.97ms
+  235747 requests in 6.10s, 34.62MB read
+Requests/sec:  38649.18
+Transfer/sec:      5.68MB
+== 3 tomcat database 64
+Running 6s test @ http://127.0.0.1:8080
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency     4.65ms    5.05ms  84.57ms   87.36%
+    Req/Sec     4.51k     0.93k    8.35k    65.00%
+  Latency Distribution
+     50%    2.91ms
+     75%    6.39ms
+     90%   10.85ms
+     99%   23.33ms
+  107788 requests in 6.03s, 15.40MB read
+  Socket errors: connect 0, read 0, write 0, timeout 7
+Requests/sec:  17886.73
+Transfer/sec:      2.55MB

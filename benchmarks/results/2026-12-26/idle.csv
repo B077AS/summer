@@ -1,0 +1,7 @@
+server,before_mb,with_10000_connections_mb,alive
+summer,73,88,10000
+spring,174,351,10000
+quarkus,132,173,10000
+tomcat,115,283,10000
+netty,92,134,10000
+go,14,202,10000

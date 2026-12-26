@@ -1,0 +1,13 @@
+round,server,test,connections,rps,p50_us,p99_us,cpu_us_per_request,errors,memory_mb
+1,spring-virtual,text,64,27751,2500,4360,52.9,0,175
+1,spring-virtual,json,64,26943,2540,4570,54.5,0,177
+1,spring-virtual,json,512,37537,12990,38890,50.2,0,205
+1,spring-virtual,path,64,26677,2550,4660,55.9,0,209
+1,spring-virtual,echo,64,24237,2420,5520,66.3,0,234
+1,spring-virtual,database,64,15398,3780,11550,117.3,0,244
+1,spring-pool,text,64,32031,1780,5280,50.3,0,181
+1,spring-pool,json,64,32528,1720,4860,50.1,0,183
+1,spring-pool,json,512,38715,12230,25580,46.6,0,218
+1,spring-pool,path,64,27760,2090,7150,57.6,0,227
+1,spring-pool,echo,64,24970,2300,6300,65.9,0,246
+1,spring-pool,database,64,14047,3450,28840,139.5,0,257
