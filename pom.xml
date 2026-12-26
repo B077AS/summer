@@ -29,6 +29,7 @@
         <module>summer-app</module>
         <module>summer-sample</module>
         <module>summer-archetype</module>
+        <module>summer-docs</module>
     </modules>
 
     <properties>

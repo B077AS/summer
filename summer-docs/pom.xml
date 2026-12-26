@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.b077as.summer</groupId>
+        <artifactId>summer-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>summer-docs</artifactId>
+    <name>Summer documentation</name>
+    <description>Never published: the pages of summer.williamsolari.com, and a test that compiles their examples and follows their links.</description>
+
+    <properties>
+        <maven.install.skip>true</maven.install.skip>
+        <maven.deploy.skip>true</maven.deploy.skip>
+    </properties>
+
+    <dependencies>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-starter</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-data</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-security</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-pages</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-scheduler</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-mail</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-client</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-openapi</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-test</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-processor</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>1.18.48</version><scope>test</scope></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope></dependency>
+        <!-- the tests on the pages are run too -->
+        <dependency><groupId>org.junit.platform</groupId><artifactId>junit-platform-launcher</artifactId><version>${junit.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><version>2.3.232</version><scope>test</scope></dependency>
+    </dependencies>
+</project>
