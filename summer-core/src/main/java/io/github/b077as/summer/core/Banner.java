@@ -16,7 +16,11 @@ import java.util.Properties;
  */
 final class Banner {
     /** What the place it is printed to can show. */
-    enum Look { LINE, TEXT, COLOURS, ALL_COLOURS }
+    enum Look {
+        LINE, TEXT, COLOURS, ALL_COLOURS,
+        /** IntelliJ's Run window: its lines are further apart than a block character is high. */
+        SPACED
+    }
 
     private static final String BLOCKS = "█▀▄";
     private static final int NOTHING = -1, INK = -2, RED = 0, SHADE = 1, LIGHT = 2;
@@ -40,6 +44,10 @@ final class Banner {
             "...X.X..X.X.X.X.X.X.X.X....X...",
             "XXX...XXX.X.X.X.X.X.X..XXX.X..."};
     private static final int NAME_X = 13, NAME_Y = 2;
+    /** Where there is one line for each row of pixels. */
+    private static final int SPACED_NAME_X = 11, SPACED_NAME_Y = 1, SPACED_TEXT_Y = 7;
+    /** Seen on a light and on a dark background: a background cannot take the colour of the text. */
+    private static final String GREY = "2;140;150;156";
 
     private Banner() { }
 
@@ -57,7 +65,13 @@ final class Banner {
             return;
         }
         String own = own(application);
-        if (own == null) System.out.print(look == Look.TEXT ? text(version, java, name) : drawn(look, version, java, name));
+        if (own == null) {
+            System.out.print(switch (look) {
+                case TEXT -> text(version, java, name);
+                case SPACED -> spaced(version, java, name);
+                default -> drawn(look, version, java, name);
+            });
+        }
         else if (System.out.charset().newEncoder().canEncode(own)) System.out.print(own);
         else log.log(System.Logger.Level.INFO, line(version, java, name));
         System.out.flush();
@@ -66,8 +80,10 @@ final class Banner {
     /** @param screen whether somebody is watching, and not a file or a log collector */
     static Look look(Map<String, String> env, String os, Charset charset, boolean screen, boolean intelliJ) {
         if (!screen) return Look.LINE;
+        Terminal.Colors colors = Terminal.colors(env, os, intelliJ);
+        if (intelliJ && colors == Terminal.Colors.ALL) return Look.SPACED;
         if (!charset.canEncode() || !charset.newEncoder().canEncode(BLOCKS)) return Look.TEXT;
-        return switch (Terminal.colors(env, os, intelliJ)) {
+        return switch (colors) {
             case NONE -> Look.TEXT;
             case SOME -> Look.COLOURS;
             case ALL -> Look.ALL_COLOURS;
@@ -95,7 +111,7 @@ final class Banner {
             StringBuilder line = new StringBuilder("  ");
             int width = row < 4 ? NAME_X + NAME[0].length() : SUN[0].length();
             for (int x = 0; x < width; x++) {
-                int top = pixel(x, 2 * row), bottom = pixel(x, 2 * row + 1);
+                int top = pixel(x, 2 * row, NAME_X, NAME_Y), bottom = pixel(x, 2 * row + 1, NAME_X, NAME_Y);
                 if (top == NOTHING && bottom == NOTHING) line.append(' ');
                 else if (top == bottom) paint(line, foreground(look, top), "█");
                 else if (bottom == NOTHING) paint(line, foreground(look, top), "▀");
@@ -104,16 +120,47 @@ final class Banner {
             }
             if (row == 4) {
                 line.append(" ".repeat(NAME_X - width));
-                paint(line, "1;" + foreground(look, RED), version);
-                line.append("   Java ").append(java);
-                if (!name.isEmpty()) line.append("   ").append(name);
+                about(line, look, version, java, name);
             }
             out.append(line.toString().stripTrailing()).append('\n');
         }
         return out.append('\n').toString();
     }
 
-    private static int pixel(int x, int y) {
+    /**
+     * Only backgrounds, which fill a line from top to bottom and so leave no gaps between two of them. One pixel is one line high
+     * and three characters wide, which is about square there.
+     */
+    static String spaced(String version, String java, String name) {
+        StringBuilder out = new StringBuilder("\n");
+        int sun = SUN[0].length();
+        for (int y = 0; y < SUN.length; y++) {
+            StringBuilder line = new StringBuilder("  ");
+            int width = y == SPACED_TEXT_Y ? sun : SPACED_NAME_X + NAME[0].length();
+            for (int x = 0, next; x < width; x = next) {
+                int colour = pixel(x, y, SPACED_NAME_X, SPACED_NAME_Y);
+                next = x + 1;
+                while (next < width && pixel(next, y, SPACED_NAME_X, SPACED_NAME_Y) == colour) next++;
+                String cells = "   ".repeat(next - x);
+                if (colour == NOTHING) line.append(cells);
+                else paint(line, "48;" + (colour == INK ? GREY : EXACT[colour]), cells);
+            }
+            if (y == SPACED_TEXT_Y) {
+                line.append("   ".repeat(SPACED_NAME_X - sun));
+                about(line, Look.ALL_COLOURS, version, java, name);
+            }
+            out.append(line.toString().stripTrailing()).append('\n');
+        }
+        return out.append('\n').toString();
+    }
+
+    private static void about(StringBuilder line, Look look, String version, String java, String name) {
+        paint(line, "1;" + foreground(look, RED), version);
+        line.append("   Java ").append(java);
+        if (!name.isEmpty()) line.append("   ").append(name);
+    }
+
+    private static int pixel(int x, int y, int nameX, int nameY) {
         if (x < SUN[0].length()) {
             if (y >= SUN.length) return NOTHING;
             return switch (SUN[y].charAt(x)) {
@@ -123,7 +170,7 @@ final class Banner {
                 default -> NOTHING;
             };
         }
-        int letterX = x - NAME_X, letterY = y - NAME_Y;
+        int letterX = x - nameX, letterY = y - nameY;
         return letterX >= 0 && letterY >= 0 && letterY < NAME.length && NAME[letterY].charAt(letterX) == 'X' ? INK : NOTHING;
     }
 

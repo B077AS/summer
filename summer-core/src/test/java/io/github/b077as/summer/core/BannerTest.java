@@ -37,6 +37,19 @@ class BannerTest {
                 """, withoutColours(Banner.drawn(Look.ALL_COLOURS, "1.2.3", "25.0.5", "")));
     }
 
+    /** Without gaps between the lines, whatever the font: every pixel is a background, three characters wide. */
+    @Test void inIntelliJ() {
+        String banner = Banner.spaced("1.2.3", "25.0.5", "Notes");
+        String pixels = banner.replaceAll("\u001b\\[48;2;227;36;43m( +)\u001b\\[0m", "<$1>").replaceAll("\u001b\\[48;[0-9;]*m( +)\u001b\\[0m", "[$1]");
+        String[] lines = pixels.split("\n", -1);
+        assertEquals(12, lines.length);
+        assertEquals("  " + " ".repeat(12) + "<   >", lines[1]);
+        assertEquals("        <   >[   ]<         >", lines[4].substring(0, 29), "the light on the sun is one pixel like the others");
+        assertTrue(withoutColours(lines[8]).endsWith("1.2.3   Java 25.0.5   Notes"), lines[8]);
+        assertFalse(banner.chars().anyMatch(c -> c > 0x7e), "no character that a font draws its own way");
+        assertTrue(Banner.spaced("1", "25", "").contains("Java 25\n"));
+    }
+
     @Test void theNameOfTheApplicationOnlyWhereThereIsOne() {
         assertTrue(withoutColours(Banner.drawn(Look.COLOURS, "1", "25", "Notes")).contains("1   Java 25   Notes\n"));
         assertTrue(Banner.text("1", "25", "Notes").contains("Java 25   Notes\n"));
@@ -63,7 +76,9 @@ class BannerTest {
         assertEquals(Look.TEXT, look("Linux", utf8, "TERM", "dumb"));
         assertEquals(Look.TEXT, look("Linux", utf8, "TERM", "xterm", "COLORTERM", "truecolor", "NO_COLOR", "1"));
         assertEquals(Look.LINE, Banner.look(Map.of("WT_SESSION", "x"), "Windows 11", utf8, false, false));
-        assertEquals(Look.ALL_COLOURS, Banner.look(Map.of(), "Windows 11", utf8, true, true), "IntelliJ");
+        assertEquals(Look.SPACED, Banner.look(Map.of(), "Windows 11", utf8, true, true), "IntelliJ");
+        assertEquals(Look.SPACED, Banner.look(Map.of(), "Windows 11", Charset.forName("windows-1252"), true, true), "there it needs no block characters");
+        assertEquals(Look.TEXT, Banner.look(Map.of("NO_COLOR", "1"), "Windows 11", utf8, true, true));
     }
 
     @Test void aBannerOfTheApplicationsOwn(@TempDir Path tmp) throws Exception {
