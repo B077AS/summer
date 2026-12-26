@@ -50,7 +50,7 @@ final class Graph {
     final ProcessingEnvironment env;
     /** The {@code @Row} records, to be registered with {@code Db}. */
     final java.util.Set<TypeElement> rows = new java.util.TreeSet<>(java.util.Comparator.comparing(t -> t.getQualifiedName().toString()));
-    /** The {@code @View} records, to be registered for use outside a request. */
+    /** Every {@code @View}, to be registered for use outside a request. */
     final java.util.Set<TypeElement> views = new java.util.TreeSet<>(java.util.Comparator.comparing(t -> t.getQualifiedName().toString()));
     final Types types;
     final Elements elements;

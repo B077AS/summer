@@ -10,8 +10,16 @@ import io.github.b077as.summer.processor.PageParser.Text;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.RecordComponentElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.ExecutableType;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.ElementFilter;
 import javax.tools.Diagnostic;
 import javax.tools.JavaFileObject;
 import java.io.IOException;
@@ -21,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -32,7 +41,7 @@ import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Turns the template of a {@code @View} record into a Java class that writes the page. */
+/** Turns the template of a {@code @View} into a Java class that writes the page. */
 final class PageCompiler {
     static final String PACKAGE = "io.github.b077as.summer.pages.";
     static final String VIEW = PACKAGE + "View";
@@ -49,8 +58,10 @@ final class PageCompiler {
     private static final List<String> SEO = List.of("title", "description", "image", "type", "site", "path", "noindex");
     private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z0-9_-]+");
     /** What an expression reads as something else. */
-    private static final Set<String> TAKEN = Set.of("and", "or", "not", "true", "false", "null", "user", "can", "is", "msg", "lang", "error", "url", "raw");
+    private static final Set<String> TAKEN = Set.of("and", "or", "not", "true", "false", "null", "user", "can", "is", "msg", "lang", "error", "url", "raw", "once");
     private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    private static final Pattern ONCE = Pattern.compile("\\bonce\\s*\\(");
+    private static final Pattern ATTRIBUTE = Pattern.compile("\\bm_([\\w$]+)");
     private static final Pattern ENTITY = Pattern.compile("&(?:#([0-9]{1,7})|#[xX]([0-9A-Fa-f]{1,6})|([A-Za-z][A-Za-z0-9]*));");
     /** An address whose host ends with a value, shown here as NUL. */
     private static final Pattern HOST = Pattern.compile("(?is)\\s*(?:https?:)?//[^/?#]*\0(?:[/?#:].*)?");
@@ -68,6 +79,8 @@ final class PageCompiler {
     private String theme = "";
     private PageMessages messages;
     private final Map<String, TypeElement> everywhere;
+    /** Private fields of the page that nothing reads out. */
+    private final Map<String, String> closed = new HashMap<>();
     /** Whether it writes full addresses, for which the application needs {@code web.url}. */
     private boolean addressed;
     /** Whether the element being written is inside {@code <head>}, and who writes its title. */
@@ -125,8 +138,9 @@ final class PageCompiler {
 
     static void compile(ProcessingEnvironment env, Path output, TypeElement view, Map<String, TypeElement> everywhere) {
         var messager = env.getMessager();
-        if (view.getKind() != ElementKind.RECORD || !view.getTypeParameters().isEmpty()) {
-            messager.printMessage(Diagnostic.Kind.ERROR, "@View goes on a record that is not generic", view);
+        boolean page = view.getKind() == ElementKind.RECORD || view.getKind() == ElementKind.CLASS && !view.getModifiers().contains(Modifier.ABSTRACT);
+        if (!page || !view.getTypeParameters().isEmpty()) {
+            messager.printMessage(Diagnostic.Kind.ERROR, "@View goes on a class or a record, neither abstract nor generic", view);
             return;
         }
         PageCompiler compiler = new PageCompiler(env, output, everywhere);
@@ -154,18 +168,29 @@ final class PageCompiler {
 
     private String generate(TypeElement view, String path) throws IOException {
         Map<String, Value> scope = new LinkedHashMap<>();
-        StringBuilder declarations = new StringBuilder();
+        Map<String, String> read = new LinkedHashMap<>();
         var expressions = new PageExpression(env, scope, "", "h", names);
-        for (RecordComponentElement c : view.getRecordComponents()) {
-            String name = c.getSimpleName().toString();
+        attributes(view).forEach((name, attribute) -> {
             free(name, path, 1);
-            Value value = expressions.unwrapped("model." + name + "()", c.getAccessor().getReturnType());
-            declarations.append("        var m_").append(name).append(" = ").append(value.code()).append(";\n");
-            scope.put(name, new Value("m_" + name, value.type()));
-        }
+            try {
+                Value value = expressions.unwrapped(attribute.code(), attribute.type());
+                read.put(name, value.code());
+                scope.put(name, new Value("m_" + name, value.type()));
+            } catch (IllegalArgumentException e) {
+                throw new Problem(path, 1, name + e.getMessage().replaceFirst("^\\{}", ""));
+            }
+        });
         template = path;
         include(load(path, 1), new Context(scope, Map.of()));
         flush();
+        // only what the template shows: a class may have methods that are not for it
+        Set<String> used = new HashSet<>();
+        Matcher local = ATTRIBUTE.matcher(code);
+        while (local.find()) used.add(local.group(1));
+        StringBuilder declarations = new StringBuilder();
+        read.forEach((name, from) -> {
+            if (used.contains(name)) declarations.append("        var m_").append(name).append(" = ").append(from).append(";\n");
+        });
 
         String qualified = generatedName(env, view);
         int dot = qualified.lastIndexOf('.');
@@ -173,7 +198,7 @@ final class PageCompiler {
         StringBuilder set = new StringBuilder("java.util.Set.of(");
         for (String f : fragments) set.append(set.charAt(set.length() - 1) == '(' ? "" : ", ").append(WiringWriter.quote(f));
         set.append(')');
-        String visibility = view.getModifiers().contains(javax.lang.model.element.Modifier.PUBLIC) ? "public " : "";
+        String visibility = view.getModifiers().contains(Modifier.PUBLIC) ? "public " : "";
         return (dot < 0 ? "" : "package " + qualified.substring(0, dot) + ";\n\n")
                 + "// written by summer-processor from templates/" + path + ".html\n"
                 + "@SuppressWarnings(\"all\")\n"
@@ -201,6 +226,61 @@ final class PageCompiler {
                 + declarations + code
                 + "    }\n"
                 + "}\n";
+    }
+
+    /** What a template may show of its page, by name: how to read it from {@code model}, and its type. */
+    private Map<String, Value> attributes(TypeElement view) {
+        Map<String, Value> out = new LinkedHashMap<>();
+        if (view.getKind() == ElementKind.RECORD) {
+            for (RecordComponentElement c : view.getRecordComponents()) {
+                out.put(c.getSimpleName().toString(), new Value("model." + c.getSimpleName() + "()", c.getAccessor().getReturnType()));
+            }
+            return out;
+        }
+        var members = env.getElementUtils().getAllMembers(view);
+        DeclaredType type = (DeclaredType) view.asType();
+        List<ExecutableElement> methods = ElementFilter.methodsIn(members).stream().filter(PageCompiler::reads).toList();
+        for (boolean getters : new boolean[] {false, true}) {          // as for any other object, total() comes before getTotal()
+            for (ExecutableElement m : methods) {
+                String called = m.getSimpleName().toString(), name = property(m);
+                if (getters == name.equals(called)) continue;
+                TypeMirror returns = ((ExecutableType) env.getTypeUtils().asMemberOf(type, m)).getReturnType();
+                out.putIfAbsent(name, new Value("model." + called + "()", returns));
+            }
+        }
+        for (VariableElement f : ElementFilter.fieldsIn(members)) {
+            String name = f.getSimpleName().toString();
+            if (f.getModifiers().contains(Modifier.STATIC) || out.containsKey(name)) continue;
+            boolean near = env.getElementUtils().getPackageOf(f).equals(env.getElementUtils().getPackageOf(view));
+            if (f.getModifiers().contains(Modifier.PUBLIC) || near && !f.getModifiers().contains(Modifier.PRIVATE)) {
+                out.put(name, new Value("model." + name, env.getTypeUtils().asMemberOf(type, f)));
+            }
+        }
+        for (TypeElement t = view; t != null; t = (TypeElement) env.getTypeUtils().asElement(t.getSuperclass())) {
+            for (VariableElement f : ElementFilter.fieldsIn(t.getEnclosedElements())) {
+                String name = f.getSimpleName().toString();
+                if (!out.containsKey(name)) closed.put(name, t.getSimpleName() + "." + name + " needs a getter (Lombok's @Getter or @Data)");
+            }
+        }
+        return out;
+    }
+
+    /** A method that says something about its object, and takes nothing. */
+    private static boolean reads(ExecutableElement m) {
+        String name = m.getSimpleName().toString();
+        return m.getModifiers().contains(Modifier.PUBLIC) && !m.getModifiers().contains(Modifier.STATIC) && m.getParameters().isEmpty()
+                && m.getTypeParameters().isEmpty() && m.getReturnType().getKind() != TypeKind.VOID
+                && !((TypeElement) m.getEnclosingElement()).getQualifiedName().contentEquals("java.lang.Object")
+                && !name.equals("toString") && !name.equals("hashCode");
+    }
+
+    /** {@code getTitle} and {@code isOpen} are title and open; any other method keeps its name. */
+    private static String property(ExecutableElement m) {
+        String name = m.getSimpleName().toString();
+        String returns = m.getReturnType().toString();
+        int prefix = name.startsWith("get") ? 3 : name.startsWith("is") && (returns.equals("boolean") || returns.equals("java.lang.Boolean")) ? 2 : 0;
+        if (prefix == 0 || name.length() == prefix || Character.isLowerCase(name.charAt(prefix))) return name;
+        return Character.toLowerCase(name.charAt(prefix)) + name.substring(prefix + 1);
     }
 
     // ---- files
@@ -247,7 +327,7 @@ final class PageCompiler {
     }
 
     private PageExpression expression(String source, Context context) {
-        return new PageExpression(env, context.scope, source, "h", names).messages(messages).everywhere(everywhere, () -> addressed = true);
+        return new PageExpression(env, context.scope, source, "h", names).messages(messages).closed(closed).everywhere(everywhere, () -> addressed = true);
     }
 
     /** A name in a template means one thing: nothing may hide what every page has. */
@@ -345,6 +425,7 @@ final class PageCompiler {
                 out(p.text.replace("<", "&lt;"));
             } else if (p.text.strip().startsWith("raw(") && p.text.strip().endsWith(")")) {
                 String inner = p.text.strip();
+                if (ONCE.matcher(inner).find()) throw new Problem(template, p.line, "raw() is for markup of the application: what once() shows comes from the browser");
                 Value v = shown(value(inner.substring(4, inner.length() - 1), context, p.line), p.line);
                 line("h.unescaped(" + v.code() + ");");
             } else {

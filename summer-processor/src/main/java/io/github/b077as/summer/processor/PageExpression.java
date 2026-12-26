@@ -57,6 +57,13 @@ final class PageExpression {
     private PageMessages messages;
     private Map<String, TypeElement> everywhere = Map.of();
     private Runnable addressed = () -> { };
+    private Map<String, String> closed = Map.of();
+
+    /** Names that would be there if they could be read, and what to do about each. */
+    PageExpression closed(Map<String, String> why) {
+        this.closed = why;
+        return this;
+    }
 
     /** With what every page may show, and what to do when the expression writes a full address. */
     PageExpression everywhere(Map<String, TypeElement> data, Runnable url) {
@@ -319,6 +326,11 @@ final class PageExpression {
             return new Value(AUTH + ".userOrNull()", type("io.github.b077as.summer.security.User"));
         }
         if (token.equals("msg") && peek().equals("(")) return message(arguments());
+        if (token.equals("once") && peek().equals("(")) {
+            List<Value> a = arguments();
+            if (a.size() != 1 || !is(a.getFirst().type, "java.lang.String")) throw fail("once takes the name given to Redirect.once: once('saved')");
+            return new Value(html + ".once(" + a.getFirst().code + ")", type("java.lang.String"));
+        }
         if (token.equals("lang") && peek().equals("(")) {
             if (!arguments().isEmpty()) throw fail("lang() takes nothing");
             return new Value(html + ".language()", type("java.lang.String"));
@@ -339,6 +351,7 @@ final class PageExpression {
             return new Value(html + ".error(" + a.getFirst().code + ", " + a.get(1).code + ")", type("java.lang.String"));
         }
         if (token.equals("null")) throw fail("there is no null: {x} alone means it is there, {not x} that it is not");
+        if (closed.containsKey(token)) throw fail(closed.get(token));
         List<String> all = new ArrayList<>(scope.keySet());
         all.addAll(everywhere.keySet());
         throw fail("unknown name " + token + "; known here: " + String.join(", ", all));

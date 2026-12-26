@@ -97,7 +97,7 @@ public final class Mail {
         return this;
     }
 
-    /** A {@code @View} record of the application, rendered by summer-pages. */
+    /** A {@code @View} of the application, rendered by summer-pages. */
     public Mail page(Object view) {
         this.page = view;
         return this;

@@ -12,7 +12,9 @@ import java.lang.annotation.Target;
  * <pre>{@code
  * @EveryPage("site")
  * public class SiteInfo {
- *     public String version() { ... }
+ *     public String version() {
+ *         return "1.4.0";
+ *     }
  * }
  * }</pre>
  *
@@ -22,6 +24,6 @@ import java.lang.annotation.Target;
  */
 @Target(ElementType.TYPE) @Retention(RetentionPolicy.CLASS) @Documented
 public @interface EveryPage {
-    /** Its name in templates. No field of a page, parameter of a component or {@code sm-each} variable may have the same. */
+    /** Its name in templates. No attribute of a page, parameter of a component or {@code sm-each} variable may have the same. */
     String value();
 }

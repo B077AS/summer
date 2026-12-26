@@ -3,6 +3,7 @@ package io.github.b077as.summer.pages;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.http.CidrSet;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Method;
 import io.github.b077as.summer.http.Status;
@@ -13,6 +14,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
 /** The two scripts (public files, so no route and no access rule), and redirects for script requests. */
@@ -25,9 +27,12 @@ public class PageFilter implements Filter {
     /** New with every start: a page that sees another one reloads itself. */
     private final byte[] boot = UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII);
     private final boolean dev;
+    private final CidrSet proxies;
 
-    public PageFilter(PageViews views, @Config("pages.dev") @Default("false") boolean dev) {
+    public PageFilter(PageViews views, @Config("pages.dev") @Default("false") boolean dev,
+                      @Config("web.forwarded.trusted") @Default("") List<String> proxies) {
         this.views = views;
+        this.proxies = CidrSet.of(proxies.toArray(String[]::new));
         this.dev = dev;
         if (dev) {
             byte[] reload = read("reload.js");
@@ -50,10 +55,12 @@ public class PageFilter implements Filter {
                     .setHeader("Cache-Control", dev ? "no-store" : "public, max-age=3600").body(file);
             return;
         }
-        ScopedValue.where(PageViews.CURRENT, views).<Void, Exception>call(() -> {
+        Once once = new Once(exchange, proxies);
+        ScopedValue.where(PageViews.CURRENT, views).where(Once.CURRENT, once).<Void, Exception>call(() -> {
             next.proceed();
             return null;
         });
+        once.finish();
         var response = exchange.response();
         boolean scripted = request.headers().first("HX-Request") != null || request.headers().first("Summer-Modal") != null;
         String location = response.headers().first("Location");

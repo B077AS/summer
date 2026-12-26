@@ -93,6 +93,11 @@ public final class PageHtml {
         return app.url(text);
     }
 
+    /** {@code once('saved')}: what {@link Redirect#once} sent along, or null. Outside a request there is nothing. */
+    public String once(Object name) {
+        return call == null || !Once.CURRENT.isBound() ? null : Once.CURRENT.get().read(PageRuntime.str(name), on());
+    }
+
     /** {@code msg('key', a, b)}: {@code {0}} and {@code {1}} in the text are the values. A missing key shows itself. */
     public String message(String key, Object[] values) {
         String text = messages.get(locale, key);
