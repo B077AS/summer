@@ -11,17 +11,30 @@ The same small application was written six times and measured on the same comput
 
 More is better. 64 connections ask as fast as they get answers.
 
-| | Text | JSON | JSON, id in the path | JSON in and out | One row from PostgreSQL |
-|---|--:|--:|--:|--:|--:|
-| **Summer** | **116,000** | **100,000** | **75,000** | **80,000** | **20,000** |
-| Netty, by hand | 107,000 | 94,000 | 103,000 | 73,000 | not measured |
-| Quarkus | 92,000 | 83,000 | 83,000 | 70,000 | 23,000 |
-| Go | 66,000 | 58,000 | 54,000 | 45,000 | 21,000 |
-| Tomcat, by hand | 45,000 | 44,000 | 41,000 | 35,000 | 18,000 |
-| Spring Boot | 33,000 | 32,000 | 27,000 | 26,000 | 15,000 |
+| | Text | JSON | JSON, id in the path | JSON in and out |
+|---|--:|--:|--:|--:|
+| **Summer** | **116,000** | **100,000** | **75,000** | **80,000** |
+| Netty, by hand | 107,000 | 94,000 | 103,000 | 73,000 |
+| Quarkus | 92,000 | 83,000 | 83,000 | 70,000 |
+| Go | 66,000 | 58,000 | 54,000 | 45,000 |
+| Tomcat, by hand | 45,000 | 44,000 | 41,000 | 35,000 |
+| Spring Boot | 33,000 | 32,000 | 27,000 | 26,000 |
 
 Summer is about as fast as a server written by hand on Netty, except with an id in the path, where Netty is clearly ahead. It answers about three times as many requests as Spring Boot.
-With a query in each request, it is 1.4 times as many, and Quarkus and Go are a little ahead.
+
+## With a database
+
+Each request reads one row from PostgreSQL.
+
+| | Requests per second |
+|---|--:|
+| Quarkus | 23,000 |
+| Go | 21,000 |
+| **Summer** | **20,000** |
+| Tomcat, by hand | 18,000 |
+| Spring Boot | 15,000 |
+
+Summer answers 1.4 times as many as Spring Boot, and Quarkus and Go are a little ahead.
 
 ## Over HTTPS
 

@@ -49,7 +49,7 @@ Tomcat closes a connection after 100 requests unless it is told otherwise. It wa
   database test shows it.
 - **Quarkus is faster than Summer in the database test, and Go probably is too.** In the path test Netty is clearly faster. In the database test Summer uses less CPU for each request than any other, and does not use up its 2 CPUs.
 - **Over HTTPS, the slowest answers of Summer (p99) take longer than those of Go and Spring Boot,** although it answers more requests.
-- Go starts in no time and needs the least memory, as a native program does. Summer can be built as one too. That was not measured here.
+- Go starts in no time and needs the least memory, as a native program does. Summer can be built as one too; here it ran on the JVM, as the other Java servers did.
 - `wrk` sometimes counts "timeouts", for every server. They are none: the clock of Docker's Linux is set back by a millisecond or two every 30 seconds, and `wrk` takes
   a request that ends before it began for an endless one. No answer had an error status.
 - Somebody who knows a framework better may make it faster. Tell us how.
