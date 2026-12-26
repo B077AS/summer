@@ -641,6 +641,7 @@ class StreamedBodyTest {
             assertEquals(0, called.get());
 
             c.post(3, "/up", "content-length", "" + 200 * KB);
+            eventually("started", () -> called.get() == 1);                           // one that is over before that is never handled
             c.body(3, bytes(150 * KB), true);                                         // shorter than it said
             assertEquals(H2Error.PROTOCOL_ERROR, assertInstanceOf(H2Frame.Reset.class, c.next()).code());
             eventually("told", () -> thrown.get() instanceof BodyException);
@@ -648,6 +649,7 @@ class StreamedBodyTest {
 
             c.post(5, "/up", "content-length", "" + 200 * KB);
             c.body(5, bytes(1000), false);
+            eventually("started", () -> called.get() == 2);
             c.send(H2FrameWriter.reset(5, H2Error.CANCEL));
             eventually("told", () -> thrown.get() instanceof BodyException);
             thrown.set(null);
