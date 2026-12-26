@@ -104,6 +104,77 @@ Whoever opens a page that needs a login comes here first, and goes back there af
 
 A program that does not ask for HTML gets a 204 or a 401 instead of a page.
 
+## A login of your own
+
+`FormLogin` decides what happens at `POST /login`. If you want something else there, such as other fields or another page afterwards, write the route yourself. `Sessions` does the login:
+
+```java SignInController.java
+@Controller("/sign-in")
+@RequiredArgsConstructor
+public class SignInController {
+    private final Sessions sessions;
+
+    @Get
+    SignInView page(Request request) {
+        SignInView page = new SignInView();
+        page.setWrong("error".equals(request.rawQuery()));
+        return page;
+    }
+
+    @Post
+    @Public
+    Redirect signIn(Form form) {
+        String email = form.field("email").orElse("");
+        String password = form.field("password").orElse("");
+        try {
+            sessions.login(email, password);
+        } catch (Unauthorized e) {
+            return new Redirect("/sign-in?error");
+        }
+        return new Redirect("/welcome");
+    }
+}
+```
+
+```java SignInView.java
+@View("sign-in")
+@Getter
+@Setter
+public class SignInView {
+    private boolean wrong;
+}
+```
+
+```html templates/sign-in.html
+<form method="post">
+    <p sm-if="wrong">That was not right.</p>
+    <label>E-mail <input name="email"></label>
+    <label>Password <input name="password" type="password"></label>
+    <button>Sign in</button>
+</form>
+```
+
+```properties
+security.login.page=/sign-in
+```
+
+Keep `FormLogin.class` in your modules: it sends whoever is not logged in to that page, opens the page to them, and answers `POST /logout`. The limit on wrong passwords, the safe
+cookie and the check for other sites are in `sessions.login`, so your route has them too.
+
+> [!NOTE]
+> With a [second factor](accounts.md), `login` throws `SecondFactorRequired` when the password was right. It is an `Unauthorized` too, so catch it first, ask for the code, and finish
+> with `sessions.loginCode(code, client)`.
+
+If there is no password at all, such as with a link in a mail, find out yourself who it is, and then:
+
+```java
+sessions.start(user);
+```
+
+This checks nothing. Call it only when you are sure.
+
+Without `FormLogin`, take `Sessions.class` into your modules instead. Then nobody is sent to a login page, your page needs `@Public`, and you write the logout with `sessions.logout()`.
+
 ## Who is it?
 
 ```java MeController.java

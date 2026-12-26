@@ -107,6 +107,39 @@ class SessionsTest {
         }
     }
 
+    /** As the page about login shows it. */
+    @Test void anApplicationCanWriteItsOwnLogin() throws Exception {
+        String own = "@Controller(\"/sign-in\") public class SignIn { private final Sessions sessions; SignIn(Sessions sessions) { this.sessions = sessions; }"
+                + " @Get String page() { return \"the page\"; }"
+                + " @Post @Public io.github.b077as.summer.pages.Redirect signIn(Form form) {"
+                + " try { sessions.login(form.field(\"email\").orElse(\"\"), form.field(\"password\").orElse(\"\")); }"
+                + " catch (Unauthorized e) { return new io.github.b077as.summer.pages.Redirect(\"/sign-in?error\"); }"
+                + " return new io.github.b077as.summer.pages.Redirect(\"/welcome\"); } }";
+        String link = "@Controller(\"/link\") public class Link { private final Sessions sessions; Link(Sessions sessions) { this.sessions = sessions; }"
+                + " @Post @Public void go() { sessions.start(new Account(\"bob\", null)); } }";
+        Compile c = compile("{FormLogin.class, io.github.b077as.summer.pages.Pages.class}", API, own, link);
+        try (Container app = c.app("t.MainWiring").property("security.login.page", "/sign-in").property("security.login.attempts", "3").start()) {
+            Handler h = app.get(Handler.class);
+            var stranger = InProcess.get("/me").header("Accept", "text/html").send(h);
+            assertEquals("303 /sign-in?next=%2Fme", stranger.status() + " " + stranger.header("Location"));
+            assertEquals("the page", InProcess.get("/sign-in?next=%2Fme").send(h).text());
+            var in = signIn(h, "secret");
+            assertEquals("303 /welcome", in.status() + " " + in.header("Location"));
+            assertEquals("ann", me(h, in.header("Set-Cookie").split(";")[0]).text());
+            assertEquals(403, signIn(h, "secret", "Sec-Fetch-Site", "cross-site").status());
+            for (int i = 0; i < 3; i++) assertEquals("/sign-in?error", signIn(h, "wrong").header("Location"));
+            assertEquals(429, signIn(h, "wrong").status(), "guessing is limited there too");
+            var linked = InProcess.post("/link").send(h);
+            assertEquals("bob", me(h, linked.header("Set-Cookie").split(";")[0]).text());
+        }
+    }
+
+    private static InProcess.Result signIn(Handler h, String password, String... headers) {
+        InProcess.Call call = InProcess.post("/sign-in").header("Content-Type", "application/x-www-form-urlencoded").body("email=ann&password=" + password);
+        for (int i = 0; i < headers.length; i += 2) call.header(headers[i], headers[i + 1]);
+        return call.send(h);
+    }
+
     @Test void aBcryptAccountLogsInAndIsOfferedANewHash() throws Exception {
         Compile c = compile("FormLogin.class", API);
         try (Container app = c.app("t.MainWiring").start()) {
