@@ -86,6 +86,17 @@ With `db.url` set, that is a complete JSON API with a database: validated input,
 - **Few dependencies.** The HTTP server and the core need only the JDK.
 - **One jar.** `mvn package` makes a single file for `java -jar`.
 
+## How fast
+
+The same small application on six servers, each with 2 CPUs and 1 GB:
+
+<p align="center">
+  <img src=".github/benchmarks.svg" alt="JSON: Summer 100,000 requests per second, Netty 94,000, Quarkus 83,000, Go 58,000, Tomcat 44,000, Spring Boot 32,000. One row from PostgreSQL: Quarkus 23,000, Go 21,000, Summer 20,000, Tomcat 18,000, Spring Boot 15,000. Start: Go 18 ms, Summer 553, Netty 558, Tomcat 1,086, Quarkus 1,152, Spring Boot 2,619. Memory with 10,000 connections: Summer 88 MB, Netty 134, Quarkus 173, Go 202, Tomcat 283, Spring Boot 351.">
+</p>
+
+Linux containers on a Ryzen 5 5600, median of three rounds. Rounds differ by 15% and more, so Summer and Netty are about level. These requests do nearly nothing: the more your own
+code does, the smaller the difference. [The code, all results and how to repeat them](benchmarks/README.md)
+
 ## Try it
 
 You need JDK 25 and Maven 3.9+. Summer is not on Maven Central yet, so build it first:
