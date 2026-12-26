@@ -19,7 +19,10 @@ import java.util.function.Predicate;
  * <pre>{@code
  * @Socket("/ws")
  * public class Members extends JsonSocket<Member> {
- *     @Override protected Member connected(WebSocket socket) { return new Member(Auth.id()); }
+ *     @Override
+ *     protected Member connected(WebSocket socket) {
+ *         return new Member(Auth.id());
+ *     }
  * }
  * }</pre>
  *

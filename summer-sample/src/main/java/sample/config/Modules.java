@@ -13,4 +13,5 @@ import io.github.b077as.summer.starter.ServerModule;
         Pages.class,
         OpenApi.class
 })
-public class Modules { }
+public class Modules {
+}

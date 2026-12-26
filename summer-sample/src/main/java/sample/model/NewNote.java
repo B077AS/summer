@@ -9,4 +9,5 @@ import io.github.b077as.summer.web.Pattern;
  *
  * @param text what to remember
  */
-public record NewNote(@Example("buy milk") @Length(min = 1, max = 500) @Pattern("(?s).*\\S.*") String text) { }
+public record NewNote(@Example("buy milk") @Length(min = 1, max = 500) @Pattern("(?s).*\\S.*") String text) {
+}

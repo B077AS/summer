@@ -5,7 +5,12 @@ import java.lang.annotation.*;
 /**
  * A method that receives one type of message of a {@link JsonSocket}: the {@code value} is the {@code type} in the message.
  *
- * <pre>{@code @Receive("TYPING") void typing(Typing message, Member from) { ... } }</pre>
+ * <pre>{@code
+ * @Receive("TYPING")
+ * void typing(Typing message, Member from) {
+ *     ...
+ * }
+ * }</pre>
  *
  * Its parameters, each optional and in any order, are the payload (a class or record; its constraints are checked), what
  * the socket's {@code connected} returned for the sender, and the {@code WebSocket}. {@code @Allow}, {@code @Can} and

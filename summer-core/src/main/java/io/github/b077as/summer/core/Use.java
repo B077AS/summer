@@ -8,13 +8,15 @@ import java.lang.annotation.*;
  * {@snippet :
  * @App
  * @Use(Modules.class)
- * public class NotesApp { }
+ * public class NotesApp {
+ * }
  *
  * @Use({
  *         ServerModule.class,
  *         Database.class
  * })
- * public class Modules { }
+ * public class Modules {
+ * }
  * }
  */
 @Target(ElementType.TYPE) @Retention(RetentionPolicy.CLASS) @Documented

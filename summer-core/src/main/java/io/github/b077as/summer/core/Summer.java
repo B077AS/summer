@@ -8,7 +8,9 @@ import java.util.Map;
 /**
  * Starts an application. In the class that has {@link App}:
  * {@snippet :
- * void main(String[] args) { Summer.run(args); }
+ * void main(String[] args) {
+ *     Summer.run(args);
+ * }
  * }
  * With a web server or scheduled jobs the program stays up when {@code main} ends, until it is told to stop. See {@link Container#keepRunning}.
  */

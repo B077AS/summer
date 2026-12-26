@@ -22,18 +22,20 @@ public class BoardController {
 
     @Get
     public NotesPage board(Optional<Integer> page) {
-        return new NotesPage(notes.page(page.orElse(1)), Input.empty());
+        return show(page.orElse(1), Input.empty());
     }
 
     @Get("/{id}")
     public NotePage note(long id) {
-        return new NotePage(notes.find(id).orElseThrow(() -> new NoteNotFound(id)));
+        NotePage page = new NotePage();
+        page.setNote(notes.find(id).orElseThrow(() -> new NoteNotFound(id)));
+        return page;
     }
 
     /** A form that breaks a constraint of {@link NewNote} is drawn again, with the error beside the field. */
     @Post
     public NotesPage add(Input<NewNote> form) {
-        if (!form.ok()) return new NotesPage(notes.page(1), form);
+        if (!form.ok()) return show(1, form);
         notes.add(form.value().text().strip());
         return board(Optional.empty());
     }
@@ -42,5 +44,12 @@ public class BoardController {
     public NotesPage remove(long id) {
         if (!notes.remove(id)) throw new NoteNotFound(id);
         return board(Optional.empty());
+    }
+
+    private NotesPage show(int number, Input<NewNote> form) {
+        NotesPage page = new NotesPage();
+        page.setNotes(notes.page(number));
+        page.setForm(form);
+        return page;
     }
 }

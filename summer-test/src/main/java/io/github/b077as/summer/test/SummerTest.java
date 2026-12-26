@@ -14,7 +14,10 @@ import java.lang.annotation.Target;
  * <pre>{@code
  * @SummerTest(NotesApp.class)
  * class NotesTest {
- *     @Test void listed(TestClient client) { client.get("/notes").send().expect(200); }
+ *     @Test
+ *     void listed(TestClient client) {
+ *         client.get("/notes").send().expect(200);
+ *     }
  * }
  * }</pre>
  */

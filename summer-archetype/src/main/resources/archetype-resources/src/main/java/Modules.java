@@ -7,4 +7,5 @@ import io.github.b077as.summer.starter.ServerModule;
 @Use({
         ServerModule.class
 })
-public class Modules { }
+public class Modules {
+}

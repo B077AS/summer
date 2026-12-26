@@ -11,7 +11,10 @@ import java.util.Optional;
  * <pre>{@code
  * @Job("close-journal")
  * class CloseJournal extends OneShot<Closure> {
- *     @Override public void run(Closure c) { ... }
+ *     @Override
+ *     public void run(Closure c) {
+ *         ...
+ *     }
  * }
  *
  * closeJournal.at(pemId, deadline, new Closure(pemId));

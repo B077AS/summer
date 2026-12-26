@@ -6,9 +6,15 @@ import java.util.Optional;
  * Where the application's users are. The one thing to write for logins:
  *
  * <pre>{@code
- * @Component class Accounts implements UserStore {
- *     public Optional<Account> byId(String id)       { return repo.findById(id); }
- *     public Optional<Account> byLogin(String email) { return repo.findByEmail(email); }
+ * @Component
+ * class Accounts implements UserStore {
+ *     public Optional<Account> byId(String id) {
+ *         return repo.findById(id);
+ *     }
+ *
+ *     public Optional<Account> byLogin(String email) {
+ *         return repo.findByEmail(email);
+ *     }
  * }
  * }</pre>
  */

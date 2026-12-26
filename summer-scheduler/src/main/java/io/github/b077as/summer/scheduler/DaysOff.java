@@ -9,10 +9,17 @@ import java.time.LocalDate;
  * <pre>{@code
  * @Component
  * class ItalianHolidays implements DaysOff {
- *     @Override public boolean includes(LocalDate day) { return MonthDay.from(day).equals(MonthDay.of(8, 15)); }
+ *     @Override
+ *     public boolean includes(LocalDate day) {
+ *         return MonthDay.from(day).equals(MonthDay.of(8, 15));
+ *     }
  * }
  *
- * @Daily("09:00") @Except(ItalianHolidays.class) void openShop() { }
+ * @Daily("09:00")
+ * @Except(ItalianHolidays.class)
+ * void openShop() {
+ *     ...
+ * }
  * }</pre>
  *
  * A time that falls on such a day is left out, not moved. It is asked again when the time comes, so the answer may change.

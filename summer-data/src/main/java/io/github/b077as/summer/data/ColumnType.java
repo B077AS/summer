@@ -5,8 +5,13 @@ package io.github.b077as.summer.data;
  * number, a boolean, an enum, a {@code UUID}, {@code java.time}, {@code byte[]}. Neither method is given a null: a null stays one.
  * <pre>{@code
  * public class CentsColumn implements ColumnType<Money, Long> {
- *     public Long write(Money value) { return value.cents(); }
- *     public Money read(Long column) { return new Money(column); }
+ *     public Long write(Money value) {
+ *         return value.cents();
+ *     }
+ *
+ *     public Money read(Long column) {
+ *         return new Money(column);
+ *     }
  * }
  * }</pre>
  * It needs a constructor without arguments, and one object of it serves every thread. Put it to use with {@link As}.

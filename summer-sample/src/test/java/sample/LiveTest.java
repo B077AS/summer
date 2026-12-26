@@ -32,7 +32,8 @@ class LiveTest {
         }
     }
 
-    @Test void aNewNoteReachesTheFeed(WebServer server, TestClient client) throws IOException {
+    @Test
+    void aNewNoteReachesTheFeed(WebServer server, TestClient client) throws IOException {
         try (Socket socket = connect(server, "GET /feed HTTP/1.1\r\nHost: t\r\n\r\n")) {
             var in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
             awaitLine(in, ": following");
@@ -41,7 +42,8 @@ class LiveTest {
         }
     }
 
-    @Test void theChatRepeatsToEverybody(WebServer server) throws IOException {
+    @Test
+    void theChatRepeatsToEverybody(WebServer server) throws IOException {
         try (Socket socket = connect(server, "GET /chat HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                 + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")) {
             var in = socket.getInputStream();

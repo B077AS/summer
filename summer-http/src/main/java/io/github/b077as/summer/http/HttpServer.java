@@ -22,7 +22,10 @@ import java.util.concurrent.atomic.LongAdder;
  * With {@link ServerConfig.Builder#tls} the same port also serves HTTPS: the first byte of a connection decides.
  *
  * <pre>{@code
- * try (HttpServer s = HttpServer.start(ServerConfig.builder().port(8080).build(), x -> x.response().text("hi"))) { ... }
+ * ServerConfig config = ServerConfig.builder().port(8080).build();
+ * try (HttpServer server = HttpServer.start(config, x -> x.response().text("hi"))) {
+ *     ...
+ * }
  * }</pre>
  */
 public final class HttpServer implements AutoCloseable {

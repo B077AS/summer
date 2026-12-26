@@ -15,4 +15,5 @@ import java.time.Instant;
  * @param createdAt when it was added
  */
 @Table("notes")
-public record Note(@Id @Example("1") long id, @Length(max = 500) @Example("buy milk") String text, Instant createdAt) { }
+public record Note(@Id @Example("1") long id, @Length(max = 500) @Example("buy milk") String text, Instant createdAt) {
+}

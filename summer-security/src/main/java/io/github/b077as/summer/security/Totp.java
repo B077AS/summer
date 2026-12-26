@@ -35,9 +35,21 @@ import java.util.stream.Collectors;
  * The application writes the routes:
  *
  * <pre>{@code
- * @Post("/2fa/setup")   Totp.Setup setup(Form f) { return totp.begin(f.field("password").orElse("")); }
- * @Post("/2fa/confirm") List<String> confirm(Form f) { return totp.confirm(f.field("code").orElse("")); }  // recovery codes, shown once
- * @Post("/2fa/off")     void off(Form f) { totp.disable(f.field("password").orElse(""), f.field("code").orElse("")); }
+ * @Post("/2fa/setup")
+ * Totp.Setup setup(Form f) {
+ *     return totp.begin(f.field("password").orElse(""));
+ * }
+ *
+ * // the recovery codes, shown once
+ * @Post("/2fa/confirm")
+ * List<String> confirm(Form f) {
+ *     return totp.confirm(f.field("code").orElse(""));
+ * }
+ *
+ * @Post("/2fa/off")
+ * void off(Form f) {
+ *     totp.disable(f.field("password").orElse(""), f.field("code").orElse(""));
+ * }
  * }</pre>
  *
  * With one enrolled, a form login gives no session before {@code POST /login/code}, {@code /token} needs {@code code}, and

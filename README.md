@@ -30,30 +30,47 @@
 @App
 @Use(Modules.class)
 public class NotesApp {
-    void main(String[] args) { Summer.run(args); }
+    void main(String[] args) {
+        Summer.run(args);
+    }
 }
 
 @Use({
         ServerModule.class,
         Database.class
 })
-public class Modules { }
+public class Modules {
+}
 
 @Table("notes")
-public record Note(@Id long id, String text) { }
+public record Note(@Id long id, String text) {
+}
 
-public interface Notes extends Repo<Note, Long> { }
+public interface Notes extends Repo<Note, Long> {
+}
 
-public record NewNote(@Length(min = 1, max = 500) String text) { }
+public record NewNote(@Length(min = 1, max = 500) String text) {
+}
 
 @Controller("/notes")
 @RequiredArgsConstructor
 public class NotesController {
     private final Notes notes;
 
-    @Get          public List<Note> all()          { return notes.all(); }
-    @Get("/{id}") public Note one(long id)         { return notes.find(id).orElseThrow(() -> new NotFound("no note " + id)); }
-    @Post         public Note add(NewNote body)    { return notes.save(new Note(0, body.text())); }
+    @Get
+    public List<Note> all() {
+        return notes.all();
+    }
+
+    @Get("/{id}")
+    public Note one(long id) {
+        return notes.find(id).orElseThrow(() -> new NotFound("no note " + id));
+    }
+
+    @Post
+    public Note add(NewNote body) {
+        return notes.save(new Note(0, body.text()));
+    }
 }
 ```
 
