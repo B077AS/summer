@@ -94,9 +94,15 @@ public final class HttpServer implements AutoCloseable {
         }
         loops = new EventLoop[cfg.loops];
         loopThreads = new Thread[cfg.loops];
-        for (int i = 0; i < loops.length; i++) {
-            loops[i] = new EventLoop(cfg, this);
-            loopThreads[i] = loopThread().name("summer-http-loop-" + i).start(loops[i]);
+        try {
+            for (int i = 0; i < loops.length; i++) {
+                loops[i] = new EventLoop(cfg, this);
+                loopThreads[i] = loopThread().name("summer-http-loop-" + i).start(loops[i]);
+            }
+        } catch (IOException | RuntimeException | Error e) {      // no more files or threads to be had: nobody would close what there is
+            for (EventLoop loop : loops) if (loop != null) loop.stop();
+            serverChannel.close();
+            throw e;
         }
         sweeper = Thread.ofPlatform().name("summer-http-sweeper").daemon(true).start(this::sweepLoop);
         acceptor = Thread.ofPlatform().name("summer-http-accept").daemon(true).start(this::acceptLoop);

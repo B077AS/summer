@@ -79,6 +79,7 @@ final class ProtocolHost implements Protocol.Host {
             char c = target.charAt(i);
             require(c > 0x20 && c < 0x7f && c != '#', "invalid character in the target");
         }
+        require(!Http1Parser.backslashInPath(target), "backslash in the path");
         require(headers.size() <= cfg.maxHeaderCount, "too many headers");
         Objects.requireNonNull(body);
         require(body.length <= cfg.maxBodyBytes, "body too large");

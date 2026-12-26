@@ -198,6 +198,7 @@ final class Http1Parser {
         out.method = m;
 
         String target = new String(b, sp1 + 1, sp2 - sp1 - 1, StandardCharsets.ISO_8859_1);
+        if (backslashInPath(target)) throw new ParseException(400, "backslash in the path");
         out.target = target;
         if (target.charAt(0) == '/') {
             splitQuery(target, out);
@@ -217,6 +218,16 @@ final class Http1Parser {
             out.absoluteAuthority = authority;
             splitQuery((target.startsWith("/", authEnd) ? "" : "/") + target.substring(authEnd), out);
         }
+    }
+
+    /**
+     * No URL has one there, and what reads the path next may take it for a slash. Browsers write a slash instead, but leave it as it
+     * is in a query.
+     */
+    static boolean backslashInPath(String target) {
+        int at = target.indexOf('\\');
+        int query = target.indexOf('?');
+        return at >= 0 && (query < 0 || at < query);
     }
 
     private static void splitQuery(String pathAndQuery, ParsedHead out) {

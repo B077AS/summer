@@ -273,7 +273,7 @@ final class StaticFiles {
             // of the same jar as the folder, and not a folder itself, which a jar finds without its slash too
             if (found == null || !found.toString().startsWith(base) || loader.getResource(name + "/") != null) return null;
             file = read(source);
-            packed.putIfAbsent(name, file);
+            if (packed.putIfAbsent(name, file) != null && file.bytes() != null) kept.addAndGet(-file.size());     // another request was first
         }
         byte[] bytes = file.bytes();
         if (bytes == null && file.size() <= SMALL) {

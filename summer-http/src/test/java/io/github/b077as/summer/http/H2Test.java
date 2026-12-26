@@ -60,6 +60,11 @@ class H2Test {
                 for (int i = 0; i < 100; i++) out.write(BIG, i * 10_000, 10_000);
             });
             case "/file" -> res.file(file);
+            case "/gone" -> {
+                Path f = Files.writeString(Files.createTempFile(dir, "gone", null), "hello");
+                res.file(f);
+                Files.writeString(f, "longer than before");
+            }
             case "/empty" -> res.status(204);
             case "/slow" -> {
                 running.countDown();
@@ -104,6 +109,7 @@ class H2Test {
             HttpResponse<byte[]> r = c.send(to(s, path).build(), HttpResponse.BodyHandlers.ofByteArray());
             assertArrayEquals(BIG, r.body(), path);
         }
+        assertEquals(500, c.send(to(s, "/gone").build(), HttpResponse.BodyHandlers.ofString()).statusCode(), "as over HTTP/1.1");
         byte[] upload = java.util.Arrays.copyOf(BIG, 500_000);
         assertArrayEquals(upload, c.send(to(s, "/echo").POST(HttpRequest.BodyPublishers.ofByteArray(upload)).build(),
                 HttpResponse.BodyHandlers.ofByteArray()).body());
@@ -243,7 +249,7 @@ class H2Test {
                 assertEquals(new H2Frame.Reset(id, H2Error.PROTOCOL_ERROR), c.next(), field[0] + ": " + field[1]);
                 id += 2;
             }
-            for (String path : new String[] {"", "x", "/a b", "/a#b", "*"}) {
+            for (String path : new String[] {"", "x", "/a b", "/a#b", "/\\.env", "*"}) {
                 c.request(id, Client.block(":method", "GET", ":scheme", "http", ":path", path, ":authority", "t"), true);
                 assertEquals(new H2Frame.Reset(id, H2Error.PROTOCOL_ERROR), c.next(), "path " + path);
                 id += 2;

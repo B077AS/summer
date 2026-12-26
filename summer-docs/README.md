@@ -31,4 +31,4 @@ A class whose name ends with `Test` is run as well. It has an empty database in 
 
 `reference/settings.md` and `reference/*-annotations.md` are compared with the code: a new setting or annotation needs its line there.
 
-`mvn -pl site test` compiles the examples and follows the links.
+`mvn -pl summer-docs test` compiles the examples and follows the links.

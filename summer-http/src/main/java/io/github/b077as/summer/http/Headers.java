@@ -45,6 +45,10 @@ public final class Headers {
      */
     public Headers add(String name, String value) {
         if (outgoing) Response.validate(name, value);
+        return append(name, value);
+    }
+
+    private Headers append(String name, String value) {
         if (size == names.length) {
             names = java.util.Arrays.copyOf(names, size * 2);
             values = java.util.Arrays.copyOf(values, size * 2);
@@ -58,7 +62,7 @@ public final class Headers {
     public Headers set(String name, String value) {
         if (outgoing) Response.validate(name, value);      // before the old one is gone
         remove(name);
-        return add(name, value);
+        return append(name, value);
     }
 
     public Headers remove(String name) {

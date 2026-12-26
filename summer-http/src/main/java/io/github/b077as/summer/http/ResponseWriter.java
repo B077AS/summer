@@ -45,15 +45,18 @@ final class ResponseWriter {
                 n = putAscii(head, n, Long.toString(length));
                 head[n++] = '\r'; head[n++] = '\n';
             }
-            case CHUNKED -> n = put(head, n, "transfer-encoding: chunked\r\n".getBytes(StandardCharsets.US_ASCII));
+            case CHUNKED -> n = put(head, n, CHUNKED);
             case CLOSE_DELIMITED, NONE -> { }
         }
-        if (!keepAlive) n = put(head, n, "connection: close\r\n".getBytes(StandardCharsets.US_ASCII));
-        else if (requestHttp10) n = put(head, n, "connection: keep-alive\r\n".getBytes(StandardCharsets.US_ASCII));
+        if (!keepAlive) n = put(head, n, CLOSE);
+        else if (requestHttp10) n = put(head, n, KEEP_ALIVE);
         head[n++] = '\r'; head[n++] = '\n';
         return ByteBuffer.wrap(head, 0, n);
     }
 
+    private static final byte[] CHUNKED = "transfer-encoding: chunked\r\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] CLOSE = "connection: close\r\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] KEEP_ALIVE = "connection: keep-alive\r\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] CONTENT_LENGTH = "content-length: ".getBytes(StandardCharsets.US_ASCII);
 
     /** A bodiless error answer that closes the connection. */
@@ -63,7 +66,16 @@ final class ResponseWriter {
 
     static final byte[] CONTINUE = "HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
 
+    /** By code, made when first needed. Two threads may both make one: they are equal. */
+    private static final byte[][] STATUS_LINES = new byte[600][];
+
     private static byte[] statusLine(int status) {
+        byte[] line = STATUS_LINES[status];
+        if (line == null) STATUS_LINES[status] = line = statusLineOf(status);
+        return line;
+    }
+
+    private static byte[] statusLineOf(int status) {
         return ("HTTP/1.1 " + status + " " + reason(status) + "\r\n").getBytes(StandardCharsets.US_ASCII);
     }
 

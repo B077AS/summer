@@ -148,11 +148,21 @@ public final class Call {
         }
         if (media.equals("application/x-www-form-urlencoded")) {
             refuseOtherSites();
-            var fields = Urls.form(request().body());
-            if (fields.size() > router.options.maxFormParts()) throw new BadRequest("too many form fields");
-            return form = new Form(fields, Map.of());
+            return form = new Form(Urls.form(text(), router.options.maxFormParts()), Map.of());
         }
         throw new HttpError(Status.UNSUPPORTED_MEDIA_TYPE, "send a form");
+    }
+
+    /** The body of a form without files. As in the other kind of form, text has a limit of its own where a route takes large files. */
+    private byte[] text() {
+        if (!request().isStreamed()) return request().body();
+        try {
+            byte[] text = request().bodyStream().readNBytes(Multipart.MAX_TEXT + 1);
+            if (text.length > Multipart.MAX_TEXT) throw new HttpError(Status.CONTENT_TOO_LARGE, "the text fields of the form are too large");
+            return text;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /** The body as it arrives, whatever it is. */

@@ -100,6 +100,12 @@ class UploadTest {
                     assertEquals(400, send(client, port, "POST", "/videos", type, cut).statusCode(), "no end");
                     assertEquals(413, send(client, port, "POST", "/videos", type, form("title", "x", bytes(31 * MB))).statusCode());
 
+                    // a route for large files is none for large text: "a&a&a" takes thirty times its size once it is read
+                    byte[] text = ("title=" + "x".repeat(MB)).getBytes(StandardCharsets.UTF_8);
+                    assertEquals(413, send(client, port, "POST", "/videos", "application/x-www-form-urlencoded", text).statusCode());
+                    byte[] many = "a&".repeat(10_001).getBytes(StandardCharsets.UTF_8);
+                    assertEquals(400, send(client, port, "POST", "/videos", "application/x-www-form-urlencoded", many).statusCode());
+
                     assertEquals("" + video.length, send(client, port, "PUT", "/raw/" + version, "video/mp4", video).body());
                     assertArrayEquals(video, Files.readAllBytes(target.resolve(version.name())));
                     assertEquals(403, send(client, port, "PUT", "/raw/x", null, video, "Origin", "https://evil.test").statusCode());

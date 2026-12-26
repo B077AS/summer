@@ -276,10 +276,10 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out, Bod
                         if (ours) server.memory.free(it.held);
                     }
                 }
+                lastActive = System.nanoTime();                      // first: once nothing is queued, the sweep looks at it
                 if (QUEUED.decrementAndGet(this) == 0) break;
             }
             if (paused) resume();
-            lastActive = System.nanoTime();
             if (peerClosed || server.isDraining()) { if (queued == 0) close(); }
         } catch (Throwable t) {
             LOG.log(System.Logger.Level.DEBUG, "closing connection {0}: {1}", remote(), t.toString());

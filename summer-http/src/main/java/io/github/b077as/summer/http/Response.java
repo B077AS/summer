@@ -137,10 +137,8 @@ public final class Response {
         for (int i = 0; i < name.length(); i++) {
             if (!HeaderChars.isTokenChar(name.charAt(i))) throw new IllegalArgumentException("illegal character in header name: " + name);
         }
-        switch (name.toLowerCase(java.util.Locale.ROOT)) {
-            case "content-length", "transfer-encoding", "connection" ->
-                    throw new IllegalArgumentException("header is managed by the engine: " + name);
-            default -> { }
+        if (name.equalsIgnoreCase("content-length") || name.equalsIgnoreCase("transfer-encoding") || name.equalsIgnoreCase("connection")) {
+            throw new IllegalArgumentException("header is managed by the engine: " + name);
         }
         if (value == null) throw new IllegalArgumentException("null header value for " + name);
         for (int i = 0; i < value.length(); i++) {

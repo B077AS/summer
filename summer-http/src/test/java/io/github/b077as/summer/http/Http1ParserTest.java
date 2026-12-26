@@ -159,6 +159,8 @@ class Http1ParserTest {
             "no target                    | GET HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
             "target without slash         | GET foo HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
             "fragment in target           | GET /a#b HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+            "backslash in the path        | GET /\\..env HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+            "backslash, absolute target   | GET http://a\\b/ HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
             "control char in target       | GET /a\\u0001b HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
             "raw non-ASCII in target      | GET /\\u00e9 HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
             "asterisk for GET             | GET * HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
@@ -206,6 +208,11 @@ class Http1ParserTest {
             "a:1:2", "::1", "[::1", "[]", "[g::1]", "a%zz.com", "a%4", "a%", "a;b", "a=b", "a!b", "a(b)", "a*b", "a+b", "a'b", "a$b", "a&b", "a{b}", "a[b]", "a<b>", "a^b"})
     void invalidHosts(String host) {
         assertEquals(400, statusOf("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n"), host);
+    }
+
+    /** Browsers leave it as it is there. */
+    @Test void aBackslashInTheQueryIsFine() throws Exception {
+        assertEquals("q=a\\b", parse("GET /x?q=a\\b HTTP/1.1\r\nHost: a\r\n\r\n").rawQuery);
     }
 
     @Test void pipeInHostIsRejected() { assertEquals(400, statusOf("GET / HTTP/1.1\r\nHost: a|b\r\n\r\n")); }

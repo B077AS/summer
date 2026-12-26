@@ -9,7 +9,6 @@ import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -414,6 +413,7 @@ final class H2Connection implements Protocol.Session, Swept {
             char c = path.charAt(i);
             if (c <= 0x20 || c >= 0x7f || c == '#') throw malformed(s.id, "invalid character in :path");
         }
+        if (Http1Parser.backslashInPath(path)) throw malformed(s.id, "backslash in the path");
         byte[] verb = method.getBytes(StandardCharsets.ISO_8859_1);
         s.method = Method.parse(verb, 0, verb.length);
         s.target = path;
@@ -782,8 +782,12 @@ final class H2Connection implements Protocol.Session, Swept {
             server.writeBody(response, body);
             body.end();
         } else if (file) {
-            try (FileChannel channel = FileChannel.open(response.file(), StandardOpenOption.READ)) {
-                if (channel.size() != length) throw new IOException("file changed size before it was sent");
+            FileChannel channel = ResponseSender.open(response.file(), length);     // before the headers: there is another answer to give
+            if (channel == null) {
+                respond(s, request, ResponseSender.failure());
+                return;
+            }
+            try (channel) {
                 sendHeaders(s.id, block, false);
                 ByteBuffer buffer = ByteBuffer.allocate(CHUNK);
                 for (long at = 0; at < length; ) {

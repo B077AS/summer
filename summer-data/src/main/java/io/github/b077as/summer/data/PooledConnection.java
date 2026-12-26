@@ -11,7 +11,7 @@ import java.util.concurrent.Executor;
 final class PooledConnection implements Connection {
     private final Pool pool;
     final Pool.Physical physical;
-    final String thread = Thread.currentThread().toString();
+    final Thread thread = Thread.currentThread();
     final long since = System.nanoTime();
     boolean readOnlyChanged;
     /** It was told something that the next one to have it must not inherit, and that cannot be taken back alike on every driver. */

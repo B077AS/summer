@@ -39,7 +39,8 @@ public final class Events implements Measured {
 
     Events() { }
 
-    <E> void subscribe(Class<E> type, int order, boolean async, Container.Listener<E> listener) {
+    /** Synchronized for lazy components, of which two may be created at once. */
+    synchronized <E> void subscribe(Class<E> type, int order, boolean async, Container.Listener<E> listener) {
         int at = 0;
         while (at < subscriptions.size() && subscriptions.get(at).order() <= order) at++;
         subscriptions.add(at, new Subscription<>(type, order, async, listener));

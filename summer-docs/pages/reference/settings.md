@@ -338,7 +338,7 @@ For `OpenIdLogin`: "Log in with Google" and the like.
 | `mail.password` | none | the password |
 | `mail.from` | none | who the mail is from, unless the message says it: `Shop <hello@example.com>` |
 | `mail.hello` | the name of the computer | how the application introduces itself to the server |
-| `mail.timeout` | `30s` | how long the server may take for an answer |
+| `mail.timeout` | `30s` | how long connecting, or handing over one whole message, may take. Raise it for large attachments on a slow line |
 | `mail.connections` | `4` | connections to the server at the same time |
 | `mail.trust-certificates` | none | a PEM file, for a server whose certificate is your own |
 | `mail.dkim.domain` | none | sign the messages for this domain. The three go together |

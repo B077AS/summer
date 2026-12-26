@@ -47,7 +47,8 @@ public class MonitorTest {
     private static final String CHECK = "@Component public class PaymentsCheck implements HealthCheck { public void check() throws Exception {"
             + " io.github.b077as.summer.processor.MonitorTest.ASKED.incrementAndGet();"
             + " switch (io.github.b077as.summer.processor.MonitorTest.state) { case \"broken\" -> throw new java.io.IOException(\"secret host 10.0.0.7\");"
-            + " case \"hangs\" -> Thread.sleep(60_000); default -> { } } } }";
+            + " case \"hangs\" -> Thread.sleep(60_000);"
+            + " case \"deaf\" -> { while (io.github.b077as.summer.processor.MonitorTest.state.equals(\"deaf\")) try { Thread.sleep(5); } catch (InterruptedException e) { } } default -> { } } } }";
     private static final String API = "@Controller public class Api { private final Metrics metrics; public Api(Metrics metrics) { this.metrics = metrics; }"
             + " @Get(\"/orders/{id}\") String order(int id) { metrics.counter(\"orders\").add(); if (id == 0) throw new Conflict(\"no\"); return \"\" + id; } }";
 
@@ -95,6 +96,20 @@ public class MonitorTest {
         try (Container app = compile(MONITOR, CHECK).expectSuccess().app("t.MainWiring").property("health.cache", "0s").property("health.timeout", "50ms").start()) {
             state = "hangs";
             get(app, "/health");
+            state = "well";
+        }
+    }
+
+    @Test void aCheckThatDoesNotStopIsNotStartedAgain() throws Exception {
+        state = "deaf";
+        try (Container app = compile(MONITOR, CHECK).expectSuccess().app("t.MainWiring").property("health.cache", "0s").property("health.timeout", "100ms").start()) {
+            ASKED.set(0);
+            for (int i = 0; i < 3; i++) assertEquals(503, get(app, "/health").status());
+            assertEquals(1, ASKED.get(), "one that ignores being interrupted would pile up");
+            state = "well";
+            Thread.sleep(200);
+            assertEquals(200, get(app, "/health").status(), "asked again once it has ended");
+        } finally {
             state = "well";
         }
     }

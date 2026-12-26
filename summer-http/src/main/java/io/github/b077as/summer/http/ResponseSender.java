@@ -142,7 +142,7 @@ final class ResponseSender {
     }
 
     /** Null if the file is not what it was when the handler chose it. */
-    private static FileChannel open(Path file, long size) {
+    static FileChannel open(Path file, long size) {
         FileChannel fc = null;
         try {
             fc = FileChannel.open(file, StandardOpenOption.READ);

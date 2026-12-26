@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * One connection to a mail server (RFC 5321). Used by one thread at a time. Nothing that goes into a command can hold a line
@@ -222,9 +223,11 @@ final class Smtp implements AutoCloseable {
      * nothing else stops a write that is never read.
      */
     private <T> T within(Step<T> step) throws IOException {
+        AtomicBoolean late = new AtomicBoolean();
         Thread watch = Thread.ofVirtual().start(() -> {
             try {
                 Thread.sleep(server.timeout);
+                late.set(true);
                 drop();
             } catch (InterruptedException done) {
                 Thread.currentThread().interrupt();
@@ -232,6 +235,10 @@ final class Smtp implements AutoCloseable {
         });
         try {
             return step.run();
+        } catch (IOException | RuntimeException e) {
+            // by itself it only says that the socket is closed
+            if (late.get()) e.addSuppressed(new IOException("not done within mail.timeout, " + server.timeout.toMillis() + " ms"));
+            throw e;
         } finally {
             watch.interrupt();
         }

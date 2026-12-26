@@ -118,7 +118,7 @@ class ProtocolTest {
                 headers("host", "x", "a", "1", "b", "2", "c", "3"))) {
             assertThrows(IllegalArgumentException.class, () -> host.request("GET", "/", bad, new byte[0]), bad.toString());
         }
-        for (String target : List.of("", "a", "*", "/a b", "/a#b", "/é")) {
+        for (String target : List.of("", "a", "*", "/a b", "/a#b", "/a\\b", "/é")) {
             assertThrows(IllegalArgumentException.class, () -> host.request("GET", target, headers("host", "x"), new byte[0]), target);
         }
         assertThrows(IllegalArgumentException.class, () -> host.request("BREW", "/", headers("host", "x"), new byte[0]));

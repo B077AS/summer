@@ -99,6 +99,8 @@ public class VideosController {
 Such a file never is in memory. It goes to a temporary file while it arrives, and `saveTo` only moves that one. When your method returns, what you did not save is
 deleted. Who may call the route is checked before: a stranger is refused without sending 2 GB first.
 
+The text fields of such a form may have 1 MB together, whatever `@MaxBody` says. Only files may be large.
+
 The temporary files are where your system has them. If `videos` is on another disk, put them there too, or each file is copied once more:
 
 ```properties

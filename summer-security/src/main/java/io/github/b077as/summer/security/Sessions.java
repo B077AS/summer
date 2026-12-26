@@ -230,7 +230,7 @@ public class Sessions implements Authenticator, Filter {
         String token = cookie(exchange.request(), cookieName());
         SessionStore.Session here = token == null ? null : store.get(key(token));
         users.logoutAll(userId);
-        if (here == null || !here.userId().endsWith(userId)) return;
+        if (here == null || !here.userId().equals(userId) && !here.userId().equals(ENROL + userId)) return;
         users.byId(userId).ifPresent(user -> start(user, here.remembered()));
     }
 

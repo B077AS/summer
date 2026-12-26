@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +33,7 @@ public class Health implements Measured {
         final String name;
         /** The last run, which may still hang although it was told to stop. */
         volatile FutureTask<Void> run;
+        volatile Thread thread;
         volatile boolean up = true;
 
         Watched(HealthCheck check, String name) {
@@ -83,13 +85,14 @@ public class Health implements Measured {
     private boolean ask() {
         long end = System.nanoTime() + timeout;
         for (Watched w : checks) {
-            if (w.run != null && !w.run.isDone()) continue;          // never two of the same at once, or a check that hangs would pile up
+            // never two of the same at once: one that does not stop when it is told to would pile up
+            if (w.thread != null && w.thread.isAlive() && (!w.run.isDone() || w.run.isCancelled())) continue;
             FutureTask<Void> run = new FutureTask<>(() -> {
                 w.check.check();
                 return null;
             });
             w.run = run;
-            Thread.ofVirtual().name("health-" + w.name).start(run);
+            w.thread = Thread.ofVirtual().name("health-" + w.name).start(run);
         }
         boolean all = true;
         for (Watched w : checks) all &= result(w, end);
@@ -103,6 +106,9 @@ public class Health implements Measured {
             w.run.get(Math.max(1, end - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (ExecutionException e) {
             failure = e.getCause();
+        } catch (CancellationException e) {          // told to stop an earlier time, and still running
+            why = "still has not ended";
+            failure = e;
         } catch (TimeoutException e) {
             why = "gave no answer within " + timeout / 1_000_000 + " ms";
             failure = e;
