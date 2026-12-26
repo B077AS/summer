@@ -5,7 +5,16 @@ position: 150
 description: Get an OpenAPI description and Swagger UI from your routes, without annotations, and add texts and examples to it.
 ---
 
-Add `summer-openapi` to your `pom.xml` and one line to your modules:
+Add `summer-openapi` to your `pom.xml`:
+
+```xml
+<dependency>
+    <groupId>io.github.b077as.summer</groupId>
+    <artifactId>summer-openapi</artifactId>
+</dependency>
+```
+
+And one line to your modules:
 
 ```java Modules.java
 @Use({

@@ -5,7 +5,16 @@ position: 140
 description: "An HTTP client for other people's APIs: requests, JSON, errors, time limits, tests, and OkHttp or Apache."
 ---
 
-`summer-client` calls other services over HTTP. Add it to your `pom.xml`, and make one `Http` for each service:
+`summer-client` calls other services over HTTP. Add it to your `pom.xml`:
+
+```xml
+<dependency>
+    <groupId>io.github.b077as.summer</groupId>
+    <artifactId>summer-client</artifactId>
+</dependency>
+```
+
+Then make one `Http` for each service:
 
 ```java Services.java
 @Module

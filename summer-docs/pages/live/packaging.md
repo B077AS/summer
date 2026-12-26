@@ -63,6 +63,11 @@ If two libraries bring different files with the same name, the build stops and n
 Your `pom.xml` has `summer-app` as its parent. It sets Java 25, the versions of Summer, Lombok and JUnit, and the plugin. To change a version, set a property: `lombok.version`,
 `junit.version` or `maven.compiler.release`.
 
+For a new version of Summer, change the version of the parent.
+
+> [!NOTE]
+> If you publish your project on Maven Central, write your own `<url>`, `<licenses>`, `<developers>` and `<scm>` into its `pom.xml`. Without them it takes those of Summer from the parent.
+
 If you have a parent of your own, take these three parts:
 
 ```xml
@@ -71,7 +76,7 @@ If you have a parent of your own, take these three parts:
         <dependency>
             <groupId>io.github.b077as.summer</groupId>
             <artifactId>summer-bom</artifactId>
-            <version>0.1.0-SNAPSHOT</version>
+            <version>0.1.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -95,7 +100,7 @@ If you have a parent of your own, take these three parts:
                     <path>
                         <groupId>io.github.b077as.summer</groupId>
                         <artifactId>summer-processor</artifactId>
-                        <version>0.1.0-SNAPSHOT</version>
+                        <version>0.1.0</version>
                     </path>
                 </annotationProcessorPaths>
             </configuration>
@@ -103,7 +108,7 @@ If you have a parent of your own, take these three parts:
         <plugin>
             <groupId>io.github.b077as.summer</groupId>
             <artifactId>summer-maven-plugin</artifactId>
-            <version>0.1.0-SNAPSHOT</version>
+            <version>0.1.0</version>
             <executions>
                 <execution>
                     <goals>

@@ -5,8 +5,16 @@ position: 200
 description: Write pages as HTML files with your data in them, checked by the build, with layouts and components of your own.
 ---
 
-`summer-pages` makes HTML on the server. A page is two things: a class with the data, and an HTML file that shows it. Add `summer-pages` to your `pom.xml` and
-`Pages.class` to your modules.
+`summer-pages` makes HTML on the server. A page is two things: a class with the data, and an HTML file that shows it. Add `summer-pages` to your `pom.xml`:
+
+```xml
+<dependency>
+    <groupId>io.github.b077as.summer</groupId>
+    <artifactId>summer-pages</artifactId>
+</dependency>
+```
+
+And `Pages.class` to your modules.
 
 ## A first page
 

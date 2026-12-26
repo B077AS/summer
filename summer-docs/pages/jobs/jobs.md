@@ -5,7 +5,16 @@ position: 500
 description: Do something every night, or once in an hour, or for each customer at their own time. Also with several servers.
 ---
 
-Add `summer-scheduler` to your `pom.xml` and `Scheduler.class` to your modules.
+Add `summer-scheduler` to your `pom.xml`:
+
+```xml
+<dependency>
+    <groupId>io.github.b077as.summer</groupId>
+    <artifactId>summer-scheduler</artifactId>
+</dependency>
+```
+
+And `Scheduler.class` to your modules.
 
 ## Again and again
 

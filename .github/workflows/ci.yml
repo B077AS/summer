@@ -2,8 +2,7 @@ name: CI
 
 on:
   workflow_dispatch:          # by hand: the Actions tab, or: gh workflow run CI
-  release:
-    types: [published]
+  workflow_call:              # release.yml runs all of this before it publishes
   pull_request:
 
 # Read the code, nothing else. Actions are named by hash: a tag can be moved to other code. To update one:

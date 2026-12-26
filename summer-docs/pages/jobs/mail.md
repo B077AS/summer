@@ -5,7 +5,16 @@ position: 510
 description: Send mail as text or as a page, with files, without losing any, and try it without bothering anybody.
 ---
 
-Add `summer-mail` to your `pom.xml` and `Mailer.class` to your modules. Then tell it the mail server of your provider:
+Add `summer-mail` to your `pom.xml`:
+
+```xml
+<dependency>
+    <groupId>io.github.b077as.summer</groupId>
+    <artifactId>summer-mail</artifactId>
+</dependency>
+```
+
+And `Mailer.class` to your modules. Then tell it the mail server of your provider:
 
 ```properties
 mail.host=smtp.example.com

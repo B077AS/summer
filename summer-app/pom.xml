@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd"
+         child.project.url.inherit.append.path="false">
     <modelVersion>4.0.0</modelVersion>
     <!-- No parent on purpose: applications inherit what is here, and must not get the settings Summer builds itself with. -->
     <groupId>io.github.b077as.summer</groupId>
@@ -9,6 +10,31 @@
     <packaging>pom</packaging>
     <name>Summer application</name>
     <description>The parent of an application: Java, versions, annotation processors in the right order, one runnable jar.</description>
+    <url>https://summer.williamsolari.com</url>
+
+    <licenses>
+        <license>
+            <name>Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <developers>
+        <developer>
+            <id>b077as</id>
+            <name>William Solari</name>
+            <url>https://github.com/b077as</url>
+        </developer>
+    </developers>
+
+    <!-- append.path="false", here and at the top: without it Maven adds the name of each module to these addresses -->
+    <scm child.scm.url.inherit.append.path="false" child.scm.connection.inherit.append.path="false"
+         child.scm.developerConnection.inherit.append.path="false">
+        <url>https://github.com/B077AS/summer</url>
+        <connection>scm:git:https://github.com/B077AS/summer.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/B077AS/summer.git</developerConnection>
+    </scm>
 
     <properties>
         <summer.version>0.1.0-SNAPSHOT</summer.version>    <!-- the same as above: ${project.version} would be the application's (SummerAppTest) -->
@@ -63,4 +89,36 @@
             </plugin>
         </plugins>
     </build>
+
+    <!-- For Summer's own release, as in the root pom.xml. inherited=false: an application with a profile of this name gets nothing from here -->
+    <profiles>
+        <profile>
+            <id>release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.7</version>
+                        <inherited>false</inherited>
+                        <executions>
+                            <execution><id>sign-artifacts</id><phase>verify</phase><goals><goal>sign</goal></goals></execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.12.0</version>
+                        <extensions>true</extensions>
+                        <inherited>false</inherited>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <deploymentName>Summer ${project.version}</deploymentName>
+                            <autoPublish>false</autoPublish>
+                            <waitUntil>validated</waitUntil>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

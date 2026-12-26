@@ -16,4 +16,16 @@
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-web</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-core</artifactId><version>${project.version}</version></dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <!-- no module-info.java yet: this keeps the module's name the same whatever the file is called -->
+            <plugin>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <archive><manifestEntries><Automatic-Module-Name>io.github.b077as.summer.monitor</Automatic-Module-Name></manifestEntries></archive>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

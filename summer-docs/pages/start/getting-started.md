@@ -10,20 +10,12 @@ description: Create a project, run it, and write a small JSON API with a test. I
 - **JDK 25**
 - **Maven 3.9** or later
 
-Summer is not on Maven Central yet, so build it once yourself. That puts it into the Maven repository on your computer:
-
-```sh
-git clone https://github.com/B077AS/summer
-cd summer
-mvn install -DskipTests
-```
-
 ## Create a project
 
 Go to the folder where your projects are, and run this on one line:
 
 ```sh
-mvn archetype:generate -B -DarchetypeGroupId=io.github.b077as.summer -DarchetypeArtifactId=summer-archetype -DarchetypeVersion=0.1.0-SNAPSHOT -DgroupId=com.example -DartifactId=my-app
+mvn archetype:generate -B -DarchetypeGroupId=io.github.b077as.summer -DarchetypeArtifactId=summer-archetype -DarchetypeVersion=0.1.0 -DgroupId=com.example -DartifactId=my-app
 ```
 
 > [!NOTE]
@@ -39,6 +31,47 @@ You get a folder `my-app` with these files:
 | `HelloController.java` | A first route |
 | `application.properties` | The settings |
 | `AppTest.java` | A test that starts the application |
+
+### Or write the pom.xml yourself
+
+This is all of it:
+
+```xml pom.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.b077as.summer</groupId>
+        <artifactId>summer-app</artifactId>
+        <version>0.1.0</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.example</groupId>
+    <artifactId>my-app</artifactId>
+    <version>1.0.0</version>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.github.b077as.summer</groupId>
+            <artifactId>summer-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+        </dependency>
+    </dependencies>
+</project>
+```
+
+The parent knows the versions of all modules, so a dependency on another one, such as `summer-data`, needs no `<version>`. If you have a parent of your own, see
+[The parent](../live/packaging.md#the-parent).
 
 ## Run it
 

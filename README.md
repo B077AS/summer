@@ -15,6 +15,7 @@
 
 <p align="center">
   <img alt="Java 25" src="https://img.shields.io/badge/Java-25-orange?logo=openjdk&logoColor=white">
+  <a href="https://central.sonatype.com/artifact/io.github.b077as.summer/summer-starter"><img alt="Maven Central" src="https://img.shields.io/maven-central/v/io.github.b077as.summer/summer-starter?label=Maven%20Central&color=E3242B"></a>
   <img alt="Maven" src="https://img.shields.io/badge/Maven-3.9%2B-C71A36?logo=apachemaven&logoColor=white">
   <img alt="HTTP/1.1, HTTP/2, WebSocket" src="https://img.shields.io/badge/HTTP%2F1.1%20%7C%20HTTP%2F2%20%7C%20WebSocket-one%20port-E3242B">
   <img alt="Dependency injection at compile time" src="https://img.shields.io/badge/dependency%20injection-compile%20time-5382A1">
@@ -78,13 +79,15 @@ With `db.url` set, that is a complete JSON API with a database: validated input,
 
 ## Why Summer
 
-- **The build finds mistakes.** A missing component, a dependency cycle, two equal routes or a broken template does not compile, and
-  the error points at your line.
-- **No magic at run time.** The wiring is plain Java that you can open, read and debug.
-- **Simple code that scales.** Every request runs on a virtual thread, so you write ordinary blocking code.
-- **Secure by default.** Every limit and timeout of the server is finite, malformed requests are refused rather than repaired, and passwords use argon2id.
-- **Few dependencies.** The HTTP server and the core need only the JDK.
-- **One jar.** `mvn package` makes a single file for `java -jar`.
+- **Typos stop the build.** Misspell a field in a template, forget a component or write the same route twice, and `mvn package` fails
+  with the file and the line.
+- **You can read what it generates.** The code that connects your classes is in `target/generated-sources`. It is ordinary Java, and a
+  breakpoint works there.
+- **No reactive types.** Each request has its own virtual thread. Ask the database, wait for the answer and return it.
+- **A new route is closed.** With the security module, every route needs a login until you open it. Forget that, and strangers still stay out.
+- **Three libraries.** The starter brings json77, SLF4J and Logback. The HTTP server, the connection pool and the scheduler are Summer's own.
+- **One small file.** The smallest project is a jar of 2 MB, and [Summer's website](https://summer.williamsolari.com) is one of 8 MB. Copy it to a
+  server with Java 25 and start it.
 
 ## How fast
 
@@ -97,9 +100,44 @@ The same small application on six servers, each with 2 CPUs and 1 GB:
 Linux containers on a Ryzen 5 5600, median of three rounds. Rounds differ by 15% and more, so Summer and Netty are about level. These requests do nearly nothing: the more your own
 code does, the smaller the difference. [The code, all results and how to repeat them](benchmarks/README.md)
 
-## Try it
+## Get it
 
-You need JDK 25 and Maven 3.9+. Summer is not on Maven Central yet, so build it first:
+You need JDK 25 and Maven 3.9+. This makes a new project and runs it:
+
+```
+mvn archetype:generate -B -DarchetypeGroupId=io.github.b077as.summer -DarchetypeArtifactId=summer-archetype \
+    -DarchetypeVersion=0.1.0 -DgroupId=com.example -DartifactId=my-app
+cd my-app
+mvn summer:dev         # run it, with live reload
+mvn package            # target/my-app.jar
+```
+
+Or write the `pom.xml` yourself:
+
+```xml
+<parent>
+    <groupId>io.github.b077as.summer</groupId>
+    <artifactId>summer-app</artifactId>
+    <version>0.1.0</version>
+    <relativePath/>
+</parent>
+
+<dependencies>
+    <dependency>
+        <groupId>io.github.b077as.summer</groupId>
+        <artifactId>summer-starter</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.projectlombok</groupId>
+        <artifactId>lombok</artifactId>
+    </dependency>
+</dependencies>
+```
+
+The parent sets Java 25, the versions and the plugins, so the other modules need no version. [With a parent of your own](https://summer.williamsolari.com/docs/packaging)
+you import `summer-bom` instead.
+
+**The sample,** from this repository:
 
 ```
 mvn install -DskipTests
@@ -107,16 +145,6 @@ mvn -pl summer-sample summer:dev
 ```
 
 Open <http://localhost:8080/board> for a page and <http://localhost:8080/docs> for the API. Save a file, and it reloads.
-
-**Your own project:**
-
-```
-mvn archetype:generate -B -DarchetypeGroupId=io.github.b077as.summer -DarchetypeArtifactId=summer-archetype \
-    -DarchetypeVersion=0.1.0-SNAPSHOT -DgroupId=com.example -DartifactId=my-app
-cd my-app
-mvn summer:dev         # run it, with live reload
-mvn package            # target/my-app.jar
-```
 
 ## Modules
 

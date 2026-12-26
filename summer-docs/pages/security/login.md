@@ -8,7 +8,16 @@ description: Let people log in with a form, stay logged in and log out. Password
 `summer-security` knows who is calling and what they may do. As soon as it is on, **every route needs a login**, unless you open it. So nothing is open because you
 forgot it.
 
-Add `summer-security` to your `pom.xml`, and to your modules:
+Add `summer-security` to your `pom.xml`:
+
+```xml
+<dependency>
+    <groupId>io.github.b077as.summer</groupId>
+    <artifactId>summer-security</artifactId>
+</dependency>
+```
+
+And to your modules:
 
 ```java Modules.java
 @Use({

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd"
+         child.project.url.inherit.append.path="false">
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>io.github.b077as.summer</groupId>
@@ -9,6 +10,31 @@
     <packaging>pom</packaging>
     <name>Summer</name>
     <description>Web applications in plain Java: small, fast and secure.</description>
+    <url>https://summer.williamsolari.com</url>
+
+    <licenses>
+        <license>
+            <name>Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <developers>
+        <developer>
+            <id>b077as</id>
+            <name>William Solari</name>
+            <url>https://github.com/b077as</url>
+        </developer>
+    </developers>
+
+    <!-- append.path="false", here and at the top: without it Maven adds the name of each module to these addresses -->
+    <scm child.scm.url.inherit.append.path="false" child.scm.connection.inherit.append.path="false"
+         child.scm.developerConnection.inherit.append.path="false">
+        <url>https://github.com/B077AS/summer</url>
+        <connection>scm:git:https://github.com/B077AS/summer.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/B077AS/summer.git</developerConnection>
+    </scm>
 
     <modules>
         <module>summer-http</module>
@@ -73,4 +99,52 @@
             </plugins>
         </pluginManagement>
     </build>
+
+    <!-- Maven Central: sources, Javadoc, signatures and the upload. Used by .github/workflows/release.yml. summer-app has its own, as it has no parent -->
+    <profiles>
+        <profile>
+            <id>release</id>
+            <!-- the Central plugin replaces "deploy", and without this the bill of materials takes every module for one that is not published -->
+            <properties><cyclonedx.skipNotDeployed>false</cyclonedx.skipNotDeployed></properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <artifactId>maven-source-plugin</artifactId>
+                        <version>3.4.0</version>
+                        <executions>
+                            <execution><id>attach-sources</id><goals><goal>jar-no-fork</goal></goals></execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <artifactId>maven-javadoc-plugin</artifactId>
+                        <version>3.12.0</version>
+                        <configuration><doclint>none</doclint></configuration>
+                        <executions>
+                            <execution><id>attach-javadocs</id><goals><goal>jar</goal></goals></execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.7</version>
+                        <executions>
+                            <execution><id>sign-artifacts</id><phase>verify</phase><goals><goal>sign</goal></goals></execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.12.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <deploymentName>Summer ${project.version}</deploymentName>
+                            <!-- false: it is uploaded and checked, then waits for "Publish" on central.sonatype.com. For true, also set waitUntil to published -->
+                            <autoPublish>false</autoPublish>
+                            <waitUntil>validated</waitUntil>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

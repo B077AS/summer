@@ -1,0 +1,46 @@
+name: Release
+
+# Publishing a GitHub release with the tag 0.1.0 or v0.1.0 tests everything and sends that version to Maven Central.
+# There it waits: https://central.sonatype.com/publishing/deployments has the "Publish" button (autoPublish in pom.xml).
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: send to Maven Central
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262    # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3    # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '25'
+          server-id: central
+          server-username: MAVEN_USERNAME
+          server-password: MAVEN_CENTRAL_TOKEN
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      - name: Take the version from the tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: bash .github/set-version.sh "${TAG#v}"
+      - name: Build with that version, the sample too
+        run: mvn -B -ntp install -Dtest=SummerAppTest -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Sign and upload    # the sample and the documentation are not published
+        run: mvn -B -ntp deploy -Prelease -DskipTests -pl '!summer-sample,!summer-docs'
+        env:
+          MAVEN_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+          MAVEN_CENTRAL_TOKEN: ${{ secrets.SONATYPE_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
