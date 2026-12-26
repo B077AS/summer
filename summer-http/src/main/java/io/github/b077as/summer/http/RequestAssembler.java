@@ -11,7 +11,7 @@ import java.util.function.Supplier;
  *
  * Not thread safe except for the {@code volatile} progress fields a timeout sweeper may read.
  */
-final class RequestAssembler {
+final class RequestAssembler implements ChunkedDecoder.Sink {
     /** Receiver of what the assembler finds. Called synchronously from {@link #onData}. */
     interface Sink {
         void request(Request request, boolean closeAfter);
@@ -20,12 +20,20 @@ final class RequestAssembler {
         void sendContinue();
         /** The input is too large to buffer: give up on the connection. */
         void overflow();
+        /** The largest body the handler takes from this request as a stream, 0 if none. */
+        default long streamLimit(Request head) { return 0; }
+        /** This connection as the source of a body that its handler reads while it arrives. */
+        default BodyStream.Transport transport() { throw new IllegalStateException(); }
+        /** The rest of such a body is not worth reading; its handler knows, and will answer. */
+        default void bodyFailed() { }
     }
 
     /** What the assembler is currently waiting for (drives timeouts). */
     enum Waiting { IDLE, HEAD, BODY, CLOSED }
 
     private static final byte[] NO_BODY = new byte[0];
+    /** What may lie between the connection and a handler that reads the body as it arrives. */
+    static final int STREAM_BUFFER = 256 * 1024;
 
     private enum State { HEAD, BODY_FIXED, BODY_CHUNKED, CLOSING }
 
@@ -39,6 +47,7 @@ final class RequestAssembler {
     private volatile State state = State.HEAD;
     private ParsedHead head;
     private BodyBuffer body;
+    private volatile BodyStream stream;  // instead of body, once the handler has the request; also read by whoever closes the connection
     private ChunkedDecoder chunked;
     private long bodyRemaining;
     private volatile long phaseStart;  // nanoTime when the current head/body started arriving; 0 = idle
@@ -72,10 +81,20 @@ final class RequestAssembler {
 
     /** Stop accepting input (after an error or a final request). */
     void stop() {
+        abandon(400, "the connection is closing");
         if (body != null) body.discard();
         dropInput();
-        state = State.CLOSING; head = null; body = null; chunked = null; phaseStart = 0;
+        state = State.CLOSING; head = null; body = null; stream = null; chunked = null; phaseStart = 0;
     }
+
+    /** Any thread: the body that is being streamed, if there is one, will not be complete. */
+    void abandon(int status, String reason) {
+        BodyStream s = stream;
+        if (s != null) s.fail(status, reason);
+    }
+
+    /** The body whose handler already has the request, or null. */
+    BodyStream stream() { return stream; }
 
     private void dropInput() {
         if (in != null) share.free(in.length);
@@ -98,9 +117,57 @@ final class RequestAssembler {
                 compact(consumed);
             }
         } catch (ParseException e) {
+            boolean handled = stream != null;
+            abandon(e.status, e.getMessage());
             stop();
-            sink.rejected(e);
+            if (handled) sink.bodyFailed();
+            else sink.rejected(e);
         }
+    }
+
+    /** Body bytes. The first that do not fit in memory are the moment to ask whether the handler takes more. */
+    @Override public void append(byte[] b, int off, int n) throws ParseException {
+        if (state == State.CLOSING) return;
+        if (stream == null) {
+            if ((long) body.length() + n <= cfg.maxBodyBytes || !stream(0)) {
+                body.append(b, off, n);
+                return;
+            }
+            if (state == State.CLOSING) return;
+        }
+        if (!stream.push(b, off, n)) throw new ParseException(503, "too much request data in memory");
+    }
+
+    /** Hands the request over with its body still on the way. False if the handler does not take one of this size. */
+    private boolean stream(long length) throws ParseException {
+        ParsedHead h = head;
+        long limit = sink.streamLimit(new Request(h.method, h.target, h.rawPath, h.rawQuery, h.http10, h.headers, NO_BODY, remote.get(), tls));
+        if (limit <= cfg.maxBodyBytes || length > limit) return false;
+        byte[] first = body.toArray();
+        body = null;
+        share.free(first.length);
+        RequestMemory.Share own = share.another();
+        if (!own.take(first.length)) throw new ParseException(503, "too much request data in memory");
+        BodyStream s = new BodyStream(sink.transport(), first, limit, STREAM_BUFFER, cfg.bodyTimeoutNanos,
+                length > 0 && h.expectContinue && !h.http10, own);
+        stream = s;
+        phaseStart = 0;
+        sink.request(new Request(h.method, h.target, h.rawPath, h.rawQuery, h.http10, h.headers, null, s, remote.get(), tls), closeAfter(h));
+        return true;
+    }
+
+    private static boolean closeAfter(ParsedHead h) { return !h.keepAlive || WsUpgrade.isRequest(h.headers); }
+
+    private void bodyDone() {
+        BodyStream s = stream;
+        if (s == null) {
+            complete(body.toArray());
+            return;
+        }
+        state = closeAfter(head) ? State.CLOSING : State.HEAD;
+        head = null; chunked = null; phaseStart = 0;
+        stream = null;
+        s.end();
     }
 
     /** @return bytes consumed from {@code b[off..end)} */
@@ -115,6 +182,7 @@ final class RequestAssembler {
                         return pos - off;
                     }
                     ParsedHead h = new ParsedHead();
+                    h.mayBeLarge = true;
                     int n = Http1Parser.parseHead(b, pos, end, cfg, h);
                     if (n == 0) {
                         if (end - pos > cfg.maxHeaderBytes + 4) throw new ParseException(431, "request header fields too large");
@@ -122,6 +190,11 @@ final class RequestAssembler {
                     }
                     pos += n;
                     head = h;
+                    if (h.contentLength > cfg.maxBodyBytes) {
+                        state = State.BODY_FIXED; bodyRemaining = h.contentLength; body = new BodyBuffer(cfg.maxBodyBytes, share);
+                        if (!stream(h.contentLength)) throw new ParseException(413, "body too large");
+                        continue;
+                    }
                     boolean hasBody = h.chunked || h.contentLength > 0;
                     if (hasBody && h.expectContinue && !h.http10) sink.sendContinue();   // HTTP/1.0 knows no 1xx
                     if (h.chunked) {
@@ -136,14 +209,15 @@ final class RequestAssembler {
                 }
                 case BODY_FIXED -> {
                     int take = (int) Math.min(bodyRemaining, end - pos);
-                    body.append(b, pos, take);
+                    append(b, pos, take);
                     pos += take;
                     bodyRemaining -= take;
-                    if (bodyRemaining == 0) complete(body.toArray());
+                    if (bodyRemaining == 0) bodyDone();
                 }
                 case BODY_CHUNKED -> {
-                    pos = chunked.decode(b, pos, end, body);
-                    if (chunked.done()) complete(body.toArray());
+                    ChunkedDecoder decoder = chunked;
+                    pos = decoder.decode(b, pos, end, this);
+                    if (state != State.CLOSING && decoder.done()) bodyDone();
                 }
                 case CLOSING -> { }
             }
@@ -155,7 +229,7 @@ final class RequestAssembler {
         ParsedHead h = head;
         Request r = new Request(h.method, h.target, h.rawPath, h.rawQuery, h.http10, h.headers, bodyBytes, remote.get(), tls);
         head = null; body = null; chunked = null; phaseStart = 0;
-        boolean closeAfter = !h.keepAlive || WsUpgrade.isRequest(h.headers);
+        boolean closeAfter = closeAfter(h);
         state = closeAfter ? State.CLOSING : State.HEAD;
         sink.request(r, closeAfter);
     }

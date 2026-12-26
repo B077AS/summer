@@ -18,7 +18,8 @@ final class EventLoop implements Runnable {
     private record Incoming(SocketChannel channel, byte[] firstBytes, java.net.SocketAddress remote) { }
 
     private final Queue<Incoming> inbox = new ConcurrentLinkedQueue<>();
-    private final byte[] readArray = new byte[32 * 1024];
+    static final int READ_AT_ONCE = 32 * 1024;
+    private final byte[] readArray = new byte[READ_AT_ONCE];
     private final ByteBuffer readBuf = ByteBuffer.wrap(readArray);
     private final ServerConfig cfg;
     private final HttpServer server;

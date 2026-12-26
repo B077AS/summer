@@ -52,7 +52,7 @@ public class PhotosController {
         }
         String name = UUID.randomUUID() + ".png";
         Files.createDirectories(FOLDER);
-        Files.write(FOLDER.resolve(name), photo.bytes());
+        photo.saveTo(FOLDER.resolve(name));
         return "saved " + photo.size() + " bytes as " + name;
     }
 
@@ -68,13 +68,65 @@ public class PhotosController {
 > [!WARNING]
 > `photo.filename()` and `photo.contentType()` are what the client says. Show the name if you like, but never use it as a path: make one up, as above.
 
-An upload is held in memory, so there is a limit of 1 MB. For more, set:
+| Method | Gives |
+|---|---|
+| `saveTo(path)` | writes it to a new file. If there is one already, it is left alone and you get a `FileAlreadyExistsException` |
+| `stream()` | the content piece by piece. Close it when you are done |
+| `bytes()` | all of the content at once, in memory |
+| `size()` | how many bytes |
+| `filename()`, `contentType()` | what the client says about it |
 
-```properties
-server.max-body-bytes=20000000
+### Large files
+
+A request may be 1 MB large. A route that needs more says how much, with `@MaxBody`:
+
+```java VideosController.java
+@Controller("/videos")
+public class VideosController {
+    private static final Path FOLDER = Path.of("videos");
+
+    @Post
+    @MaxBody("2GB")
+    String add(Upload video) throws IOException {
+        String name = UUID.randomUUID() + ".mp4";
+        Files.createDirectories(FOLDER);
+        video.saveTo(FOLDER.resolve(name));
+        return name;
+    }
+}
 ```
 
-What all requests hold together is limited as well, to a quarter of the memory. Whoever comes on top gets a 503 and can try again.
+Such a file never is in memory. It goes to a temporary file while it arrives, and `saveTo` only moves that one. When your method returns, what you did not save is
+deleted. Who may call the route is checked before: a stranger is refused without sending 2 GB first.
+
+The temporary files are where your system has them. If `videos` is on another disk, put them there too, or each file is copied once more:
+
+```properties
+web.upload.dir=/data/uploads
+```
+
+All of them together may take 10 GB, or what `web.upload.max-total` says. Whoever comes on top gets a 503 and can try again.
+
+### Without a form
+
+A program that sends just the file, as `curl -T` does, needs no form. Take the body as an `InputStream` and read it while it arrives:
+
+```java BackupsController.java
+@Controller("/backups")
+public class BackupsController {
+
+    @Put("/{day}")
+    @MaxBody("50GB")
+    long save(LocalDate day, InputStream body) throws IOException {
+        return Files.copy(body, Path.of("backup-" + day + ".zip"));
+    }
+}
+```
+
+If the client is gone in the middle, reading throws an `IOException`. Then the file is there, but not all of it: delete it, or write to another name first.
+
+> [!NOTE]
+> `server.body-timeout` counts only while the client keeps you waiting: it has to send at least 64 KB in that time, 30 seconds. A large file may take hours.
 
 ## Send a file
 

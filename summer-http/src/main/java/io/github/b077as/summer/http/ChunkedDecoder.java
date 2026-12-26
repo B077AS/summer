@@ -5,6 +5,11 @@ package io.github.b077as.summer.http;
  * fields are rejected with 400 (both are rarely used and are classic smuggling material). Chunk sizes are at most 8 hex digits.
  */
 final class ChunkedDecoder {
+    /** Where the data goes. */
+    interface Sink {
+        void append(byte[] src, int off, int n) throws ParseException;
+    }
+
     private enum S { SIZE, SIZE_LF, DATA, DATA_CR, DATA_LF, LAST_CR, LAST_LF, DONE }
 
     private S state = S.SIZE;
@@ -15,7 +20,7 @@ final class ChunkedDecoder {
     boolean done() { return state == S.DONE; }
 
     /** Decodes from b[off..end) into sink; returns the index of the first byte not consumed. */
-    int decode(byte[] b, int off, int end, BodyBuffer sink) throws ParseException {
+    int decode(byte[] b, int off, int end, Sink sink) throws ParseException {
         int pos = off;
         while (pos < end && state != S.DONE) {
             switch (state) {

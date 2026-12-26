@@ -6,6 +6,9 @@ import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.Response;
 import io.github.b077as.summer.http.Status;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Type;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
@@ -23,6 +26,7 @@ public final class Call {
     private final Router router;
     private Map<String, List<String>> query;
     private Form form;
+    private Spool spool;
 
     Call(Exchange exchange, Map<String, String> path, Router router) {
         this.exchange = exchange;
@@ -133,7 +137,14 @@ public final class Call {
         String media = mediaType();
         if (media.equals("multipart/form-data")) {
             refuseOtherSites();
-            return form = Multipart.parse(request().headers().first("Content-Type"), request().body(), router.options.maxFormParts());
+            String type = request().headers().first("Content-Type");
+            if (!request().isStreamed()) return form = Multipart.parse(type, request().body(), router.options.maxFormParts());
+            spool = new Spool(router.options.uploads());
+            try {
+                return form = Multipart.parse(type, request().bodyStream(), router.options.maxFormParts(), spool);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
         if (media.equals("application/x-www-form-urlencoded")) {
             refuseOtherSites();
@@ -143,6 +154,15 @@ public final class Call {
         }
         throw new HttpError(Status.UNSUPPORTED_MEDIA_TYPE, "send a form");
     }
+
+    /** The body as it arrives, whatever it is. */
+    public InputStream stream() {
+        refuseOtherSites();          // no content type is asked for here, so it may be one that needs no permission
+        return request().bodyStream();
+    }
+
+    /** The route has returned: what it did not keep goes. */
+    void end() { if (spool != null) spool.delete(); }
 
     /**
      * For generated code: a form read into a record, with what is wrong with it kept beside each field, so that the page can

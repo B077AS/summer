@@ -68,6 +68,7 @@ public final class SummerProcessor extends AbstractProcessor {
         if (rejected(round.getRootElements())) return false;
         if (!round.processingOver()) {
             misplaced(round);
+            unlimited(round);
             unreceived(round);
             unscheduled(round);
             idle(round);
@@ -278,6 +279,16 @@ public final class SummerProcessor extends AbstractProcessor {
                             + (name.equals("Limit") ? "RateLimiter.check" : "Auth.require(role)"), e);
                 }
             }
+        }
+    }
+
+    /** {@code @MaxBody} on something that takes no request. */
+    private void unlimited(RoundEnvironment round) {
+        TypeElement annotation = typeNamed(Routes.WEB + "MaxBody");
+        if (annotation == null) return;
+        for (Element e : round.getElementsAnnotatedWith(annotation)) {
+            if (e instanceof ExecutableElement method && Routes.isRoute(method) && Routes.isController(method.getEnclosingElement())) continue;
+            processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "@MaxBody works on a route of a @Controller; here it would limit nothing", e);
         }
     }
 

@@ -185,7 +185,7 @@ final class ApiSpec {
     }
 
     private boolean hidden(Routes.Described route) {
-        return annotation(route.method(), PACKAGE + "Hidden") != null
+        return Routes.isMonitor(route.controller().typeElement) || annotation(route.method(), PACKAGE + "Hidden") != null
                 || annotation(route.controller().typeElement, PACKAGE + "Hidden") != null;
     }
 
@@ -473,6 +473,8 @@ final class ApiSpec {
         Map<String, Object> body = null;
         boolean upload = false;
         boolean form = false;
+        boolean stream = false;
+        String streamed = null;
         Map<String, Object> formSchema = null;
         for (Routes.Param p : route.params()) {
             String slot = p.element().getSimpleName().toString();
@@ -490,6 +492,10 @@ final class ApiSpec {
                     body = map("schema", schemas.of(p.type()));
                     if (about != null) body.put("description", about);
                     if (sample != null) body.put("sample", sample);
+                }
+                case "stream" -> {
+                    stream = true;
+                    streamed = about;
                 }
                 case "file", "files" -> {
                     upload = true;
@@ -515,6 +521,10 @@ final class ApiSpec {
             Map<String, Object> request = map("required", true, "content", map("application/json", content));
             if (body.containsKey("description")) request.put("description", body.get("description"));
             operation.put("requestBody", request);
+        } else if (stream) {
+            Map<String, Object> request = map("required", true, "content", map("application/octet-stream", map()));
+            if (streamed != null) request.put("description", streamed);
+            operation.put("requestBody", request);
         } else if (upload || form) {
             Map<String, Object> schema = map("type", "object");
             if (!fields.isEmpty()) schema.put("properties", fields);
@@ -523,7 +533,7 @@ final class ApiSpec {
             operation.put("requestBody", map("content",
                     map(upload ? "multipart/form-data" : "application/x-www-form-urlencoded", map("schema", schema))));
         }
-        operation.put("responses", responses(route, text, body != null || upload || form || !parameters.isEmpty()));
+        operation.put("responses", responses(route, text, body != null || upload || form || stream || !parameters.isEmpty()));
         String access = routes.accessKind(controller, method);
         if (graph.guarded && !access.equals("public")) {
             List<Object> any = new ArrayList<>();

@@ -23,10 +23,13 @@ import java.util.concurrent.locks.LockSupport;
  * </ul>
  * Idle connections stay small on purpose: no read buffer, no queue until the first request, no remote-address object until somebody asks.
  */
-final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
+final class Connection implements RequestAssembler.Sink, ResponseSender.Out, BodyStream.Transport {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
     private static final int PROGRESS = 16 * 1024;
+    /** A streamed body stops the reading while one more read might not fit, and until half of it is gone. */
+    private static final int STREAM_FULL = RequestAssembler.STREAM_BUFFER - EventLoop.READ_AT_ONCE;
+    private static final int STREAM_ROOM = RequestAssembler.STREAM_BUFFER / 2;
     private static final int AT_ONCE = 256 * 1024;
     private static final long LINGER_NANOS = 2_000_000_000L;
 
@@ -86,6 +89,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
 
     /** Loop thread: new bytes arrived (they are only valid for the duration of this call). */
     void onData(byte[] data, int off, int end) {
+        if (lingerSince != 0) return;                              // the last answer is out: this is the rest of what nobody read
         lastActive = System.nanoTime();
         if (preface >= 0) {
             int before = preface;
@@ -98,16 +102,23 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
             if (i < end) preface = -1;
         }
         assembler.onData(data, off, end);
-        if (queued > 0 && share.held() > cfg.maxBodyBytes && !assembler.isClosing()) {
+        if (full(STREAM_FULL) && !assembler.isClosing()) {
             key.interestOpsAnd(~SelectionKey.OP_READ);
             paused = true;                                         // only now: a handler that sees it switches reading on again
             resume();                                              // the handler may have made room before it could see that
         }
     }
 
+    /** As much is waiting for the handlers as may. {@code stream}: what counts as much in a body that is read as it arrives. */
+    private boolean full(int stream) {
+        if (queued == 0) return false;
+        BodyStream body = assembler.stream();
+        return body != null && body.held() > stream || share.held() > cfg.maxBodyBytes;
+    }
+
     /** Reads again if that was stopped and there is room. Any thread. */
     private synchronized void resume() {
-        if (!paused || queued > 0 && share.held() > cfg.maxBodyBytes) return;
+        if (!paused || full(STREAM_ROOM)) return;
         assembler.restartClock();
         paused = false;
         try { key.interestOpsOr(SelectionKey.OP_READ); } catch (CancelledKeyException gone) { return; }
@@ -129,6 +140,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     /** Loop thread: the peer closed its sending side. */
     void onPeerClosed() {
         peerClosed = true;
+        assembler.abandon(400, "the client closed the connection in the middle of the body");
         if (queued == 0) close();
         else key.interestOpsAnd(~SelectionKey.OP_READ);           // finish what is queued, then close (drain does it)
     }
@@ -138,11 +150,11 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         long head = queued == 0 ? 0 : headSize(r);                 // a connection may have many of these waiting
         if (head > 0 && !share.take(head)) {
             assembler.stop();
-            share.free(r.body().length);
+            share.free(r.counted());
             rejected(new ParseException(503, "too much request data in memory"));
             return;
         }
-        enqueue(new Item(r, null, closeAfter, head + r.body().length));
+        enqueue(new Item(r, null, closeAfter, head + r.counted()));
         server.requests.increment();
     }
 
@@ -170,15 +182,46 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
 
     @Override public void overflow() { close(); }
 
+    // ---- a body that is read while it arrives
+
+    @Override public long streamLimit(Request head) { return server.streamLimit(head); }
+
+    @Override public BodyStream.Transport transport() { return this; }
+
+    @Override public void bodyFailed() {
+        server.parseErrors.increment();
+        key.interestOpsAnd(~SelectionKey.OP_READ);
+    }
+
+    /** Handler thread, from here on: it has the connection's output to itself until it returns. */
+    @Override public void askForBody() throws IOException { write(new ByteBuffer[]{ByteBuffer.wrap(ResponseWriter.CONTINUE)}); }
+
+    @Override public void taken(int n) { if (paused) resume(); }
+
+    @Override public boolean pull() {
+        if (loop.isCurrentThread()) throw new IllegalStateException("a handler that runs on the selector thread cannot wait for the body: that thread reads it");
+        return false;
+    }
+
+    @Override public void timedOut() {
+        server.timeouts.increment();
+        server.notifyTimedOut(remote(), "body");
+    }
+
     /** Loop thread: sweep for timeouts. */
     void checkTimeouts(long now) {
-        if (isClosed() || paused) return;
+        if (isClosed()) return;
+        if (lingerSince != 0) {
+            if (server.isDraining() || now - lingerSince > LINGER_NANOS) close();
+            return;
+        }
+        if (paused || assembler.stream() != null) return;            // a streamed body keeps its own time
         // while a handler works its time is the application's business, but not that of a next request that is only half here
         switch (assembler.waiting()) {
             case IDLE -> { if (queued == 0 && now - lastActive > cfg.idleTimeoutNanos) close(); }
             case HEAD -> { long s = assembler.phaseStartNanos(); if (s != 0 && now - s > cfg.headerTimeoutNanos) timeout("header"); }
             case BODY -> { if (now - assembler.phaseStartNanos() > cfg.bodyTimeoutNanos) timeout("body"); }
-            case CLOSED -> { if (lingerSince != 0 && (server.isDraining() || now - lingerSince > LINGER_NANOS)) close(); }
+            case CLOSED -> { }
         }
     }
 
@@ -224,7 +267,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
         try {
             while (true) {
                 Item it = queue.poll();
-                if (it != null && !isClosed()) {
+                if (it != null && !isClosed() && lingerSince == 0) {
                     boolean ours = share.handOver(it.held);
                     if (paused) resume();
                     try {
@@ -250,7 +293,16 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
             linger();
             return;
         }
-        if (server.sender.handle(it.request, it.closeAfter, this)) close();
+        BodyStream body = it.request.stream;
+        boolean last;
+        try {
+            last = server.sender.handle(it.request, it.closeAfter, this);
+        } finally {
+            if (body != null) body.release();
+        }
+        if (!last) return;
+        if (body == null) close();
+        else linger();                                               // the client may still be sending
     }
 
     /**
@@ -260,6 +312,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     private void linger() throws IOException {
         channel.shutdownOutput();
         lingerSince = System.nanoTime();
+        paused = false;
         key.interestOpsOr(SelectionKey.OP_READ);
         loop.wakeup();
     }
@@ -362,6 +415,7 @@ final class Connection implements RequestAssembler.Sink, ResponseSender.Out {
     /** Any thread. Idempotent. */
     void close() {
         if (!CLOSED.compareAndSet(this, 0, 1)) return;
+        assembler.abandon(400, "the connection was closed in the middle of the body");
         share.close();
         try { if (key != null) key.cancel(); } catch (RuntimeException ignored) { }
         try { channel.close(); } catch (IOException ignored) { }

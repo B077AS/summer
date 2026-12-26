@@ -1,6 +1,7 @@
 package io.github.b077as.summer.web;
 
 import io.github.b077as.json.Json77;
+import io.github.b077as.summer.http.BodyException;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Handler;
 import io.github.b077as.summer.http.Method;
@@ -8,6 +9,7 @@ import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.Status;
 
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -39,7 +41,8 @@ public final class Router implements Handler {
         void run() throws Exception;
     }
 
-    private record Endpoint(List<String> variables, Access access, Route route) { }
+    /** {@code maxBody}: 0 if the route says nothing about it. */
+    private record Endpoint(String path, List<String> variables, Access access, long maxBody, Route route) { }
 
     private static final class Node {
         final Map<String, Node> fixed = new HashMap<>();
@@ -114,11 +117,15 @@ public final class Router implements Handler {
         add(method, path, Access.UNSAID, route);
     }
 
-    public void add(Method method, String path, Access access, Route route) {
+    public void add(Method method, String path, Access access, Route route) { add(method, path, access, 0, route); }
+
+    /** @param maxBody see {@link MaxBody}; 0 for the server's own limit */
+    public void add(Method method, String path, Access access, long maxBody, Route route) {
         // without a guard nothing would enforce it: refusing to start is better than serving it open
         if (guard == null && (access.login() || !access.roles().isEmpty() || !access.permission().isEmpty() || access.limit() != null)) {
             throw new IllegalStateException(method + " " + path + " restricts its callers, and nothing enforces that: @Use(Security.class)");
         }
+        options.uploads().fits(maxBody);
         Node node = root;
         List<String> variables = new ArrayList<>();
         for (String segment : path.substring(1).split("/", -1)) {
@@ -130,7 +137,7 @@ public final class Router implements Handler {
                 node = node.fixed.computeIfAbsent(segment, k -> new Node());
             }
         }
-        if (node.endpoints.put(method, new Endpoint(List.copyOf(variables), access, route)) != null) {
+        if (node.endpoints.put(method, new Endpoint(path, List.copyOf(variables), access, maxBody, route)) != null) {
             throw new IllegalStateException("two routes for " + method + " " + path);
         }
         if (guard == null) return;
@@ -190,6 +197,16 @@ public final class Router implements Handler {
         }
     }
 
+    /** Whoever may not call the route is refused before its body is read. */
+    @Override public long maxBodyBytes(Request head) {
+        try {
+            Endpoint endpoint = find(root, segments(head), 0, head.method(), new ArrayList<>(2), new ArrayList<>(0));
+            return endpoint == null ? 0 : endpoint.maxBody();
+        } catch (HttpError malformed) {
+            return 0;
+        }
+    }
+
     @Override public void handle(Exchange exchange) throws Exception {
         if (site.isEmpty()) {
             serve(exchange);
@@ -230,6 +247,8 @@ public final class Router implements Handler {
 
     /** @param gaveUp holds the handler that threw, if one did: what it threw passes here again and is not for it */
     private void failed(Exchange exchange, Exception thrown, ErrorRoute<?>[] gaveUp) throws Exception {
+        Throwable cause = thrown instanceof UncheckedIOException ? thrown.getCause() : thrown;
+        if (cause instanceof BodyException broken) thrown = new HttpError(Status.of(broken.status()), broken.getMessage());
         ErrorRoute<Exception> route = handlerOf(thrown.getClass());
         if (route == null || route == gaveUp[0]) {
             if (!(thrown instanceof HttpError e)) throw thrown;
@@ -290,7 +309,17 @@ public final class Router implements Handler {
         Map<String, String> variables = new HashMap<>();
         for (int i = 0; i < values.size(); i++) variables.put(endpoint.variables().get(i), values.get(i));
         if (guard != null) guard.check(endpoint.access(), segments);
-        endpoint.route().handle(new Call(exchange, variables, this));
+        exchange.request().route(endpoint.path());
+        // the server's limit is another one, and requests in process have none
+        if (endpoint.maxBody() > 0 && !exchange.request().isStreamed() && exchange.request().body().length > endpoint.maxBody()) {
+            throw new HttpError(Status.CONTENT_TOO_LARGE, "body too large");
+        }
+        Call call = new Call(exchange, variables, this);
+        try {
+            endpoint.route().handle(call);
+        } finally {
+            call.end();
+        }
     }
 
     private static Endpoint find(Node node, String[] segments, int at, Method method, List<String> values, List<String> allowed) {

@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 public final class Converters {
     private static final Pattern DURATION_TEXT = Pattern.compile("(\\d{1,18})(ns|us|ms|s|m|h|d)");
 
+    private static final Pattern SIZE_TEXT = Pattern.compile("(\\d{1,18}) ?([KMGT]?B)?", Pattern.CASE_INSENSITIVE);
+
     private static final int MAX_DIGITS = 1000;
 
     private Converters() { }
@@ -56,6 +58,19 @@ public final class Converters {
             case "m" -> Duration.ofMinutes(n);
             case "h" -> Duration.ofHours(n);
             default -> Duration.ofDays(n);
+        };
+    });
+    /** In bytes; 1 KB is 1024 of them. */
+    public static final Converter<Long> SIZE = new Converter<>("a size such as 500KB, 20MB or 2GB", s -> {
+        Matcher m = SIZE_TEXT.matcher(s.strip());
+        if (!m.matches()) throw new IllegalArgumentException();
+        long n = Long.parseLong(m.group(1));
+        return switch (m.group(2) == null ? "" : m.group(2).toUpperCase(Locale.ROOT)) {
+            case "KB" -> Math.multiplyExact(n, 1L << 10);
+            case "MB" -> Math.multiplyExact(n, 1L << 20);
+            case "GB" -> Math.multiplyExact(n, 1L << 30);
+            case "TB" -> Math.multiplyExact(n, 1L << 40);
+            default -> n;
         };
     });
     public static final Converter<Path> PATH = new Converter<>("a file path", s -> Path.of(s.strip()));

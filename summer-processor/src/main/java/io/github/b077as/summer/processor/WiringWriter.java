@@ -223,6 +223,7 @@ final class WiringWriter {
             }
             if (b.database != null) {
                 Node own = b.deps.getFirst().resolved.getFirst();
+                methods.append("        ").append(own.field).append(".database(").append(quote(b.database)).append(");\n");
                 for (Node other : graph.ordered) {
                     if (other == own) break;
                     if (other.typeElement == own.typeElement) {

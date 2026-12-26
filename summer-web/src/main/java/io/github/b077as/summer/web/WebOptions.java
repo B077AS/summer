@@ -1,5 +1,6 @@
 package io.github.b077as.summer.web;
 
+import io.github.b077as.summer.core.Converters;
 import io.github.b077as.summer.http.CidrSet;
 
 import java.nio.file.Path;
@@ -17,7 +18,7 @@ import java.util.regex.Pattern;
 record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, boolean credentials, long corsMaxAge,
                   boolean compression, int compressionMinSize, Path staticDirectory, String staticFolder, boolean staticDefault,
                   String staticCache,
-                  CidrSet trustedProxies, int maxFormParts, String url) {
+                  CidrSet trustedProxies, int maxFormParts, Spool.Disk uploads, String url) {
 
     private static final String INSIDE = "classpath:";
     private static final Pattern FOLDER = Pattern.compile("static(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*");
@@ -37,6 +38,8 @@ record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, b
         String cache = Objects.requireNonNullElse(left.remove(plain("static.cache-control")), "no-cache");
         CidrSet trusted = CidrSet.of(list(left, "forwarded.trusted", "").toArray(String[]::new));
         int parts = (int) number(left, "multipart.max-parts", 100);
+        String uploads = left.remove("upload.dir");
+        Spool.Disk disk = new Spool.Disk(uploads == null || uploads.isBlank() ? null : Path.of(uploads.strip()), size(left, "upload.max-total", "10GB"));
         String url = left.remove("url");
         if (!left.isEmpty()) throw new IllegalStateException("unknown properties: web." + String.join(", web.", left.keySet()));
         if (credentials && origins.contains("*")) {
@@ -53,7 +56,7 @@ record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, b
             }
         }
         return new WebOptions(origins, methods, headers, credentials, maxAge, compression, minSize,
-                directory == null ? null : Path.of(directory), folder, unsaid, cache, trusted, parts,
+                directory == null ? null : Path.of(directory), folder, unsaid, cache, trusted, parts, disk,
                 url == null || url.isBlank() ? null : SiteUrl.base("web.url", url));
     }
 
@@ -74,6 +77,16 @@ record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, b
         if (text == null || text.equalsIgnoreCase("false")) return false;
         if (text.equalsIgnoreCase("true")) return true;
         throw new IllegalStateException("web." + key + " is true or false, not " + text);
+    }
+
+    private static long size(Map<String, String> left, String key, String otherwise) {
+        String text = left.getOrDefault(plain(key), otherwise);
+        left.remove(plain(key));
+        try {
+            return Converters.SIZE.parse().apply(text);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("web." + key + " is " + Converters.SIZE.expected() + ", not " + text);
+        }
     }
 
     private static long number(Map<String, String> left, String key, long otherwise) {

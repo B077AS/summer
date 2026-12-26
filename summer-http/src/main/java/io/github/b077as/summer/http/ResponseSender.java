@@ -38,6 +38,11 @@ final class ResponseSender {
         try {
             server.handler.handle(ex);
         } catch (Throwable t) {
+            BodyException broken = req.stream == null ? null : req.stream.failure();
+            if (broken != null) {                    // the client's doing, whatever the handler made of it
+                LOG.log(System.Logger.Level.DEBUG, "the body of {0} did not arrive: {1}", req, broken.getMessage());
+                return new Response().status(broken.status()).header("X-Content-Type-Options", "nosniff");
+            }
             LOG.log(System.Logger.Level.WARNING, "handler failed for " + req + ": " + t, t);
             return failure();
         } finally {
@@ -68,6 +73,10 @@ final class ResponseSender {
             res = server.isDraining() ? new Response().status(503) : refusal;
         }
         boolean close = closeAfter || forceClose || server.isDraining();
+        if (req.stream != null) {
+            req.stream.responding();
+            close |= !req.stream.ended();        // nobody will read the rest, so no next request can be found behind it
+        }
         try {
             close |= send(req, res, close, out);
         } finally {

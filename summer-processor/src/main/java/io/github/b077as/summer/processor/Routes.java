@@ -203,7 +203,13 @@ final class Routes {
         return base + ".limited(" + WiringWriter.quote(route.strip()) + ", " + max + ", " + millis + "L), ";
     }
 
+    /** The routes of {@code summer-monitor}: open, as they say nothing, or ask for a token themselves. */
+    static boolean isMonitor(Element type) {
+        return type instanceof TypeElement t && t.getQualifiedName().contentEquals("io.github.b077as.summer.monitor.MonitorRoutes");
+    }
+
     private String who(Element at) {
+        if (isMonitor(at)) return WEB + "Access.PUBLIC, ";
         if (!restricts(at)) return "";
         AnnotationMirror open = annotation(at, SECURITY + "Public");
         AnnotationMirror allow = annotation(at, SECURITY + "Allow");
@@ -493,6 +499,11 @@ final class Routes {
             String argument = bind(p, verb, variables, unused, body);
             if (argument != null) arguments.add(argument);
         }
+        boolean raw = params.stream().anyMatch(p -> p.in().equals("stream"));
+        boolean form = params.stream().anyMatch(p -> p.in().startsWith("f"));        // file, files, form
+        if (raw && form) graph.error(method, "an InputStream is the whole body: a form cannot be read beside it");
+        long maxBody = maxBody(method, verb, raw || form || body[0] || method.getParameters().stream()
+                .anyMatch(p -> graph.types.erasure(p.asType()).toString().equals(HTTP + "Request") || resolvers.containsKey(graph.types.erasure(p.asType()).toString())));
         for (String variable : unused) graph.error(method, "path variable {" + variable + "} has no parameter named " + variable);
 
         String invocation = controller.field + "." + method.getSimpleName() + arguments;
@@ -528,7 +539,32 @@ final class Routes {
             statement = "call.json(" + invocation + ");";
         }
         out.append("        router.add(").append(HTTP).append("Method.").append(verb).append(", ").append(WiringWriter.quote(path))
-                .append(", ").append(access(controller.typeElement, method, site + " " + shape)).append("call -> {\n            ").append(statement).append("\n        });\n");
+                .append(", ").append(access(controller.typeElement, method, site + " " + shape, maxBody)).append("call -> {\n            ").append(statement).append("\n        });\n");
+    }
+
+    /** The access argument, and behind it the size of {@code @MaxBody} if there is one. */
+    private String access(TypeElement type, ExecutableElement method, String route, long maxBody) {
+        String access = access(type, method, route);
+        if (maxBody == 0) return access;
+        return (access.isEmpty() ? WEB + "Access.UNSAID, " : access) + maxBody + "L, ";
+    }
+
+    private long maxBody(ExecutableElement method, String verb, boolean reads) {
+        AnnotationMirror limit = annotation(method, WEB + "MaxBody");
+        if (limit == null) return 0;
+        if (verb.equals("GET") || verb.equals("DELETE")) {
+            graph.error(method, "@MaxBody does nothing here: " + verb + " has no body");
+        } else if (!reads) {
+            graph.error(method, "@MaxBody does nothing here: no parameter reads the body. Take an Upload, a Form, an InputStream or a class for JSON");
+        }
+        try {
+            long bytes = Converters.SIZE.parse().apply(value(limit));
+            if (bytes > 0) return bytes;
+        } catch (RuntimeException unreadable) {
+            // said below
+        }
+        graph.error(method, "@MaxBody is " + Converters.SIZE.expected() + ", not \"" + value(limit) + "\"");
+        return 0;
     }
 
     /** The expression that supplies one parameter of a route, or null after reporting why there is none. */
@@ -557,6 +593,13 @@ final class Routes {
         if (raw.equals(HTTP + "Request")) return "call.request()";
         if (raw.equals(HTTP + "Response")) return "call.response()";
         if (raw.equals(WEB + "Client")) return "call.client()";
+        if (raw.equals("java.io.InputStream")) {
+            if (verb.equals("GET") || verb.equals("DELETE")) graph.error(p, verb + " has no body to read");
+            if (body[0]) graph.error(p, "only one parameter can be the body");
+            body[0] = true;
+            param(p, name, "stream", true);
+            return "call.stream()";
+        }
         boolean upload = raw.equals(WEB + "Upload");
         boolean uploads = raw.equals("java.util.List") && is(argument(t), WEB + "Upload");
         boolean optionalUpload = raw.equals("java.util.Optional") && is(argument(t), WEB + "Upload");

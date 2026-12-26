@@ -30,6 +30,9 @@ final class RequestMemory {
 
         Share(RequestMemory all) { this.all = all; }
 
+        /** An empty one with the same limit. */
+        Share another() { return new Share(all); }
+
         synchronized long held() { return held; }
 
         /** False when there is no room, or the connection is gone. */

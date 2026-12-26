@@ -39,8 +39,12 @@ final class H2Connection implements Protocol.Session, Swept {
     private static final long BUDGET_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(30);
     private static final int BUDGET = 100;
     private static final int REMEMBERED_STREAMS = 256;
+    /** For a body that is read as it arrives: with the usual window one round trip brings no more than 64 KB of it. */
+    private static final int LARGE_WINDOW = 1024 * 1024;
+    /** So many bodies of one connection get the large window. */
+    private static final int LARGE_WINDOWS = 4;
 
-    private static final class Stream {
+    private final class Stream implements BodyStream.Transport {
         final int id;
         final long openedAt = System.nanoTime();
         Headers headers;
@@ -51,8 +55,13 @@ final class H2Connection implements Protocol.Session, Swept {
         int unacknowledged;
         long buffered;
         long sendWindow;                  // guarded by state
-        boolean remoteClosed;
+        volatile boolean remoteClosed;
         boolean dispatched;
+        volatile BodyStream incoming;     // instead of body, once the handler has the request
+        boolean largeWindow;              // guarded by state
+        long received;
+        int window;                       // of ours for this stream; what follows is about incoming only
+        private int taken;                // guarded by this: not given back yet
         boolean released;                 // guarded by state
         volatile boolean reset;
         boolean sending;                  // guarded by state: over for the client, but its handler is still handing over bytes
@@ -65,6 +74,32 @@ final class H2Connection implements Protocol.Session, Swept {
             this.id = id;
             this.windowOpened = windowOpened;
             this.share = share;
+        }
+
+        @Override public void askForBody() throws IOException { H2Connection.this.sendContinue(this); }
+
+        /** Any thread. The window opens again by what the handler has taken, and by no more: that is what stops a client that is too fast. */
+        @Override public void taken(int n) {
+            int back;
+            synchronized (this) {
+                taken += n;
+                if (taken < window / 2) return;
+                back = taken;
+                taken = 0;
+            }
+            if (remoteClosed || reset || closed) return;
+            try {
+                send(H2FrameWriter.windowUpdate(id, back));
+            } catch (IOException gone) {
+                // the connection is, and the handler hears of it when it reads on
+            }
+        }
+
+        @Override public boolean pull() { return false; }
+
+        @Override public void timedOut() {
+            server.timeouts.increment();
+            server.notifyTimedOut(remote, "body");
         }
     }
 
@@ -116,6 +151,8 @@ final class H2Connection implements Protocol.Session, Swept {
     private long connectionWindow = INITIAL_WINDOW;  // ours to send; guarded by state
     private long peerStreamWindow = INITIAL_WINDOW;  // guarded by state
     private int connectionUnacknowledged;            // reader thread
+    private boolean largeConnectionWindow;           // reader thread
+    private int largeWindows;                        // guarded by state
     private int lastStreamId;                        // reader thread writes
     private boolean tableSizeUpdateDue;              // guarded by outbox
     private final ConcurrentLinkedQueue<ByteBuffer> outbox = new ConcurrentLinkedQueue<>();     // whole frames, to be sent
@@ -261,14 +298,50 @@ final class H2Connection implements Protocol.Session, Swept {
         }
         if (h.endStream()) {
             complete(s);
-        } else {
-            s.body = new BodyBuffer(cfg.maxBodyBytes, s.share);
-            if ("100-continue".equalsIgnoreCase(s.headers.first("expect"))) {
-                ByteArrayOutputStream block = new ByteArrayOutputStream();
-                HpackEncoder.field(block, ":status", "100");
-                sendHeaders(s.id, block.toByteArray(), false);
-            }
+            return;
         }
+        s.body = new BodyBuffer(cfg.maxBodyBytes, s.share);
+        boolean expects = "100-continue".equalsIgnoreCase(s.headers.first("expect"));
+        if (s.contentLength > cfg.maxBodyBytes) {
+            if (!stream(s, expects)) answer(s, 413);
+        } else if (expects) {
+            sendContinue(s);
+        }
+    }
+
+    private void sendContinue(Stream s) throws IOException {
+        ByteArrayOutputStream block = new ByteArrayOutputStream();
+        HpackEncoder.field(block, ":status", "100");
+        sendHeaders(s.id, block.toByteArray(), false);
+    }
+
+    /** Calls the handler with the body still on the way. False if it does not take one of this size, or of more than fits in memory. */
+    private boolean stream(Stream s, boolean expects) throws IOException {
+        long limit = server.streamLimit(request(s, new byte[0], null));
+        if (limit <= cfg.maxBodyBytes || s.contentLength > limit) return false;
+        boolean large;
+        state.lock();
+        try {
+            large = largeWindows < LARGE_WINDOWS;
+            if (large) largeWindows++;
+            s.largeWindow = large;
+            buffered -= s.buffered;                          // from here on the window is the limit, and maxBufferedBytes
+            s.buffered = 0;
+        } finally {
+            state.unlock();
+        }
+        s.window = large ? LARGE_WINDOW : INITIAL_WINDOW;
+        s.incoming = new BodyStream(s, s.body.toArray(), limit, s.window, cfg.bodyTimeoutNanos, expects, s.share);
+        s.body = null;
+        int more = s.unacknowledged + s.window - INITIAL_WINDOW;
+        s.unacknowledged = 0;
+        if (more > 0) send(H2FrameWriter.windowUpdate(s.id, more));
+        if (large && !largeConnectionWindow) {
+            largeConnectionWindow = true;
+            send(H2FrameWriter.windowUpdate(0, LARGE_WINDOW - INITIAL_WINDOW));
+        }
+        dispatch(s, request(s, null, s.incoming));
+        return true;
     }
 
     /**
@@ -350,7 +423,6 @@ final class H2Connection implements Protocol.Session, Swept {
         if (headers.size() > cfg.maxHeaderCount) return 431;
         String expect = headers.first("expect");
         if (expect != null && !expect.equalsIgnoreCase("100-continue")) return 417;
-        if (s.contentLength > cfg.maxBodyBytes) return 413;
         return 0;
     }
 
@@ -403,6 +475,12 @@ final class H2Connection implements Protocol.Session, Swept {
         }
         byte[] bytes = d.data();
         if (bytes.length == 0 && !d.endStream()) spendNoise();
+        s.received += bytes.length;
+        if (s.incoming == null && s.received > cfg.maxBodyBytes) stream(s, false);
+        if (s.incoming != null) {
+            arrived(s, d);
+            return;
+        }
         try {
             s.body.append(bytes, 0, bytes.length);
         } catch (ParseException tooLarge) {
@@ -429,6 +507,22 @@ final class H2Connection implements Protocol.Session, Swept {
                 s.unacknowledged = 0;
             }
         }
+    }
+
+    /** More of a body whose handler is already at work. */
+    private void arrived(Stream s, H2Frame.Data d) throws IOException, H2Error {
+        byte[] bytes = d.data();
+        if (s.contentLength >= 0 && s.received > s.contentLength) throw malformed(s.id, "body differs from content-length");
+        try {
+            if (!s.incoming.push(bytes, 0, bytes.length)) {
+                throw new H2Error(H2Error.FLOW_CONTROL_ERROR, s.id, "more than the window allows");
+            }
+        } catch (ParseException e) {
+            server.parseErrors.increment();
+            s.incoming.fail(e.status, e.getMessage());          // the handler answers, and what still comes is dropped
+        }
+        if (d.endStream()) complete(s);
+        else if (d.flowLength() > bytes.length) s.taken(d.flowLength() - bytes.length);     // padding: nobody will take that out
     }
 
     private void windowUpdate(H2Frame.WindowUpdate w) throws H2Error {
@@ -498,14 +592,28 @@ final class H2Connection implements Protocol.Session, Swept {
     // ---- streams
 
     private void complete(Stream s) throws IOException, H2Error {
+        if (s.incoming != null) {
+            if (s.contentLength >= 0 && s.contentLength != s.received) throw malformed(s.id, "body differs from content-length");
+            s.remoteClosed = true;
+            s.incoming.end();
+            return;
+        }
         byte[] body = s.body == null ? new byte[0] : s.body.toArray();
         if (s.contentLength >= 0 && s.contentLength != body.length) throw malformed(s.id, "body differs from content-length");
         s.remoteClosed = true;
         s.body = null;
+        dispatch(s, request(s, body, null));
+    }
+
+    private Request request(Stream s, byte[] body, BodyStream incoming) {
         int q = s.target.indexOf('?');
         Request request = new Request(s.method, s.target, q < 0 ? s.target : s.target.substring(0, q),
-                q < 0 ? null : s.target.substring(q + 1), false, s.headers, body, remote, tls);
+                q < 0 ? null : s.target.substring(q + 1), false, s.headers, body, incoming, remote, tls);
         request.overHttp2();
+        return request;
+    }
+
+    private void dispatch(Stream s, Request request) {
         s.dispatched = true;
         try {
             Thread.startVirtualThread(() -> handle(s, request));
@@ -546,6 +654,7 @@ final class H2Connection implements Protocol.Session, Swept {
             Stream s = streams.remove(id);
             if (s != null) {
                 s.reset = true;
+                if (s.incoming != null) s.incoming.fail(400, "the client gave up the request in the middle of the body");
                 if (!s.dispatched) release(s);
                 s.windowOpened.signal();
                 windowOpened.signalAll();
@@ -576,6 +685,7 @@ final class H2Connection implements Protocol.Session, Swept {
                 s.share.close();
             }
             working--;
+            if (s.largeWindow) largeWindows--;
             buffered -= s.buffered;
         } finally {
             state.unlock();
@@ -585,6 +695,7 @@ final class H2Connection implements Protocol.Session, Swept {
     /** The handler of this stream has returned, and what it had to send is written or in the hands of whoever writes. */
     private void returned(Stream s) {
         release(s);
+        if (s.incoming != null) s.incoming.release();
         s.share.close();
         state.lock();
         try {
@@ -616,7 +727,7 @@ final class H2Connection implements Protocol.Session, Swept {
     private void finish(Stream s) {
         state.lock();
         try {
-            if (streams.remove(s.id) != null) over.put(s.id, false);
+            if (streams.remove(s.id) != null) over.put(s.id, s.incoming != null && !s.remoteClosed);     // the rest of its body is ignored
             release(s);
         } finally {
             state.unlock();
@@ -634,8 +745,11 @@ final class H2Connection implements Protocol.Session, Swept {
                 response = new Response().status(426).text("WebSocket needs HTTP/1.1");
             }
             Response sent = response;
+            if (s.incoming != null) s.incoming.responding();
             try {
                 respond(s, request, sent);
+                // the whole answer is out, and nobody will read the rest: RFC 9113, 8.1
+                if (s.incoming != null && !s.remoteClosed && !s.reset) send(H2FrameWriter.reset(s.id, H2Error.NO_ERROR));
             } finally {
                 if (cfg.listener != null) server.notifyCompleted(request, sent.status(), System.nanoTime() - start);
             }
@@ -973,7 +1087,10 @@ final class H2Connection implements Protocol.Session, Swept {
         try {
             windowOpened.signalAll();
             sent.signalAll();
-            for (Stream s : streams.values()) s.windowOpened.signal();
+            for (Stream s : streams.values()) {
+                s.windowOpened.signal();
+                if (closed && s.incoming != null) s.incoming.fail(400, "the connection was closed in the middle of the body");
+            }
         } finally {
             state.unlock();
         }
@@ -997,7 +1114,7 @@ final class H2Connection implements Protocol.Session, Swept {
             return;
         }
         for (Stream s : streams.values()) {
-            if (!s.remoteClosed && !s.reset && now - s.openedAt > cfg.bodyTimeoutNanos) {
+            if (!s.remoteClosed && !s.reset && !s.dispatched && now - s.openedAt > cfg.bodyTimeoutNanos) {
                 server.timeouts.increment();
                 server.notifyTimedOut(remote, "body");
                 s.reset = true;

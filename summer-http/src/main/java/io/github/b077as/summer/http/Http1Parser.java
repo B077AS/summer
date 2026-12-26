@@ -74,7 +74,7 @@ final class Http1Parser {
                 case "content-length" -> {
                     if (sawCl) throw new ParseException(400, "duplicate Content-Length");
                     sawCl = true;
-                    out.contentLength = parseContentLength(value, cfg);
+                    out.contentLength = parseContentLength(value, cfg, out.mayBeLarge);
                 }
                 case "transfer-encoding" -> {
                     if (sawTe) throw new ParseException(400, "duplicate Transfer-Encoding");
@@ -160,7 +160,7 @@ final class Http1Parser {
         }
     }
 
-    private static long parseContentLength(String v, ServerConfig cfg) throws ParseException {
+    private static long parseContentLength(String v, ServerConfig cfg, boolean mayBeLarge) throws ParseException {
         if (v.isEmpty() || v.length() > 18) throw new ParseException(400, "invalid Content-Length");
         if (v.length() > 1 && v.charAt(0) == '0') throw new ParseException(400, "Content-Length with leading zeros");   // parsers that read '010' as octal disagree with ours
         long n = 0;
@@ -169,7 +169,7 @@ final class Http1Parser {
             if (c < '0' || c > '9') throw new ParseException(400, "invalid Content-Length");
             n = n * 10 + (c - '0');
         }
-        if (n > cfg.maxBodyBytes) throw new ParseException(413, "body too large");
+        if (n > cfg.maxBodyBytes && !mayBeLarge) throw new ParseException(413, "body too large");
         return n;
     }
 

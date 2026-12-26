@@ -91,19 +91,7 @@ For anything more, put a `logback.xml` into `src/main/resources`: a file that st
 
 `Ctrl+C`, `kill` and `docker stop` end the application in order. It takes no new requests, gives those that are running 10 seconds, and jobs 30. Then the `@Stop` methods run.
 
-Is it well? Give your load balancer a route to ask:
-
-```java HealthController.java
-@Controller("/health")
-public class HealthController {
-
-    @Get
-    @Public
-    String health() {
-        return "ok";
-    }
-}
-```
+Is it well? With `summer-monitor`, your load balancer can ask `/health`: see [Health and metrics](health-and-metrics.md).
 
 On Linux, systemd starts it again after a crash or a reboot:
 
@@ -139,7 +127,7 @@ What stays on each server alone: WebSocket connections, and everything that you 
 ## Limits
 
 Every limit has a value from the start: for the size of a request, for the time it may take, for the number of connections. You find them in the [settings](../reference/settings.md#limits). Raise
-one only when you need it. For uploads that is `server.max-body-bytes`.
+one only when you need it. For uploads, set it on the one route that takes them: [`@MaxBody`](../web/forms-and-files.md#large-files).
 
 Two have none by themselves, because only you can know: how long a query may take, `db.query.timeout`, and how many connections one address may have, `server.max-connections-per-address`.
 
@@ -154,4 +142,4 @@ Two have none by themselves, because only you can know: how long a query may tak
 - `/docs` is closed or off, unless everybody may see your API.
 - `db.schema` is what you want, and there is a backup of the database. Try once to bring it back.
 - `pages.dev` is not set.
-- Somebody sees it when something breaks: read the log, or listen to `JobFailed` and `SecurityEvent`.
+- Somebody sees it when something breaks: read the log, watch the [metrics](health-and-metrics.md), or listen to `JobFailed` and `SecurityEvent`.

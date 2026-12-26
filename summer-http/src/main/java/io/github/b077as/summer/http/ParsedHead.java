@@ -9,6 +9,7 @@ final class ParsedHead {
     boolean http10;
     final Headers headers = new Headers();
     long contentLength = -1;      // -1 = no Content-Length header
+    boolean mayBeLarge;           // set before parsing: the caller decides about a Content-Length over the limit
     boolean chunked;
     boolean keepAlive;
     boolean keepAliveToken;        // Connection: keep-alive was present

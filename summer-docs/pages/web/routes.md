@@ -72,7 +72,8 @@ Summer sees from the name and the type of a parameter where it comes from. Most 
 | any other class, in `@Post`, `@Put` and `@Patch` | the [body](#the-body), as JSON |
 | `@Header("User-Agent") String` | a header |
 | `@Cookie("theme") String` | a cookie |
-| `Form`, `Upload` | a form, a file |
+| `Form`, `Upload` | a form, a [file](forms-and-files.md#uploads) |
+| `InputStream` | the body as it arrives, [whatever it is](forms-and-files.md#without-a-form) |
 | `Client` | who is asking: address, and whether it is HTTPS |
 | `Request`, `Response` | everything, when you need full control |
 

@@ -24,7 +24,7 @@ final class WsUpgrade {
         Headers h = request.headers();
         String key = h.first("sec-websocket-key");
         if (request.method() != Method.GET || !request.protocol().equals("HTTP/1.1") || !isRequest(h)
-                || !hasToken(h, "connection", "upgrade") || request.body().length != 0) {
+                || !hasToken(h, "connection", "upgrade") || request.hasBody()) {
             refusal.status(426).header("Upgrade", "websocket").text("This is a WebSocket endpoint");
             return null;
         }

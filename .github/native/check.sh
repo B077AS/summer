@@ -12,7 +12,7 @@ out=target/native-check
 rm -rf "$out" && mkdir -p "$out/lib" "$out/processor"
 
 mvn -B -ntp -q -pl summer-sample dependency:copy-dependencies -DincludeScope=runtime "-DoutputDirectory=$root/$out/lib"
-for m in summer-sample summer-security summer-scheduler summer-mail summer-client; do
+for m in summer-sample summer-security summer-scheduler summer-mail summer-client summer-monitor; do
     cp "$m"/target/"$m"-*.jar "$out/lib/"
 done
 cp summer-processor/target/summer-processor-*.jar "$out/processor/"

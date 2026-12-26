@@ -3,6 +3,9 @@ package io.github.b077as.summer.data;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.HealthCheck;
+import io.github.b077as.summer.core.Measured;
+import io.github.b077as.summer.core.Metrics;
 import io.github.b077as.summer.core.Named;
 import io.github.b077as.summer.core.Stop;
 
@@ -26,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.logging.Logger;
 
 /**
@@ -34,7 +38,7 @@ import java.util.logging.Logger;
  * network timeout or the like was set is not used again. What SQL itself sets ({@code set search_path}) is not noticed.
  */
 @Component
-public final class Pool implements DataSource, Named<DataSource>, AutoCloseable {
+public final class Pool implements DataSource, Named<DataSource>, HealthCheck, Measured, AutoCloseable {
     private static final System.Logger LOG = System.getLogger(Pool.class.getName());
     /** Idle longer than this, a connection is asked whether it still works before it is handed out. */
     private static final long CHECK_AFTER = TimeUnit.SECONDS.toNanos(2);
@@ -53,6 +57,9 @@ public final class Pool implements DataSource, Named<DataSource>, AutoCloseable 
     private final ConcurrentLinkedDeque<Physical> idle = new ConcurrentLinkedDeque<>();
     private final Set<PooledConnection> borrowed = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
+    private final LongAdder timeouts = new LongAdder();
+    /** Of several databases, which one. */
+    private String database = "main";
     /** Its property and its size, for whoever finds none free. */
     private final String setting;
     /** Further pools of the same database, by name. Each has its own connections; all else is this one's. */
@@ -205,6 +212,7 @@ public final class Pool implements DataSource, Named<DataSource>, AutoCloseable 
         if (closed) throw new SQLException("the pool is closed");
         try {
             if (!free.tryAcquire(wait, TimeUnit.NANOSECONDS)) {
+                timeouts.increment();
                 StringBuilder holders = new StringBuilder();
                 long now = System.nanoTime();
                 for (PooledConnection c : borrowed) {
@@ -235,6 +243,11 @@ public final class Pool implements DataSource, Named<DataSource>, AutoCloseable 
             if (now - p.opened < lifetime && (now - p.returned < CHECK_AFTER || p.connection.isValid(2))) return p;
             discard(p.connection);
         }
+        Connection opened = connect();
+        return new Physical(opened, System.nanoTime(), System.nanoTime());
+    }
+
+    private Connection connect() throws SQLException {
         Connection opened = driver.connect(url, properties);
         if (opened == null) throw new SQLException("the driver does not take " + kind());
         if (sqlite()) {
@@ -255,7 +268,7 @@ public final class Pool implements DataSource, Named<DataSource>, AutoCloseable 
                 throw e;
             }
         }
-        return new Physical(opened, System.nanoTime(), System.nanoTime());
+        return opened;
     }
 
     void giveBack(PooledConnection lent, List<Statement> statements) {
@@ -292,6 +305,59 @@ public final class Pool implements DataSource, Named<DataSource>, AutoCloseable 
         } catch (SQLException e) {
             LOG.log(System.Logger.Level.DEBUG, "closing a database connection failed", e);
         }
+    }
+
+    /** For the generated wiring: which of {@link Databases} this is. */
+    public void database(String name) { database = name; }
+
+    @Override public String name() { return database.equals("main") ? "database" : "database-" + database; }
+
+    /**
+     * Whether the database answers. With every connection in use it asks on a new one: a busy application is not a sick one,
+     * but a database that hangs has all connections in use too.
+     */
+    @Override public void check() throws SQLException {
+        if (!free.tryAcquire()) {
+            Connection own = connect();
+            try {
+                answers(own);
+            } finally {
+                discard(own);
+            }
+            return;
+        }
+        Physical physical = null;
+        boolean well = false;
+        try {
+            physical = usable();
+            answers(physical.connection);
+            well = true;
+        } finally {
+            if (well && !closed) idle.addFirst(new Physical(physical.connection, physical.opened, System.nanoTime()));
+            else if (physical != null) discard(physical.connection);
+            free.release();
+        }
+    }
+
+    private static void answers(Connection connection) throws SQLException {
+        if (!connection.isValid(5)) throw new SQLException("the database does not answer");
+    }
+
+    @Override public void measure(Metrics metrics) {
+        metrics.describe("db_pool_waiting", "callers waiting for a connection");
+        metrics.describe("db_pool_timeouts_total", "callers that waited and got none");
+        measure(metrics, "main");
+        named.forEach((name, pool) -> {
+            pool.database = database;
+            pool.measure(metrics, name);
+        });
+    }
+
+    private void measure(Metrics metrics, String name) {
+        metrics.gauge("db_pool_size", () -> size, "database", database, "pool", name);
+        metrics.gauge("db_pool_in_use", borrowed::size, "database", database, "pool", name);
+        metrics.gauge("db_pool_waiting", free::getQueueLength, "database", database, "pool", name);
+        metrics.counter("db_pool_timeouts", timeouts::sum, "database", database, "pool", name);
     }
 
     /** How many connections are lent out now, those of the named pools included. */

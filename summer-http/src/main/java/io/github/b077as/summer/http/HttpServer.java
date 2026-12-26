@@ -181,6 +181,17 @@ public final class HttpServer implements AutoCloseable {
 
     int countedAddresses() { return perAddress.size() + countedFor.size(); }
 
+    /** What the handler says about a request whose body is over the limit. On a thread that must not end. */
+    long streamLimit(Request head) {
+        if (tlsRequiredFor(head)) return 0;
+        try {
+            return handler.maxBodyBytes(head);
+        } catch (RuntimeException | Error e) {
+            LOG.log(System.Logger.Level.WARNING, "maxBodyBytes failed for " + head + ": " + e, e);
+            return 0;
+        }
+    }
+
     /** A plaintext request on a TLS-enabled server that must not be served as is. */
     boolean tlsRequiredFor(Request r) { return tls != null && r.tls() == null && cfg.plaintext != PlaintextPolicy.ALLOW; }
 

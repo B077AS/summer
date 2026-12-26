@@ -37,6 +37,7 @@
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-client</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-security</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-openapi</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-monitor</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-pages</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>io.github.b077as.summer</groupId><artifactId>summer-data</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>org.xerial</groupId><artifactId>sqlite-jdbc</artifactId><version>3.50.3.0</version><scope>test</scope></dependency>

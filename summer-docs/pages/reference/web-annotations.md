@@ -119,6 +119,31 @@ public record NewTitle(String title) {
 }
 ```
 
+## `@MaxBody`
+
+How large the body of a request to this route may be. Without it, `server.max-body-bytes` counts, which is 1 MB. More is answered with 413.
+
+**Goes on:** a method with `@Post`, `@Put` or `@Patch` that reads the body.
+
+| Value | Type | Default | Meaning |
+|---|---|---|---|
+| `value` | text | required | a size: `500KB`, `20MB`, `2GB`, or a plain number of bytes. 1 KB is 1024 bytes |
+
+```java ScansController.java
+@Controller("/scans")
+public class ScansController {
+
+    @Post
+    @MaxBody("50MB")
+    long add(Upload scan) {
+        return scan.size();
+    }
+}
+```
+
+An `Upload` or an `InputStream` does not need the memory for it: see [large files](../web/forms-and-files.md#large-files). A class that is read from JSON does.
+A small size is a limit too: `@MaxBody("1KB")`.
+
 ## `@Header`
 
 The value of a request header.

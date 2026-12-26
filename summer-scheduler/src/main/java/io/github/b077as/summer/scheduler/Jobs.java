@@ -6,6 +6,8 @@ import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Converters;
 import io.github.b077as.summer.core.CurrentTransaction;
 import io.github.b077as.summer.core.Events;
+import io.github.b077as.summer.core.Measured;
+import io.github.b077as.summer.core.Metrics;
 import io.github.b077as.summer.core.RequestScope;
 import io.github.b077as.summer.core.Settings;
 import io.github.b077as.summer.core.Task;
@@ -45,7 +47,7 @@ import java.util.function.Predicate;
  * coordination there is: one instance of many wins a claim, and a run that was taken over can no longer write.
  */
 @Component
-public class Jobs implements AutoCloseable {
+public class Jobs implements Measured, AutoCloseable {
     private static final System.Logger LOG = System.getLogger(Jobs.class.getName());
     private static final String LOCK = "#lock";
     /** A time passed by less than this is not "missed": it is the ordinary delay of polling. */
@@ -128,6 +130,7 @@ public class Jobs implements AutoCloseable {
     /** The dispatcher took as many jobs as there was room for: a run that ends makes room, and wakes it. */
     private volatile boolean full;
     private Thread dispatcher;
+    private volatile Metrics metrics;     // null if nobody looks
     ScheduledThreadPoolExecutor timer;   // seen by a test
 
     public Jobs(JobStore store, Settings settings, Events events, Optional<Json77> json) {
@@ -1126,9 +1129,17 @@ public class Jobs implements AutoCloseable {
         }
     }
 
+    @Override public void measure(Metrics metrics) {
+        metrics.describe("job_duration_seconds", "runs of a job and how long they took");
+        metrics.gauge("jobs_running", running::size);
+        this.metrics = metrics;
+    }
+
     private void tell(Claim claim, End end, Throwable failure, Duration took) {
         if (end.attempt() == 0) return;
         String name = claim.definition.name();
+        Metrics seen = metrics;
+        if (seen != null) seen.timer("job_duration", "job", name, "outcome", failure == null ? "succeeded" : "failed").record(took);
         if (failure != null) {
             String what = "job " + name + (claim.key.isEmpty() ? "" : " [" + printed(claim.key) + "]") + " failed, attempt " + end.attempt();
             try {

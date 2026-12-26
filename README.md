@@ -119,6 +119,7 @@ Take what you need, and switch it on in your `Modules` class, one per line.
 | `summer-pages` | HTML templates checked by the build, with htmx |
 | `summer-scheduler` | `@Every("10m")`, `@Daily("03:00")` and one-off jobs, also across several servers |
 | `summer-openapi` | API description from your code and its comments, with Swagger UI |
+| `summer-monitor` | `/health` for load balancers, `/metrics` for Prometheus, and your own checks and numbers |
 | `summer-mail` | Mail over SMTP, signed and queued |
 | `summer-client` | Calling other services |
 | `summer-test` | `@SummerTest` and a test client |

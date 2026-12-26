@@ -28,7 +28,7 @@ class SettingsTest {
     /** A setting and its default as the code has it; {@code null} where the code does not say it next to the name. */
     private static Map<String, String> read() throws IOException {
         Map<String, String> out = new TreeMap<>();
-        for (String module : List.of("data", "mail", "openapi", "pages", "scheduler", "security", "web", "starter")) {
+        for (String module : List.of("data", "mail", "monitor", "openapi", "pages", "scheduler", "security", "web", "starter")) {
             try (var files = Files.walk(Path.of("../summer-" + module + "/src/main/java"))) {
                 for (Path file : files.filter(f -> f.toString().endsWith(".java")).toList()) {
                     // not what stands in a comment

@@ -8,6 +8,7 @@ import io.github.b077as.summer.core.RequestScope;
 import io.github.b077as.summer.core.Settings;
 import io.github.b077as.summer.core.Start;
 import io.github.b077as.summer.core.Stop;
+import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Handler;
 import io.github.b077as.summer.http.HttpServer;
 import io.github.b077as.summer.http.Request;
@@ -94,8 +95,7 @@ public class WebServer {
             }
         });
         Handler main = handler.get();
-        Handler first = domains.isEmpty() ? main : exchange -> domains
-                .getOrDefault(domainOf(exchange.request().headers().first("Host")), main).handle(exchange);
+        Handler first = domains.isEmpty() ? main : new Domains(domains, main);
         boolean started = false;
         try {
             server = run(first, settings.port(), settings.host());
@@ -113,6 +113,21 @@ public class WebServer {
 
     private record Listen(int port, Optional<String> host) { }
 
+    /** Which site a request is for. */
+    private record Domains(Map<String, Handler> sites, Handler main) implements Handler {
+        private Handler of(Request request) { return sites.getOrDefault(domainOf(request.headers().first("Host")), main); }
+
+        @Override public void handle(Exchange exchange) throws Exception { of(exchange.request()).handle(exchange); }
+
+        @Override public long maxBodyBytes(Request head) { return of(head).maxBodyBytes(head); }
+    }
+
+    private record Scoped(Handler target) implements Handler {
+        @Override public void handle(Exchange exchange) throws Exception { RequestScope.run(() -> target.handle(exchange)); }
+
+        @Override public long maxBodyBytes(Request head) { return target.maxBodyBytes(head); }
+    }
+
     /** A host name without its port and final dot, in lower case. */
     private static String domainOf(String host) {
         if (host == null) return "";
@@ -123,7 +138,7 @@ public class WebServer {
     }
 
     private HttpServer run(Handler target, int port, Optional<String> host) throws IOException {
-        return HttpServer.start(configuration(port, host), exchange -> RequestScope.run(() -> target.handle(exchange)));
+        return HttpServer.start(configuration(port, host), new Scoped(target));
     }
 
     private ServerConfig configuration(int port, Optional<String> host) {

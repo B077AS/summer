@@ -16,6 +16,7 @@ How values are written:
 | yes or no | `true` or `false` |
 | a list | `a,b,c` |
 | bytes | a plain number: `1048576` is 1 MB |
+| a size | `500KB`, `20MB`, `10GB`, or a plain number |
 | a file | a path, from the folder where the application starts |
 
 Capitals, `-` and `_` do not matter: `server.max-body-bytes` and `server.maxBodyBytes` are the same.
@@ -66,7 +67,7 @@ Every limit has a value from the start, so that nobody can fill up your memory.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `server.max-body-bytes` | `1048576` | the largest body of a request, 1 MB. Raise it for uploads |
+| `server.max-body-bytes` | `1048576` | the largest body of a request, 1 MB. For a single route there is [`@MaxBody`](web-annotations.md#maxbody) |
 | `server.max-buffered-bytes` | a quarter of the memory | what the bodies of all requests may take together. One more is answered with 503 |
 | `server.max-connections` | `10000` | connections at the same time |
 | `server.max-connections-per-address` | none | connections from one address. An office may share one address, so there is no limit by itself |
@@ -85,7 +86,7 @@ Every limit has a value from the start, so that nobody can fill up your memory.
 | Setting | Default | Meaning |
 |---|---|---|
 | `server.header-timeout` | `10s` | from the first byte of a request to the end of its headers |
-| `server.body-timeout` | `30s` | from there to the end of the body |
+| `server.body-timeout` | `30s` | from there to the end of the body. With `@MaxBody`, for each further 64 KB |
 | `server.idle-timeout` | `60s` | how long an open connection may be silent |
 | `server.write-timeout` | `30s` | how long a client may refuse to take the answer |
 
@@ -126,6 +127,8 @@ server.tls.private-key=/etc/letsencrypt/live/example.com/privkey.pem
 | `web.compression.enabled` | `false` | compress answers. Leave it off for pages that show a secret next to what the visitor typed |
 | `web.compression.min-size` | `1024` | do not compress less than this many bytes |
 | `web.multipart.max-parts` | `100` | how many fields and files one form may have |
+| `web.upload.dir` | the one of the system | where large uploads are until the route returns. The folder has to exist |
+| `web.upload.max-total` | `10GB` | what they may take there together. One more is answered with 503 |
 | `web.forwarded.trusted` | none | proxies in front of the application whose `X-Forwarded-*` headers count: `127.0.0.1`, or a range |
 | `web.cors.origins` | none | other sites whose scripts may call you: `https://app.example.com`, several, or `*` |
 | `web.cors.methods` | `GET,POST,PUT,PATCH,DELETE` | what they may do |
@@ -337,6 +340,17 @@ For `OpenIdLogin`: "Log in with Google" and the like.
 |---|---|---|
 | `pages.zone` | that of the computer | the time zone in which pages show dates |
 | `pages.dev` | `false` | reload the browser when the application starts again. `mvn summer:dev` sets it |
+
+## Health and metrics
+
+With `Monitor.class` from `summer-monitor`: see [Health and metrics](../live/health-and-metrics.md).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `health.timeout` | `5s` | a check that takes longer has failed |
+| `health.cache` | `1s` | how long an answer is good. However many ask, the checks run once in that time |
+| `metrics.token` | none | who sends it as `Authorization: Bearer ...` may read `/metrics`. At least 16 characters |
+| `metrics.open` | `false` | everybody may read `/metrics` |
 
 ## API description
 

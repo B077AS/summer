@@ -30,7 +30,7 @@ import java.util.List;
  * Timeouts cannot use socket timeouts (a slow client dripping bytes would defeat per-read timeouts), so a sweeper thread checks absolute
  * deadlines ({@link #sweep}) and aborts the connection by closing the underlying socket, which unblocks the virtual thread.
  */
-final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, Runnable, Swept {
+final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, BodyStream.Transport, Runnable, Swept {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.http");
 
     private static final int PIECE = 64 * 1024;
@@ -49,6 +49,7 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     private SSLSocket ssl;
     private OutputStream out;
     private RequestAssembler assembler;
+    private byte[] input;
     private final ArrayDeque<Item> pending = new ArrayDeque<>();
     private volatile boolean closed;
     private volatile boolean handshaking = true;
@@ -120,27 +121,67 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
     }
 
     private void loop() throws IOException {
-        InputStream in = ssl.getInputStream();
-        byte[] buf = new byte[8192];
+        input = new byte[8192];
         while (!closed) {
-            blockedInRead = true;
-            int n;
-            try { n = in.read(buf); } finally { blockedInRead = false; }
-            if (n < 0) return;
-            lastActive = System.nanoTime();
-            assembler.onData(buf, 0, n);
+            if (!read()) return;
             while (!pending.isEmpty()) {
                 if (pending.size() > cfg.maxPipeline) return;          // pipeline abuse
                 Item it = pending.poll();
                 if (it.request == null) { write(new ByteBuffer[]{ByteBuffer.wrap(it.errorBytes)}); linger(); return; }
-                if (server.sender.handle(it.request, it.closeAfter, this)) return;
-                share.free(it.request.body().length);
+                BodyStream body = it.request.stream;
+                boolean last;
+                try {
+                    last = server.sender.handle(it.request, it.closeAfter, this);
+                } finally {
+                    if (body != null) body.release();
+                }
+                if (last) {
+                    if (body != null) linger();                        // the client may still be sending
+                    return;
+                }
+                share.free(it.request.counted());
                 if (socket != null) return;
                 lastActive = System.nanoTime();
             }
             if (assembler.isClosing() || server.isDraining() && assembler.isIdle()) return;
         }
     }
+
+    /** False at the end of what the client sends. */
+    private boolean read() throws IOException {
+        blockedInRead = true;
+        int n;
+        try { n = ssl.getInputStream().read(input); } finally { blockedInRead = false; }
+        if (n < 0) return false;
+        lastActive = System.nanoTime();
+        assembler.onData(input, 0, n);
+        return true;
+    }
+
+    // ---- a body that is read while it arrives
+
+    @Override public long streamLimit(Request head) { return server.streamLimit(head); }
+
+    @Override public BodyStream.Transport transport() { return this; }
+
+    @Override public void bodyFailed() { server.parseErrors.increment(); }
+
+    @Override public void askForBody() throws IOException { write(new ByteBuffer[]{ByteBuffer.wrap(ResponseWriter.CONTINUE)}); }
+
+    @Override public void taken(int n) { }
+
+    /** The handler runs on the thread that reads, so it reads for itself. */
+    @Override public boolean pull() throws IOException {
+        try {
+            if (!read()) assembler.abandon(400, "the client closed the connection in the middle of the body");
+        } catch (IOException e) {
+            assembler.abandon(400, "the connection broke in the middle of the body");
+        }
+        return true;
+    }
+
+    /** Never: {@link #sweep} ends a connection whose client is too slow. */
+    @Override public void timedOut() { }
 
     /** As in {@link Connection}: a client busy uploading would see a reset instead of the answer. The sweeper ends it. */
     private void linger() throws IOException {
@@ -232,6 +273,11 @@ final class TlsConnection implements RequestAssembler.Sink, ResponseSender.Out, 
         if (w != null) { w.sweep(now); return; }
         long ws = writeStart;
         if (ws != 0 && now - ws > cfg.writeTimeoutNanos) { server.timeouts.increment(); server.notifyTimedOut(remote, "write"); abort(); return; }
+        BodyStream body = assembler.stream();
+        if (body != null) {
+            if (body.expired(now)) { server.timeouts.increment(); server.notifyTimedOut(remote, "body"); body.fail(408, "the body came too slowly"); abort(); }
+            return;
+        }
         if (!blockedInRead) return;
         switch (assembler.waiting()) {
             case IDLE -> { if (server.isDraining() || now - lastActive > cfg.idleTimeoutNanos) abort(); }
