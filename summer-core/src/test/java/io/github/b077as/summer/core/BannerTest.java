@@ -37,7 +37,7 @@ class BannerTest {
                 """, withoutColours(Banner.drawn(Look.ALL_COLOURS, "1.2.3", "25.0.5", "")));
     }
 
-    /** Without gaps between the lines, whatever the font: every pixel is a background, three characters wide. */
+    /** Without gaps between the lines, whatever the font: every pixel is a background, three characters wide in the sun and two in the name. */
     @Test void inIntelliJ() {
         String banner = Banner.spaced("1.2.3", "25.0.5", "Notes");
         String pixels = banner.replaceAll("\u001b\\[48;2;227;36;43m( +)\u001b\\[0m", "<$1>").replaceAll("\u001b\\[48;[0-9;]*m( +)\u001b\\[0m", "[$1]");
@@ -45,7 +45,10 @@ class BannerTest {
         assertEquals(12, lines.length);
         assertEquals("  " + " ".repeat(12) + "<   >", lines[1]);
         assertEquals("        <   >[   ]<         >", lines[4].substring(0, 29), "the light on the sun is one pixel like the others");
-        assertTrue(withoutColours(lines[8]).endsWith("1.2.3   Java 25.0.5   Notes"), lines[8]);
+        assertTrue(lines[2].contains("[      ]  [  ]    [  ]  "), "the tops of S and U: " + lines[2]);
+        String[] plain = withoutColours(banner).split("\n", -1);
+        assertEquals("1.2.3   Java 25.0.5   Notes", plain[8].substring(33), "below the name");
+        assertEquals(95, plain[2].length(), "the logo stays narrow");
         assertFalse(banner.chars().anyMatch(c -> c > 0x7e), "no character that a font draws its own way");
         assertTrue(Banner.spaced("1", "25", "").contains("Java 25\n"));
     }

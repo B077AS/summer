@@ -128,8 +128,8 @@ final class Banner {
     }
 
     /**
-     * Only backgrounds, which fill a line from top to bottom and so leave no gaps between two of them. One pixel is one line high
-     * and three characters wide, which is about square there.
+     * Only backgrounds, which fill a line from top to bottom and so leave no gaps between two of them. One pixel is one line high.
+     * In the sun it is three characters wide, which is about square there; in the name two, which keeps the logo small.
      */
     static String spaced(String version, String java, String name) {
         StringBuilder out = new StringBuilder("\n");
@@ -141,17 +141,23 @@ final class Banner {
                 int colour = pixel(x, y, SPACED_NAME_X, SPACED_NAME_Y);
                 next = x + 1;
                 while (next < width && pixel(next, y, SPACED_NAME_X, SPACED_NAME_Y) == colour) next++;
-                String cells = "   ".repeat(next - x);
+                String cells = " ".repeat(column(next) - column(x));
                 if (colour == NOTHING) line.append(cells);
                 else paint(line, "48;" + (colour == INK ? GREY : EXACT[colour]), cells);
             }
             if (y == SPACED_TEXT_Y) {
-                line.append("   ".repeat(SPACED_NAME_X - sun));
+                line.append(" ".repeat(column(SPACED_NAME_X) - column(sun)));
                 about(line, Look.ALL_COLOURS, version, java, name);
             }
             out.append(line.toString().stripTrailing()).append('\n');
         }
         return out.append('\n').toString();
+    }
+
+    /** Where a pixel of {@link #spaced} starts. */
+    private static int column(int x) {
+        int sun = SUN[0].length();
+        return x <= sun ? 3 * x : 3 * sun + 2 * (x - sun);
     }
 
     private static void about(StringBuilder line, Look look, String version, String java, String name) {
