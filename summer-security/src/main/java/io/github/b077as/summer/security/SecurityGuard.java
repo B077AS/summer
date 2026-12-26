@@ -48,6 +48,8 @@ public class SecurityGuard implements Guard {
     private static final ScopedValue<Class<?>[]> HOW = ScopedValue.newInstance();
 
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
+    /** How many routes one line of the log names. */
+    private static final int NAMED = 10;
 
     /** The request at hand, or the one that opened the socket: where an open route's limit finds the client's address. */
     private static final ScopedValue<Request> REQUEST = ScopedValue.newInstance();
@@ -455,6 +457,20 @@ public class SecurityGuard implements Guard {
         return !needsLogin(route.access, null);
     }
 
+    /** One line, however many routes there are. Where login is the rule, it names the exceptions. */
+    static String summary(int routes, List<String> open, boolean publicByDefault) {
+        String all = "security: " + routes + (routes == 1 ? " route, " : " routes, ");
+        String by = publicByDefault ? " (security.default=public)" : "";
+        if (routes > 0 && open.size() == routes && publicByDefault) return all + "all public" + by;
+        return all + (routes - open.size()) + " require login, " + open.size() + " public" + (open.isEmpty() || publicByDefault ? by : ": " + some(open));
+    }
+
+    /** The first few; the whole list is in the log at {@code DEBUG}. */
+    private static String some(List<String> all) {
+        if (all.size() <= NAMED) return String.join(", ", all);
+        return String.join(", ", all.subList(0, NAMED)) + " and " + (all.size() - NAMED) + " more (all of them at DEBUG)";
+    }
+
     @Start
     public void start() {
         for (Rules.Rule rule : rules) {
@@ -464,13 +480,14 @@ public class SecurityGuard implements Guard {
             }
         }
         List<String> open = publicRoutes();
-        LOG.log(System.Logger.Level.INFO, "security: " + routes.size() + " routes, " + (routes.size() - open.size())
-                + " require login, " + open.size() + " PUBLIC" + (open.isEmpty() ? "" : ": " + String.join(", ", open))
-                + (fallback == SecurityDefault.PUBLIC ? " (security.default=public)" : ""));
-        for (Rules.Rule rule : rules) {
-            if (rule.open) LOG.log(System.Logger.Level.INFO, "security: open path " + rule.pattern);
-        }
-        if (authenticators.isEmpty()) {
+        LOG.log(System.Logger.Level.INFO, summary(routes.size(), open, fallback == SecurityDefault.PUBLIC));
+        List<String> paths = rules.stream().filter(rule -> rule.open).map(rule -> rule.pattern.toString()).toList();
+        if (!paths.isEmpty()) LOG.log(System.Logger.Level.INFO, "security: open paths: " + some(paths));
+        for (String route : open) LOG.log(System.Logger.Level.DEBUG, "security: public: {0}", route);
+        for (String path : paths) LOG.log(System.Logger.Level.DEBUG, "security: open path: {0}", path);
+        // an application where everything is public has nobody to log in
+        boolean everybody = fallback == SecurityDefault.PUBLIC && open.size() == routes.size() && paths.size() == rules.size();
+        if (authenticators.isEmpty() && !everybody) {
             LOG.log(System.Logger.Level.WARNING, "security: no Authenticator component, so nobody can log in");
         }
         if (!strictPaths) LOG.log(System.Logger.Level.WARNING, "security: ambiguous paths are let through (security.strict-paths=false)");

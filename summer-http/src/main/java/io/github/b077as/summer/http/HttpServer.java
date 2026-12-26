@@ -457,6 +457,6 @@ public final class HttpServer implements AutoCloseable {
             ownedExecutor.shutdownNow();
             try { ownedExecutor.awaitTermination(2, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
-        LOG.log(System.Logger.Level.INFO, "summer-http stopped ({0} requests served)", requests.sum());
+        LOG.log(System.Logger.Level.INFO, "summer-http stopped");
     }
 }
