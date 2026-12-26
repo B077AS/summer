@@ -19,7 +19,7 @@ Add `summer-data` and the driver of your database to the `pom.xml`:
 <dependency>
     <groupId>org.postgresql</groupId>
     <artifactId>postgresql</artifactId>
-    <version>42.7.8</version>
+    <version>42.7.15</version>
 </dependency>
 ```
 

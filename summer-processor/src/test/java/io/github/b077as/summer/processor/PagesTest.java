@@ -214,6 +214,13 @@ class PagesTest {
         rejected("String name", "<div/>", "is not closed in HTML");
         rejected("String name", "<div hx-get=\"/x\" hx-trigger=\"every {name}\"></div>", "could run as code");
         rejected("String name", "<div hx-get=\"/x\" DATA-HX-TRIGGER=\"{name}\"></div>", "could run as code");
+        for (String attribute : List.of("hx-vals:inherited", "hx-trigger:append", "data-hx-headers:inherited:append", "hx-config", "hx-status:4xx", "hx-boost",
+                "hx-on", "hx-on::after:swap")) {
+            rejected("String name", "<div " + attribute + "=\"{name}\"></div>", "could run as code");
+        }
+        rejected("String name", "<a hx-confirm=\"js:ask('{name}')\">x</a>", "could run as code");
+        rejected("String name", "<a data-hx-confirm:inherited=\"js&colon;{name}\">x</a>", "could run as code");
+        rejected("String name", "<a hx-confirm=\"j{name}\">x</a>", "could run as code");
         rejected("String name", "<meta HTTP-EQUIV=\"refresh\" content=\"0;url={name}\">", "could run as code");
         rejected("String name", "<meta http-equiv=\"{name}\" content=\"0;url=/x\">", "could run as code");
         rejected("String name", "<svg><script href=\"{name}\"></script></svg>", "starts with a fixed path");
@@ -389,6 +396,19 @@ class PagesTest {
     private static final String LIST = "<html><body><h1>T</h1><div id=\"rows\" sm-fragment><p sm-each=\"r : rows\">{r.title}</p>"
             + "<sm-pager of=\"{rows}\" target=\"rows\"/></div></body></html>";
 
+    /** htmx 4 runs a question that starts with js:, and an address may stand in an attribute with a suffix. */
+    @Test void aValueNeverBecomesCodeForHtmx() throws Exception {
+        String js = "js:alert(1)";
+        assertEquals("<a hx-confirm=\" js:alert(1)\">x</a>", demo("String name", "<a hx-confirm=\"{name}\">x</a>", js));
+        assertEquals("<a hx-confirm=\" javascript:alert(1)\">x</a>", demo("String name", "<a hx-confirm=\"{name}\">x</a>", "javascript:alert(1)"));
+        assertEquals("<a hx-confirm=\" js:alert(1)\">x</a>", demo("String a, String b", "<a hx-confirm=\"{a}{b}\">x</a>", "js", ":alert(1)"));
+        assertEquals("<a hx-confirm=\"Delete js:alert(1)?\">x</a>", demo("String name", "<a hx-confirm=\"Delete {name}?\">x</a>", js));
+        assertEquals("<a>x</a>", demo("String name", "<a hx-confirm=\"{name}\">x</a>", (Object) null));
+        for (String attribute : List.of("hx-get", "hx-get:inherited", "data-hx-post", "hx-action", "hx-query")) {
+            assertEquals("<a " + attribute + "=\"about:invalid\">x</a>", demo("String name", "<a " + attribute + "=\"{name}\">x</a>", js));
+        }
+    }
+
     @Test void controllersReturnPagesAndHtmxGetsAFragment() throws Exception {
         Compile c = compile(Map.of("list", LIST), APP).expectSuccess();
         try (Container app = c.app("t.MainWiring").start()) {
@@ -397,10 +417,12 @@ class PagesTest {
             assertEquals("text/html; charset=utf-8", whole.header("Content-Type"));
             assertTrue(whole.text().startsWith("<html><body><h1>T</h1><div id=\"rows\"><p>row11</p>"), whole.text());
             assertTrue(whole.text().contains("<a href=\"/list?q=a&amp;page=3\" hx-get=\"/list?q=a&amp;page=3\" hx-target=\"#rows\""), whole.text());
-            var part = InProcess.get("/list").header("HX-Request", "true").header("HX-Target", "rows").send(h).text();
+            var part = InProcess.get("/list").header("HX-Request", "true").header("HX-Target", "div#rows").send(h).text();
             assertTrue(part.startsWith("<div id=\"rows\"><p>row1</p>") && part.endsWith("</nav></div>"), part);
-            var unknown = InProcess.get("/list").header("HX-Request", "true").header("HX-Target", "nope").send(h).text();
+            var unknown = InProcess.get("/list").header("HX-Request", "true").header("HX-Target", "div#nope").send(h).text();
             assertTrue(unknown.startsWith("<html>"), unknown);
+            var noId = InProcess.get("/list").header("HX-Request", "true").header("HX-Target", "rows").send(h).text();
+            assertTrue(noId.startsWith("<html>"), noId);      // an element <rows> without an id, not the fragment
             assertTrue(InProcess.get("/summer/htmx.js").send(h).text().contains("htmx"));
             assertEquals("text/javascript; charset=utf-8", InProcess.get("/summer/pages.js").send(h).header("Content-Type"));
 

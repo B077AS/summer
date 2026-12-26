@@ -1,6 +1,10 @@
 // summer-pages: modals for <a sm-modal> and <button sm-close>, and htmx defaults. No inline code, so a strict policy allows it.
 (() => {
-  if (window.htmx) window.htmx.config.defaultSwapStyle = "outerHTML"; // a fragment comes with its own element
+  if (window.htmx) {
+    window.htmx.config.defaultSwap = "outerHTML"; // a fragment comes with its own element
+    window.htmx.config.noSwap = [204, 304, "4xx", "5xx"]; // an error page does not belong inside this one
+    window.htmx.config.history = "reload"; // back loads the page: its scripts run on a new one, not a second time on this one
+  }
 
   let dialog;
 

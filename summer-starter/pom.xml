@@ -13,8 +13,8 @@
     <description>Container + HTTP server + SLF4J logging: the one dependency an application needs.</description>
 
     <properties>
-        <slf4j.version>2.0.17</slf4j.version>
-        <logback.version>1.5.38</logback.version>
+        <slf4j.version>2.0.20</slf4j.version>
+        <logback.version>1.6.10</logback.version>
     </properties>
 
     <dependencies>

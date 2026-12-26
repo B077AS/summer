@@ -13,8 +13,9 @@ import java.nio.file.Path;
 import java.util.stream.Stream;
 
 /**
- * Deletes the classes made from summer-pages templates before compiling. Maven only watches {@code .java} files: without its
- * classes it compiles again, and a changed template takes effect.
+ * Deletes the compiled classes before compiling. Summer also reads templates, messages and the texts of the API description,
+ * and Maven only watches {@code .java} files: without classes it compiles everything again, and a change to any of them takes
+ * effect.
  */
 @Mojo(name = "prepare", defaultPhase = LifecyclePhase.PROCESS_RESOURCES, threadSafe = true)
 public class PrepareMojo extends AbstractMojo {
@@ -24,11 +25,18 @@ public class PrepareMojo extends AbstractMojo {
     @Override
     public void execute() throws MojoExecutionException {
         Path classes = Path.of(project.getBuild().getOutputDirectory());
+        try {
+            clear(classes);
+        } catch (IOException e) {
+            throw new MojoExecutionException("cannot delete the classes in " + classes, e);
+        }
+    }
+
+    /** All of them: when only the generated ones are missing, the compiler plugin does not notice (3.15 and later). */
+    static void clear(Path classes) throws IOException {
         if (!Files.isDirectory(classes)) return;
         try (Stream<Path> files = Files.walk(classes)) {
-            for (Path file : files.filter(f -> f.toString().endsWith("_View.class")).toList()) Files.delete(file);
-        } catch (IOException e) {
-            throw new MojoExecutionException("cannot delete the page classes in " + classes, e);
+            for (Path file : files.filter(f -> f.toString().endsWith(".class")).toList()) Files.delete(file);
         }
     }
 }

@@ -40,6 +40,7 @@ import java.util.StringJoiner;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /** Turns the template of a {@code @View} into a Java class that writes the page. */
 final class PageCompiler {
@@ -51,7 +52,10 @@ final class PageCompiler {
     private static final Set<String> ANIMATIONS = Set.of("animate", "set", "animatetransform", "animatemotion");
     private static final Set<String> ANIMATED = Set.of("attributename", "to", "from", "values", "by");
     private static final Set<String> URLS = Set.of("href", "src", "action", "formaction", "poster", "cite", "data", "background",
-            "xlink:href", "ping", "hx-get", "hx-post", "hx-put", "hx-patch", "hx-delete", "hx-push-url", "hx-replace-url");
+            "xlink:href", "ping", "hx-get", "hx-post", "hx-put", "hx-patch", "hx-delete", "hx-query",
+            "hx-action", "hx-push-url", "hx-replace-url");
+    // js: values, a filter in a trigger, or options that htmx takes over, and one of them may be the text of the answer
+    private static final Set<String> CODE = Set.of("hx-trigger", "hx-vals", "hx-headers", "hx-config", "hx-status", "hx-boost", "hx-vars", "hx-request");
     private static final Set<String> FLAGS = Set.of("disabled", "checked", "selected", "readonly", "required", "multiple", "hidden",
             "open", "autofocus", "autoplay", "controls", "loop", "muted", "novalidate", "formnovalidate", "defer", "async",
             "reversed", "ismap", "itemscope", "inert");
@@ -353,6 +357,7 @@ final class PageCompiler {
             case "apos" -> "'";
             case "amp" -> "&";
             case "nbsp" -> "\u00a0";
+            case "colon" -> ":";
             default -> entity.group();
         };
     }
@@ -654,7 +659,7 @@ final class PageCompiler {
 
     private static boolean forbidden(Element e, String attribute) {
         return attribute.startsWith("on") || attribute.startsWith("hx-on") || attribute.equals("style") || attribute.equals("srcdoc")
-                || attribute.equals("hx-trigger") || attribute.equals("hx-vals") || attribute.equals("hx-headers") || attribute.equals("hx-vars") || attribute.equals("hx-request")
+                || CODE.contains(attribute)
                 || e.name().equalsIgnoreCase("meta") && (attribute.equals("http-equiv")
                         || attribute.equals("content") && e.attributes().keySet().stream().anyMatch("http-equiv"::equalsIgnoreCase))
                 // an SVG animation writes attributes: to="javascript:..." on a link's href runs like any other
@@ -716,6 +721,11 @@ final class PageCompiler {
         }
     }
 
+    /** Whether a value after this text could make it {@code js:}, which htmx runs. */
+    private static boolean startsCode(String text) {
+        return Stream.of("js:", "javascript:").anyMatch(code -> text.startsWith(code) || code.startsWith(text));
+    }
+
     private void attribute(Element e, String name, String value, Context context) {
         if (name.indexOf('{') >= 0) throw new Problem(template, e.line(), "an attribute name cannot be dynamic");
         if (value == null) {
@@ -724,6 +734,8 @@ final class PageCompiler {
         }
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.startsWith("data-hx-")) lower = lower.substring(5);
+        // hx-get:inherited, hx-vals:append and hx-status:4xx are judged by the name before the colon
+        if (lower.startsWith("hx-") && lower.indexOf(':') > 0) lower = lower.substring(0, lower.indexOf(':'));
         List<Piece> pieces = pieces(value, e.line());
         boolean dynamic = pieces.stream().anyMatch(Piece::expression);
         if (!dynamic) {
@@ -742,15 +754,19 @@ final class PageCompiler {
         if (e.name().equalsIgnoreCase("base") && lower.equals("href") && anywhere(pieces)) {
             throw new Problem(template, e.line(), "every address in the page follows this one, scripts too: it starts with a fixed path");
         }
+        boolean confirm = lower.equals("hx-confirm");
+        if (confirm && !pieces.getFirst().expression && startsCode(decode(pieces.getFirst().text))) {
+            throw new Problem(template, e.line(), "a value inside " + name + " could run as code: htmx runs what follows js:");
+        }
         boolean url = URLS.contains(lower);
         if (pieces.size() == 1) {
             Value v = value(pieces.getFirst().text, url ? addresses(context) : context, e.line());
             if (FLAGS.contains(lower)) line("h.flag(" + WiringWriter.quote(name) + ", " + v.code() + ");");
-            else line("h." + (url ? "url" : "attribute") + "(" + WiringWriter.quote(name) + ", " + shown(v, e.line()).code() + ");");
+            else line("h." + (url ? "url" : confirm ? "confirm" : "attribute") + "(" + WiringWriter.quote(name) + ", " + shown(v, e.line()).code() + ");");
             return;
         }
         if (!url) {
-            out(" " + name + "=\"");
+            out(" " + name + "=\"" + (confirm && pieces.getFirst().expression ? " " : ""));      // see PageHtml.confirm
             attributeValue(value, context, e.line());
             out("\"");
             return;

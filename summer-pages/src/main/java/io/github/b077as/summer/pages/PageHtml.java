@@ -53,10 +53,16 @@ public final class PageHtml {
         if (request != null) {
             if (request.headers().first("Summer-Modal") != null) wanted = "modal";
             else if (request.headers().first("HX-Request") != null && request.headers().first("HX-History-Restore-Request") == null) {
-                wanted = request.headers().first("HX-Target");
+                wanted = id(request.headers().first("HX-Target"));
             }
         }
         this.target = wanted != null && fragments.contains(wanted) ? wanted : null;
+    }
+
+    /** htmx names the target as {@code section#notes}, or only {@code section} when it has no id. */
+    private static String id(String target) {
+        int at = target == null ? -1 : target.indexOf('#');
+        return at < 0 ? null : target.substring(at + 1);
     }
 
     /** With translations, only the languages there are count; without, dates and numbers follow the browser. */
@@ -189,6 +195,14 @@ public final class PageHtml {
         out.append(' ').append(name).append("=\"");
         escape(PageRuntime.str(v));
         out.append('"');
+    }
+
+    /** The question of {@code hx-confirm}. htmx runs one that starts with {@code js:}: after a space it is only text. */
+    public void confirm(String name, Object value) {
+        Object v = PageRuntime.opt(value);
+        if (v == null) return;
+        String text = PageRuntime.str(v);
+        attribute(name, text.startsWith("js:") || text.startsWith("javascript:") ? " " + text : text);
     }
 
     /** The classes of an element that has only conditional ones, each with a space before it. */

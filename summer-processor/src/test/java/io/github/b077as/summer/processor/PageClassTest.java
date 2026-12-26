@@ -125,7 +125,7 @@ class PageClassTest {
                 assertTrue(sent.contains("; Max-Age=60") && sent.contains("; HttpOnly") && sent.contains("; SameSite=Lax") && !sent.contains("Secure"), sent);
                 String back = sent.substring(0, sent.indexOf(';'));
 
-                var part = get(app, "/", "Cookie", back, "HX-Request", "true", "HX-Target", "part");
+                var part = get(app, "/", "Cookie", back, "HX-Request", "true", "HX-Target", "div#part");
                 assertEquals("<i id=\"part\">part</i>", part.text());
                 assertNull(part.header("Set-Cookie"), "nobody has seen it yet");
                 assertNull(get(app, "/plain", "Cookie", back).header("Set-Cookie"));

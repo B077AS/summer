@@ -13,7 +13,7 @@
     <description>HTML templates compiled at build time, with htmx (0BSD) inside.</description>
 
     <properties>
-        <htmx.version>2.0.6</htmx.version>
+        <htmx.version>4.0.2</htmx.version>
     </properties>
 
     <dependencies>
@@ -28,7 +28,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-dependency-plugin</artifactId>
-                <version>3.8.1</version>
+                <version>3.11.0</version>
                 <executions>
                     <execution>
                         <id>htmx</id>
@@ -49,7 +49,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-resources-plugin</artifactId>
-                <version>3.3.1</version>
+                <version>3.5.0</version>
                 <executions>
                     <execution>
                         <id>htmx-file</id>
