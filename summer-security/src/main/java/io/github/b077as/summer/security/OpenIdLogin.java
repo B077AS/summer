@@ -30,7 +30,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.regex.Pattern;
 
 /**
  * {@code @Use(OpenIdLogin.class)}: "log in with" Keycloak, Google, Entra and the like (OpenID Connect, authorization code
@@ -53,7 +52,6 @@ import java.util.regex.Pattern;
 public class OpenIdLogin implements Filter {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.security");
     private static final String PATH = "/login/openid";
-    private static final Pattern LOCAL = Pattern.compile("/(?![/\\\\])[\\x21-\\x5b\\x5d-\\x7e]*");
     private static final Duration PENDING = Duration.ofMinutes(10);
     private static final long DISCOVERED_FOR = 60 * 60_000L;
     private static final long PAUSE = Duration.ofSeconds(30).toNanos();
@@ -116,7 +114,7 @@ public class OpenIdLogin implements Filter {
         String state = Secrets.random(32);
         String nonce = Secrets.random(32);
         String verifier = Secrets.random(32);
-        String wanted = next.filter(n -> n.length() <= 2048 && LOCAL.matcher(n).matches()).orElse("/");
+        String wanted = next.filter(n -> n.length() <= 2048 && Visitor.LOCAL.matcher(n).matches()).orElse("/");
         // in a cookie, not in memory: any instance can finish it, and only this browser holds it
         cookie(String.join(".", state, nonce, verifier, base64(wanted.getBytes(StandardCharsets.UTF_8))))
                 .maxAge(PENDING).addTo(response);
@@ -153,7 +151,7 @@ public class OpenIdLogin implements Filter {
             sessions.start(user, false, "openid");
             String next = new String(Base64.getUrlDecoder().decode(pending[3]), StandardCharsets.UTF_8);
             response.status(Status.SEE_OTHER).setHeader("Cache-Control", "no-store")
-                    .setHeader("Location", LOCAL.matcher(next).matches() ? next : "/");
+                    .setHeader("Location", Visitor.LOCAL.matcher(next).matches() ? next : "/");
         } catch (Unauthorized e) {
             Audit.publish(events, new SecurityEvent.LoginFailed("", "openid", client.address()));
             throw e;
@@ -264,13 +262,12 @@ public class OpenIdLogin implements Filter {
         next.proceed();
         Request request = exchange.request();
         Response response = exchange.response();
-        String accept = request.headers().first("Accept");
-        if (formLogin || response.status() != Status.UNAUTHORIZED.code() || accept == null || !accept.contains("text/html")
+        if (formLogin || response.status() != Status.UNAUTHORIZED.code() || !Visitor.wantsPage(request)
                 || request.method() != Method.GET || request.rawPath().startsWith(PATH)) {
             return;   // a failed login must not start over by itself
         }
         response.status(Status.SEE_OTHER).body((byte[]) null)
-                .setHeader("Location", PATH + "?next=" + encode(request.target()));
+                .setHeader("Location", PATH + "?next=" + encode(Visitor.comesBackTo(request)));
     }
 
     private SetCookie cookie(String value) {

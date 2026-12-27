@@ -18,7 +18,6 @@ import io.github.b077as.summer.web.Unauthorized;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
-import java.util.regex.Pattern;
 
 /**
  * {@code @Use(FormLogin.class)} adds {@code POST /login} (form fields {@code login}, {@code password} and optionally
@@ -36,7 +35,6 @@ import java.util.regex.Pattern;
 @Use(Sessions.class)
 public class FormLogin implements Filter, LoginPage {
     /** A path on this site: not {@code //host}, not {@code /\host}, nothing a browser would read as another site. */
-    private static final Pattern LOCAL = Pattern.compile("/(?![/\\\\])[\\x21-\\x5b\\x5d-\\x7e]*");
 
     private final Sessions sessions;
 
@@ -44,7 +42,7 @@ public class FormLogin implements Filter, LoginPage {
 
     public FormLogin(Sessions sessions, @Config("security.login.page") @Default("/login") String page) {
         this.sessions = sessions;
-        if (!page.isEmpty() && !LOCAL.matcher(page).matches()) {
+        if (!page.isEmpty() && !Visitor.LOCAL.matcher(page).matches()) {
             throw new IllegalArgumentException("security.login.page is a path on this site, such as /login: " + page);
         }
         this.page = page;
@@ -57,12 +55,12 @@ public class FormLogin implements Filter, LoginPage {
         next.proceed();
         Request request = exchange.request();
         Response response = exchange.response();
-        if (page.isEmpty() || response.status() != Status.UNAUTHORIZED.code() || !browser(request)
+        if (page.isEmpty() || response.status() != Status.UNAUTHORIZED.code() || !Visitor.wantsPage(request)
                 || request.method() != Method.GET && request.method() != Method.HEAD) {
             return;
         }
         response.status(Status.SEE_OTHER).body((byte[]) null)
-                .setHeader("Location", page + "?next=" + URLEncoder.encode(request.target(), StandardCharsets.UTF_8));
+                .setHeader("Location", page + "?next=" + URLEncoder.encode(Visitor.comesBackTo(request), StandardCharsets.UTF_8));
     }
 
     private static boolean browser(Request request) {
@@ -72,7 +70,7 @@ public class FormLogin implements Filter, LoginPage {
 
     @Post("/login") @Public
     public void login(Form form, Optional<String> next, Client client, Request request, Response response) {
-        String wanted = form.field("next").or(() -> next).filter(n -> LOCAL.matcher(n).matches()).orElse(null);
+        String wanted = form.field("next").or(() -> next).filter(n -> Visitor.LOCAL.matcher(n).matches()).orElse(null);
         User user;
         try {
             boolean stay = form.field("remember").filter(v -> !v.equals("false")).isPresent();
@@ -91,7 +89,7 @@ public class FormLogin implements Filter, LoginPage {
 
     @Post("/login/code") @Public
     public void code(Form form, Optional<String> next, Client client, Request request, Response response) {
-        String wanted = form.field("next").or(() -> next).filter(n -> LOCAL.matcher(n).matches()).orElse(null);
+        String wanted = form.field("next").or(() -> next).filter(n -> Visitor.LOCAL.matcher(n).matches()).orElse(null);
         User user;
         try {
             user = sessions.loginCode(form.field("code").orElse(""), client);

@@ -3,6 +3,7 @@ package io.github.b077as.summer.pages;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
+import io.github.b077as.summer.core.Order;
 import io.github.b077as.summer.http.CidrSet;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Method;
@@ -17,8 +18,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
-/** The two scripts (public files, so no route and no access rule), and redirects for script requests. */
+/**
+ * The two scripts (public files, so no route and no access rule), and redirects for script requests. It stands around the logins and
+ * the filters of the application, which may answer with a redirect too.
+ */
 @Component
+@Order(-800)
 public class PageFilter implements Filter {
     private final PageViews views;
     private final byte[] htmx = read("htmx.min.js");

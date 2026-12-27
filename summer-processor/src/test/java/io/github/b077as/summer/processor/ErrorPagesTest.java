@@ -136,6 +136,42 @@ class ErrorPagesTest {
         }
     }
 
+    /** A script would follow the 303 by itself and put the login page into the part of the page it asked for. */
+    @Test void aScriptOfAStrangerSendsTheBrowserToTheLoginPage() throws Exception {
+        for (String login : List.of("FormLogin", "OpenIdLogin")) {
+            Compile c = compile(SECURED + "@App @Use({Pages.class, " + login + ".class}) public class Main { }",
+                    SECURED + "public record Account(String id, String passwordHash, Set<String> roles) implements User { }",
+                    SECURED + "@Component public class Accounts implements UserStore, OpenIdUsers { public Optional<Account> byId(String id) { return Optional.empty(); }"
+                            + " public Optional<Account> byLogin(String login) { return Optional.empty(); }"
+                            + " public Optional<Account> byIdentity(Map<String, Object> claims) { return Optional.empty(); } }",
+                    "@Controller public class Api { @Get(\"/me\") String me() { return \"me\"; } @Post(\"/me\") String change() { return \"me\"; } }").expectSuccess();
+            String page = login.equals("FormLogin") ? "/login" : "/login/openid";
+            try (Container app = c.app("t.MainWiring").property("security.openid.issuer", "https://login.example.com")
+                    .property("security.openid.client-id", "shop").property("security.openid.client-secret", "secret").start()) {
+                Handler h = app.get(Handler.class);
+                // what htmx and pages.js send: a window does not ask for text/html
+                for (String[] script : new String[][] {{"HX-Request", "text/html"}, {"Summer-Modal", "*/*"}}) {
+                    var r = InProcess.get("/me").header("Accept", script[1]).header(script[0], "true")
+                            .header("HX-Current-URL", "http://localhost/board?page=2#notes").send(h);
+                    assertEquals(204, r.status(), login + " " + script[0]);
+                    assertEquals(page + "?next=%2Fboard%3Fpage%3D2", r.header("HX-Redirect"), "back to the page, not to the part of it");
+                    for (String odd : List.of("http://localhost//evil.example/x", "http://localhost/\\evil.example", "javascript:alert(1)", "/board", "")) {
+                        assertEquals(page + "?next=%2Fme", InProcess.get("/me").header("Accept", script[1]).header(script[0], "true")
+                                .header("HX-Current-URL", odd).send(h).header("HX-Redirect"), odd);
+                    }
+                    assertEquals(page + "?next=%2Fphish", InProcess.get("/me").header("Accept", script[1]).header(script[0], "true")
+                            .header("HX-Current-URL", "https://evil.example/phish").send(h).header("HX-Redirect"), "only ever a path of this site");
+                    assertEquals(401, InProcess.post("/me").header("Accept", script[1]).header(script[0], "true").send(h).status());
+                }
+                assertEquals(page + "?next=%2Fme", InProcess.get("/me").header("Accept", "text/html").header("HX-Request", "true").header("HX-Boosted", "true")
+                        .header("HX-Current-URL", "http://localhost/board").send(h).header("HX-Redirect"), "a link leads on to where it goes");
+                assertEquals(page + "?next=%2Fme", InProcess.get("/me").header("Accept", BROWSER)
+                        .header("HX-Current-URL", "http://localhost/board").send(h).header("Location"));
+                assertEquals(303, InProcess.get("/me").header("Accept", BROWSER).send(h).status());
+            }
+        }
+    }
+
     @Test void theStaticFolderIsServedUnlessItIsALibrarysOrSwitchedOff() throws Exception {
         String api = "@Controller public class Api { @Get(\"/x\") String x() { return \"\"; } }";
         Compile own = compile(APP, api).expectSuccess();

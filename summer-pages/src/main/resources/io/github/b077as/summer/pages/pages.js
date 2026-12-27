@@ -18,7 +18,8 @@
   }
 
   async function load(url, options) {
-    const headers = { "Summer-Modal": "1" };
+    // the address is where a login leads back to, if one is needed
+    const headers = { "Summer-Modal": "1", "HX-Current-URL": location.href };
     const response = await fetch(url, { ...options, headers, credentials: "same-origin" });
     // a redirect may have led to another site, and what that says is not put into this page
     if (new URL(response.url).origin !== location.origin) { location.assign(response.url); return; }
