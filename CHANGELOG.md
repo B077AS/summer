@@ -5,6 +5,11 @@ between versions, and this file says when they do.
 
 ## Unreleased
 
+- **`summer-redis`**, for Redis 8.4 and Valkey 9.2 or newer. `redis.values("cart", Cart.class, Duration.ofDays(7))` keeps your records, and `update` changes them
+  without losing what another server does at the same moment. There are also counters, sets, rankings, locks, and any command with `redis.run`. It is an own
+  client without further libraries. `security.store`, `events.store` and `cache.store` can be `redis`.
+- **`@Cached("10m")`** keeps what a method returns, and **`@Forgets`** loads it again when something has changed. In memory, or shared by all servers with
+  `cache.store=redis`.
 - **Security:** Logback 1.6.10 instead of 1.5.38, which had CVE-2026-19880, CVE-2026-104721 and WS-2026-0188. They need a `SiftingAppender` or a
   socket receiver, and Summer sets up neither, but an own `logback.xml` could. SLF4J is 2.0.20.
 - **htmx 4.0.2** instead of 2.0.6, in `/summer/htmx.js`. What an application may have to change:

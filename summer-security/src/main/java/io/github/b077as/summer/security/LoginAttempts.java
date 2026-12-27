@@ -1,8 +1,8 @@
 package io.github.b077as.summer.security;
 
 /**
- * Slows down password guessing. The default counts in memory, so each instance counts for itself; {@code security.store=database} counts
- * in a shared database.
+ * Slows down password guessing. The default counts in memory, so each instance counts for itself; {@code security.store=database} or {@code redis} counts
+ * for all of them together.
  * <p>
  * A browser that has logged in before carries a device cookie. Its guesses are counted on their own, so that strangers who
  * run up the limit of a login do not lock its owner out there.

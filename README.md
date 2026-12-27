@@ -154,6 +154,7 @@ Take what you need, and switch it on in your `Modules` class, one per line.
 |---|---|
 | `summer-starter` | Server, routes, JSON and logging: where an application begins |
 | `summer-data` | SQL repositories, transactions, schema changes, connection pool. PostgreSQL, MySQL, MariaDB, SQLite, H2 |
+| `summer-redis` | Redis and Valkey: values, counters, rankings and locks for several servers, and a place for sessions, caches and events |
 | `summer-security` | Form login, sessions, JWT, OpenID Connect, API keys, second factor, rate limits |
 | `summer-pages` | HTML templates checked by the build, with htmx |
 | `summer-scheduler` | `@Every("10m")`, `@Daily("03:00")` and one-off jobs, also across several servers |

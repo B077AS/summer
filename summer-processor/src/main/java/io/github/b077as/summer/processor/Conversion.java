@@ -167,7 +167,10 @@ record Conversion(String type, String made, TypeMirror column, String problem) {
     }
 
     /** The type as a {@code java.lang.reflect.Type} at run time, or null. */
-    private static String token(TypeMirror t) {
+    private static String token(TypeMirror t) { return token(t, Rows.PACKAGE + "JsonColumn.type(", ")"); }
+
+    /** Between {@code open} and {@code close}: what makes the type out of a class and its arguments. */
+    static String token(TypeMirror t, String open, String close) {
         if (t.getKind().isPrimitive()) return name(t) + ".class";
         if (t instanceof ArrayType a) {
             TypeMirror inner = a.getComponentType();
@@ -176,10 +179,10 @@ record Conversion(String type, String made, TypeMirror column, String problem) {
         if (!(t instanceof DeclaredType d) || !(d.asElement() instanceof TypeElement e)) return null;
         if (e.getTypeParameters().size() != d.getTypeArguments().size()) return null;       // raw
         if (d.getTypeArguments().isEmpty()) return e.getQualifiedName() + ".class";
-        StringJoiner arguments = new StringJoiner(", ", Rows.PACKAGE + "JsonColumn.type(", ")");
+        StringJoiner arguments = new StringJoiner(", ", open, close);
         arguments.add(e.getQualifiedName() + ".class");
         for (TypeMirror a : d.getTypeArguments()) {
-            String token = token(a);
+            String token = token(a, open, close);
             if (token == null) return null;
             arguments.add(token);
         }

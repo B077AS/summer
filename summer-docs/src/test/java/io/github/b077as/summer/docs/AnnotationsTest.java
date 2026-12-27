@@ -52,7 +52,7 @@ class AnnotationsTest {
 
     @Test
     void everyAnnotationIsInTheReference() throws Exception {
-        Map<String, String> pages = Map.of("core", "core", "web", "web", "data", "data", "scheduler", "scheduler", "security", "security", "pages", "page",
+        Map<String, String> pages = Map.of("core", "core", "web", "web", "data", "data", "redis", "redis", "scheduler", "scheduler", "security", "security", "pages", "page",
                 "openapi", "openapi", "test", "test");
         Map<String, Class<?>> annotations = annotations();
         assertTrue(annotations.size() > 70, annotations.keySet().toString());

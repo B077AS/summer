@@ -69,6 +69,12 @@ class StoreChoiceTest {
     @Test void aWrongChoiceStopsTheStart() throws Exception {
         Compile c = compile("");
         c.app("t.MainWiring").start().close();
+        for (String part : new String[] {"security", "events", "cache"}) {
+            String none = refused(c.app("t.MainWiring").property(part + ".store", "redis"));
+            assertTrue(none.contains(part + ".store=redis needs Redis: add Redis.class, from summer-redis, to your @Use"), none);
+        }
+        String jobs = refused(c.app("t.MainWiring").property("scheduler.store", "redis"));
+        assertTrue(jobs.contains("scheduler.store is neither memory nor database"), jobs);
         for (String part : new String[] {"security", "scheduler"}) {
             String none = refused(c.app("t.MainWiring").property(part + ".store", "database"));
             assertTrue(none.contains(part + ".store=database needs a database: add Database.class"), none);

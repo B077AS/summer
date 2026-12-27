@@ -12,7 +12,7 @@ out=target/native-check
 rm -rf "$out" && mkdir -p "$out/lib" "$out/processor"
 
 mvn -B -ntp -q -pl summer-sample dependency:copy-dependencies -DincludeScope=runtime "-DoutputDirectory=$root/$out/lib"
-for m in summer-sample summer-security summer-scheduler summer-mail summer-client summer-monitor; do
+for m in summer-sample summer-security summer-scheduler summer-mail summer-client summer-monitor summer-redis; do
     cp "$m"/target/"$m"-*.jar "$out/lib/"
 done
 cp summer-processor/target/summer-processor-*.jar "$out/processor/"
@@ -41,10 +41,13 @@ grep -q 'listening' sample.log || { echo "FAIL  the sample logged nothing"; fail
 [ $failed = 0 ] || tail -40 sample.log
 
 echo "== check app"
-./check tls.p12 changeit > check.out 2>&1 || { failed=1; }
+./check tls.p12 changeit redis://summer-check-redis > check.out 2>&1 || { failed=1; }
 grep -E '^(ok|FAIL)|checks' check.out || true
 if grep -q PARSER_ERROR check.out; then echo "FAIL  logback.xml could not use LogColors"; failed=1; fi
 [ $failed = 0 ] || tail -60 check.out
 exit $failed
 EOF
-MSYS_NO_PATHCONV=1 docker run --rm -v "$root/$out:/n" --entrypoint bash ghcr.io/graalvm/native-image-community:25 /n/inside.sh
+docker network create summer-check > /dev/null
+trap 'docker rm -f summer-check-redis > /dev/null 2>&1; docker network rm summer-check > /dev/null' EXIT
+docker run -d --rm --name summer-check-redis --network summer-check redis:8 > /dev/null
+MSYS_NO_PATHCONV=1 docker run --rm --network summer-check -v "$root/$out:/n" --entrypoint bash ghcr.io/graalvm/native-image-community:25 /n/inside.sh

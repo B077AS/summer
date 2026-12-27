@@ -28,7 +28,7 @@ class SettingsTest {
     /** A setting and its default as the code has it; {@code null} where the code does not say it next to the name. */
     private static Map<String, String> read() throws IOException {
         Map<String, String> out = new TreeMap<>();
-        for (String module : List.of("data", "mail", "monitor", "openapi", "pages", "scheduler", "security", "web", "starter")) {
+        for (String module : List.of("data", "mail", "monitor", "openapi", "pages", "redis", "scheduler", "security", "web", "starter")) {
             try (var files = Files.walk(Path.of("../summer-" + module + "/src/main/java"))) {
                 for (Path file : files.filter(f -> f.toString().endsWith(".java")).toList()) {
                     // not what stands in a comment
@@ -39,6 +39,7 @@ class SettingsTest {
             }
         }
         out.replace("db.url", "required");
+        out.replace("redis.url", "required");
         out.remove("db.pools");
         out.put("db.pools.<name>", "");
         find(source("security/Stores"), "KEY = \"([^\"]+)()\"", out);
@@ -60,6 +61,9 @@ class SettingsTest {
         Map<String, String> events = new TreeMap<>();
         find(source("core/Container"), "shared\\.value\\(\"([^\"]+)\", Converters\\.[A-Z]+, \"([^\"]*)\"", events);
         events.forEach((key, value) -> out.put("events." + key, value));
+        Map<String, String> cache = new TreeMap<>();
+        find(source("core/Container"), "kept\\.value\\(\"([^\"]+)\", Converters\\.[A-Z]+, \"([^\"]*)\"", cache);
+        cache.forEach((key, value) -> out.put("cache." + key, value));
         find(Files.readString(Path.of("../summer-web/src/main/java/io/github/b077as/summer/stomp/Stomp.java")), "get\\(\"(stomp\\.[^\"]+)\", \"([^\"]*)\"", out);
         find(source("starter/RequestLog"), "get\\(\"(summer\\.[^\"]+)\", \"([^\"]*)\"", out);
         find(source("starter/log/LogPalette"), "get\\(\"(log\\.[a-z]+)\", \"([^\"]*)\"", out);

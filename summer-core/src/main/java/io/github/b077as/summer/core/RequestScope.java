@@ -38,6 +38,7 @@ public final class RequestScope {
 
     static <T> T get(Object key, Supplier<T> factory, Consumer<T> onClose) {
         if (!CURRENT.isBound()) throw new IllegalStateException("a @PerRequest component was used outside a request scope");
+        Caches.refuse("a @PerRequest component was used");
         return CURRENT.get().get(key, factory, onClose);
     }
 

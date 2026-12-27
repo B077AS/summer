@@ -1,5 +1,7 @@
 package io.github.b077as.summer.web;
 
+import io.github.b077as.summer.core.Caches;
+
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,7 +14,10 @@ public final class CurrentSite {
 
     private CurrentSite() { }
 
-    public static String current() { return NAME.orElse(""); }
+    public static String current() {
+        Caches.refuse("CurrentSite was asked for");
+        return NAME.orElse("");
+    }
 
     /** Runs {@code work} as part of a site: the router does this for requests, and security for what stays open. */
     public static <T> T in(String site, Callable<T> work) throws Exception {

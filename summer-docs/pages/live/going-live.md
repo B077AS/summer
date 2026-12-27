@@ -88,6 +88,9 @@ events.store=database
 Now a login counts on all of them, a limit is counted together, each job runs on one of them, and an event that is [`@Shared`](../reference/core-annotations.md#shared) reaches
 all of them. The tables are made by themselves.
 
+If you have [Redis](../data/redis.md), `security.store`, `events.store` and `cache.store` can be `redis`. Then a request with a login does not ask the database for its session, and results of
+[`@Cached`](../data/caching.md) methods are shared. Jobs stay in the database.
+
 A WebSocket is connected to one server. To reach the clients of the others too, [publish a shared event](../web/live-updates.md#several-servers).
 
 What stays on each server alone is everything that you keep in a field.

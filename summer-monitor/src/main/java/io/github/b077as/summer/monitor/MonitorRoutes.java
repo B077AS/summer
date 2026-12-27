@@ -1,6 +1,8 @@
 package io.github.b077as.summer.monitor;
 
+import io.github.b077as.summer.core.Caches;
 import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.Measured;
@@ -50,6 +52,7 @@ public class MonitorRoutes {
     public void start() {
         for (Measured each : measured) each.measure(metrics);
         events.measure(metrics);
+        Container.current(Caches.class).ifPresent(caches -> caches.measure(metrics));
         if (token == null && !open) LOG.log(System.Logger.Level.INFO, "GET /metrics is closed: set metrics.token, or metrics.open=true if only you can reach this server");
     }
 

@@ -8,7 +8,7 @@ import java.lang.annotation.Target;
 
 /**
  * An event that happens on every server of the application: {@link Events#publish} calls the {@link On} methods here and, with
- * {@code events.store=database}, those of the other servers too.
+ * {@code events.store=database} or {@code redis}, those of the other servers too.
  *
  * <pre>{@code
  * @Shared

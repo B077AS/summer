@@ -47,6 +47,7 @@ So one short file tells everything the application is made of. These are Summer'
 |---|---|---|
 | `ServerModule.class` | `summer-starter` | The web server |
 | `Database.class` | `summer-data` | Repositories, transactions, connection pool |
+| `Redis.class` | `summer-redis` | What several servers share: values, counters, locks, sessions, caches |
 | `Security.class` | `summer-security` | Login, sessions, tokens, access rules |
 | `Pages.class` | `summer-pages` | HTML pages |
 | `Scheduler.class` | `summer-scheduler` | Jobs |

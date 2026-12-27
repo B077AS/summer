@@ -150,6 +150,8 @@ final class WiringWriter {
             out.append("        c.add(").append(quote(b.name)).append(", ").append(b.field).append(classLiterals(b)).append(");\n");
             return;
         }
+        for (Caching.Cached c : b.cached.values()) if (c.problem() == null) hints.add(c.kept());
+        if (b.typeElement != null) redisValues(b.typeElement);
         String type = type(b.type);
         String make = "make_" + b.field;
         methods.append("\n    /** ").append(b.describe().replace("*/", "")).append(" */\n")
@@ -197,7 +199,15 @@ final class WiringWriter {
     }
 
     private boolean hasInit(Node b) {
-        return b.site != null || !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty() || isDb(b) || isPages(b);
+        return b.site != null || b.redis != null || !b.starts.isEmpty() || !b.stops.isEmpty() || !b.listeners.isEmpty() || !b.controllers.isEmpty() || isDb(b) || isPages(b);
+    }
+
+    /** The {@code Cart} of a field {@code Values<Cart>}: what is kept in Redis is JSON. */
+    private void redisValues(TypeElement component) {
+        for (var field : ElementFilter.fieldsIn(env.getElementUtils().getAllMembers(component))) {
+            if (field.asType() instanceof DeclaredType d && d.getTypeArguments().size() == 1 && d.asElement() instanceof TypeElement e
+                    && e.getQualifiedName().contentEquals("io.github.b077as.summer.redis.Values")) hints.add(d.getTypeArguments().getFirst());
+        }
     }
 
     /** json77 reads and writes it by reflection: a native image has to be told. */
@@ -247,6 +257,7 @@ final class WiringWriter {
             });
             methods.append("        c.onStart(").append(quote(b.name)).append(", component::ready);\n");
         }
+        if (b.redis != null) methods.append("        component.server(").append(quote(b.redis)).append(");\n");
         String suffix = b.site == null ? "" : "_" + b.site;
         if (b.site != null) methods.append("        component.site(").append(quote(b.site)).append(");\n");
         if (b.kind == Node.Kind.ROUTER) {
@@ -352,7 +363,7 @@ final class WiringWriter {
             }
         }
         if (b.kind == Node.Kind.COMPONENT || b.kind == Node.Kind.ROUTER || b.kind == Node.Kind.JOBS) {
-            if (!b.transactional.isEmpty()) return "new " + Entities.generatedName(graph.env, b.typeElement, "_Tx") + args;
+            if (b.hasSubclass()) return "new " + Entities.generatedName(graph.env, b.typeElement, b.subclass()) + args;
             return "new " + type(graph.types.erasure(b.type)) + args;
         }
         if (b.kind == Node.Kind.REPOSITORY) return "new " + Entities.generatedName(graph.env, b.typeElement, "_Repo") + args;
@@ -391,7 +402,7 @@ final class WiringWriter {
     }
 
     private String classLiterals(Node b) {
-        if (b.database != null || b.site != null) return "";   // asked for by class, Db, Pool and Router are the main ones
+        if (b.database != null || b.site != null || b.redis != null) return "";   // asked for by class, Db, Pool, Redis and Router are the main ones
         Set<String> names = new LinkedHashSet<>();
         List<TypeMirror> todo = new ArrayList<>(List.of(b.type));
         for (int i = 0; i < todo.size(); i++) {

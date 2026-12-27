@@ -88,6 +88,18 @@ final class Node {
     final List<String> siteNames = new ArrayList<>();
     /** Methods a generated subclass runs in a transaction. */
     final List<ExecutableElement> transactional = new ArrayList<>();
+    /** Methods whose results a generated subclass keeps, by name. */
+    final java.util.Map<String, Caching.Cached> cached = new java.util.LinkedHashMap<>();
+    /** Methods after which it forgets some. */
+    final java.util.Map<ExecutableElement, List<Caching.Forgotten>> forgetting = new java.util.LinkedHashMap<>();
+
+    boolean hasSubclass() { return !transactional.isEmpty() || !cached.isEmpty() || !forgetting.isEmpty(); }
+
+    /** What the name of that subclass ends with. */
+    String subclass() { return transactional.isEmpty() ? "_Cached" : "_Tx"; }
+
+    /** For one of several Redis servers: its name. */
+    String redis;
 
     /** True if the wiring holds a {@code Provider} for this component rather than the instance. */
     boolean deferred() { return scope != Scope.SINGLETON; }

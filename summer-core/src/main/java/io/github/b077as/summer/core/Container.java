@@ -45,6 +45,9 @@ public final class Container implements AutoCloseable {
     private final Events events = new Events();
     private String eventStore = "memory";
     private Duration eventPoll;
+    private String cacheStore = "memory";
+    private boolean cacheOn = true;
+    private final Caches caches = new Caches();
     private boolean createEvents;
     private final List<Entry> entries = new CopyOnWriteArrayList<>();
     private final List<String> configProblems = new ArrayList<>();
@@ -67,6 +70,7 @@ public final class Container implements AutoCloseable {
         this.settings = settings;
         entries.add(new Entry("settings", List.of(Settings.class), () -> settings));
         entries.add(new Entry("events", List.of(Events.class), () -> events));
+        entries.add(new Entry("caches", List.of(Caches.class), () -> caches));
     }
 
     public Settings settings() { return settings; }
@@ -164,6 +168,10 @@ public final class Container implements AutoCloseable {
         eventPoll = shared.value("poll", Converters.DURATION, "250ms");
         Boolean create = shared.value("jdbc.create-tables", Converters.BOOLEAN, "true");
         createEvents = create != null && create;
+        Binder kept = bind("cache");
+        cacheStore = kept.value("store", Converters.STRING, "memory");
+        Boolean cache = kept.value("enabled", Converters.BOOLEAN, "true");
+        cacheOn = cache == null || cache;
         if (eventPoll != null && (eventPoll.toMillis() < 10 || eventPoll.toMinutes() >= 1)) configProblems.add("events.poll: from 10ms to under a minute");
         if (!configProblems.isEmpty()) throw new ConfigException(configProblems);
         for (String unknown : settings.unusedUnder(boundPrefixes)) LOG.log(System.Logger.Level.WARNING, "unknown configuration key: {0}", unknown);
@@ -286,6 +294,7 @@ public final class Container implements AutoCloseable {
 
     void start() {
         events.open(sharedEvents());
+        if (cacheOn) caches.open(sharedCaches());
         starting = true;
         for (int i = 0; i < starters.size(); i++) invoke("starting " + starters.get(i).name(), starters.get(i).task());
         starters.clear();
@@ -296,22 +305,61 @@ public final class Container implements AutoCloseable {
         String store = eventStore.strip();
         if (store.equals("memory")) {
             if (events.sharing() && (elsewhere("security.store") || elsewhere("scheduler.store"))) {
-                LOG.log(System.Logger.Level.INFO, "events: @Shared events stay on this server (events.store=memory). Several servers need events.store=database");
+                LOG.log(System.Logger.Level.INFO, "events: @Shared events stay on this server (events.store=memory). Several servers need events.store=database or redis");
             }
             return null;
         }
-        Object source = DataSources.find(this, store);
-        SharedEvents shared = DataSources.shared(source, eventPoll, createEvents);
+        Object source = store.equals("redis") ? null : DataSources.find(this, store);
+        SharedEvents shared;
+        if (source != null) {
+            shared = DataSources.shared(source, eventPoll, createEvents);
+        } else {
+            RedisLink redis = redis("events.store", store, "memory nor database nor redis, nor the name of one of your databases (@Databases) or");
+            source = redis;
+            shared = new RedisEvents(redis);
+        }
+        closeBefore(source, shared, shared::close);
+        return shared;
+    }
+
+    /** Closed after all that uses it, and before the {@code source} it writes to. */
+    private void closeBefore(Object source, Object component, Task close) {
         lifecycle.lock();
         try {
-            // closed after all that publishes, and before the database it writes to
             int at = 0;
             for (int i = 0; i < closers.size(); i++) if (closers.get(i).component == source) at = i + 1;
-            closers.add(at, new Closer(shared, shared::close));
+            closers.add(at, new Closer(component, close));
         } finally {
             lifecycle.unlock();
         }
-        return shared;
+    }
+
+    /** Null for {@code cache.store=memory}. */
+    private RedisLink sharedCaches() {
+        String store = cacheStore.strip();
+        if (store.equals("memory")) {
+            if (caches.any() && (elsewhere("security.store") || elsewhere("scheduler.store") || elsewhere("events.store"))) {
+                LOG.log(System.Logger.Level.INFO, "cache: what @Cached keeps stays on this server, and @Forgets counts for this server only (cache.store=memory). "
+                        + "Several servers share it with cache.store=redis");
+            }
+            return null;
+        }
+        RedisLink redis = redis("cache.store", store, "memory nor redis, nor the name of one of your");
+        closeBefore(redis, caches, caches::close);
+        return redis;
+    }
+
+    /**
+     * The one that a setting such as {@code cache.store} names: {@code redis}, or one of {@code @RedisServers}.
+     *
+     * @param others what else it could have been
+     */
+    private RedisLink redis(String setting, String name, String others) {
+        for (Entry e : entries) {
+            if ((e.name().equals("redis") && name.equals("redis") || e.name().equals(name + "Redis")) && e.instance().get() instanceof RedisLink found) return found;
+        }
+        throw new ConfigException(List.of(name.equals("redis") ? setting + "=redis needs Redis: add Redis.class, from summer-redis, to your @Use"
+                : setting + "=" + name + " is neither " + others + " Redis servers (@RedisServers)"));
     }
 
     private boolean elsewhere(String key) { return !settings.get(key, "memory").strip().equals("memory"); }
@@ -332,10 +380,10 @@ public final class Container implements AutoCloseable {
                 // by its name: blogPool of a further database is not listed as a DataSource
                 for (Entry e : c.entries) if (e.name().equals(name) && e.instance().get() instanceof javax.sql.DataSource found) return found;
             }
-            throw new ConfigException(List.of("events.store is neither memory nor database, nor the name of one of your databases (@Databases)"));
+            return null;
         }
 
-        static SharedEvents shared(Object source, Duration poll, boolean create) { return SharedEvents.of((javax.sql.DataSource) source, poll, create); }
+        static SharedEvents shared(Object source, Duration poll, boolean create) { return new DatabaseEvents((javax.sql.DataSource) source, poll, create); }
     }
 
     private static void invoke(String what, Task task) {
@@ -427,5 +475,5 @@ public final class Container implements AutoCloseable {
     }
 
     /** Components registered by the application (the built-in settings and events are not counted). */
-    public int componentCount() { return entries.size() - 2; }
+    public int componentCount() { return entries.size() - 3; }
 }

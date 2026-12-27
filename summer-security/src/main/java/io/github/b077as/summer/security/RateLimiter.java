@@ -8,7 +8,8 @@ import java.time.Duration;
  *
  * <pre>{@code limits.check("register:" + client.address(), 10, Duration.ofHours(1)); }</pre>
  *
- * A key has {@code max} at once, refilled evenly over {@code window}. Logins have their own limits and need nothing. Counts are per instance unless {@code security.store=database}.
+ * A key has {@code max} at once, refilled evenly over {@code window}. Logins have their own limits and need nothing. Counts are per instance unless {@code security.store} is
+ * {@code database} or {@code redis}.
  */
 public interface RateLimiter {
     /**

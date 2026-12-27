@@ -17,11 +17,11 @@ import java.util.List;
 import java.util.StringJoiner;
 import java.util.function.Function;
 
-/** The subclass that runs a component's {@code @Tx} methods in a transaction, calls from inside the class included. */
-final class TxSubclass {
+/** The subclass that acts on a component's {@code @Tx}, {@code @Cached} and {@code @Forgets} methods, calls from inside the class included. */
+final class Subclass {
     static final String TX = Rows.PACKAGE + "Tx";
 
-    private TxSubclass() { }
+    private Subclass() { }
 
     /** The {@code @Tx} methods of a class and of what it inherits from, each once. */
     static List<ExecutableElement> methods(ProcessingEnvironment env, TypeElement type) {
@@ -35,9 +35,14 @@ final class TxSubclass {
     static void write(Graph graph, Node node, Function<TypeMirror, String> name) {
         ProcessingEnvironment env = graph.env;
         TypeElement type = node.typeElement;
-        String qualified = Entities.generatedName(env, type, "_Tx");
+        String qualified = Entities.generatedName(env, type, node.subclass());
         String simple = qualified.substring(qualified.lastIndexOf('.') + 1);
         StringBuilder out = new StringBuilder("public final class " + simple + " extends " + type.getQualifiedName() + " {\n");
+        if (node.cached.values().stream().anyMatch(c -> c.token() != null)) {
+            out.append("    private static final io.github.b077as.json.Json77 JSON = io.github.b077as.json.Json77.builder().build();\n");
+        }
+        for (Caching.Cached c : node.cached.values()) cache(graph, out, c, name);
+        if (!node.cached.isEmpty()) out.append('\n');
 
         StringJoiner parameters = new StringJoiner(", ", "(", ")");
         StringJoiner arguments = new StringJoiner(", ", "(", ")");
@@ -48,7 +53,10 @@ final class TxSubclass {
         out.append("    public ").append(simple).append(parameters).append(thrown(node.callable.getThrownTypes(), name))
                 .append(" {\n        super").append(arguments).append(";\n    }\n");
 
-        for (ExecutableElement m : node.transactional) {
+        java.util.Set<ExecutableElement> all = new java.util.LinkedHashSet<>(node.transactional);
+        node.cached.values().forEach(c -> all.add(c.method()));
+        all.addAll(node.forgetting.keySet());
+        for (ExecutableElement m : all) {
             ExecutableType as = (ExecutableType) env.getTypeUtils().asMemberOf((DeclaredType) type.asType(), m);
             StringJoiner declared = new StringJoiner(", ", "(", ")");
             StringJoiner passed = new StringJoiner(", ", "(", ")");
@@ -58,19 +66,59 @@ final class TxSubclass {
                 declared.add(parameter + " " + m.getParameters().get(i).getSimpleName());
                 passed.add(m.getParameters().get(i).getSimpleName());
             }
-            boolean readOnly = Annotations.value(Annotations.find(m, TX), "readOnly") == Boolean.TRUE;
             boolean nothing = as.getReturnType().getKind() == TypeKind.VOID;
+            Caching.Cached cached = node.cached.values().stream().filter(c -> c.method().equals(m)).findFirst().orElse(null);
+            String call = "super." + m.getSimpleName() + passed;
             out.append("\n    @Override ").append(m.getModifiers().contains(Modifier.PUBLIC) ? "public " : m.getModifiers().contains(Modifier.PROTECTED) ? "protected " : "")
                     .append(name.apply(as.getReturnType())).append(' ').append(m.getSimpleName()).append(declared).append(thrown(m.getThrownTypes(), name))
-                    .append(" {\n        ").append(nothing ? "" : "return ").append(Rows.PACKAGE).append("Transaction.call(").append(readOnly).append(limits(graph, m)).append(", () -> {\n            ")
-                    .append(nothing ? "" : "return ").append("super.").append(m.getSimpleName()).append(passed).append(";\n")
-                    .append(nothing ? "            return null;\n" : "").append("        });\n    }\n");
+                    .append(" {\n");
+            if (cached != null) {
+                String key = passed.toString();
+                out.append("        return ").append(cached.field()).append(".get(() -> ").append(call).append(key.equals("()") ? "" : ", " + key.substring(1, key.length() - 1)).append(");\n    }\n");
+                continue;
+            }
+            StringBuilder body = new StringBuilder();
+            if (node.transactional.contains(m)) {
+                boolean readOnly = Annotations.value(Annotations.find(m, TX), "readOnly") == Boolean.TRUE;
+                body.append("        ").append(nothing ? "" : "return ").append(Rows.PACKAGE).append("Transaction.call(").append(readOnly).append(limits(graph, m)).append(", () -> {\n            ")
+                        .append(nothing ? "" : "return ").append(call).append(";\n")
+                        .append(nothing ? "            return null;\n" : "").append("        });\n");
+            } else {
+                body.append("        ").append(nothing ? "" : "return ").append(call).append(";\n");
+            }
+            List<Caching.Forgotten> forgotten = node.forgetting.get(m);
+            if (forgotten == null) out.append(body);
+            else forgetting(out, body.toString(), forgotten);
+            out.append("    }\n");
         }
         out.append("}\n");
         Entities.source(env, qualified, out.toString(), type);
     }
 
     static String pool(ExecutableElement m) { return Annotations.value(Annotations.find(m, TX), "pool") instanceof String name ? name : ""; }
+
+    private static void cache(Graph graph, StringBuilder out, Caching.Cached c, Function<TypeMirror, String> name) {
+        String type = name.apply(c.returns());
+        var text = graph.env.getElementUtils();
+        String read = "(" + name.apply(c.kept()) + ") JSON.bind(JSON.parse(text), " + c.token() + ")";
+        if (c.optional()) read = "java.util.Optional.ofNullable(" + read + ")";
+        out.append("    private final io.github.b077as.summer.core.Cache<").append(type).append("> ").append(c.field()).append(" = io.github.b077as.summer.core.Caches.<").append(type)
+                .append(">of(").append(text.getConstantExpression(c.name())).append(", java.time.Duration.ofNanos(").append(c.nanos()).append("L), ").append(c.max()).append(", ")
+                .append(text.getConstantExpression(c.shape())).append(", ").append(c.problem() == null ? "null" : text.getConstantExpression(c.problem())).append(",\n            ")
+                .append(c.token() == null ? "null, null" : "JSON::write, text -> " + read).append(");\n");
+    }
+
+    /** What is in {@code body}, and then what is forgotten, whatever it ended with. */
+    private static void forgetting(StringBuilder out, String body, List<Caching.Forgotten> forgotten) {
+        out.append("        Throwable failed_ = null;\n        try {\n").append(body.indent(4)).append("        } catch (Throwable error_) {\n            failed_ = error_;\n            throw error_;\n")
+                .append("        } finally {\n            io.github.b077as.summer.core.Cache.forgetting(failed_, () -> {\n");
+        for (Caching.Forgotten f : forgotten) {
+            out.append("                ");
+            if (f.unless() != null) out.append("if (!(").append(f.unless()).append(")) ");
+            out.append(f.cached().field()).append(f.arguments() == null ? ".forgetAll()" : ".forget(" + f.arguments() + ")").append(";\n");
+        }
+        out.append("            });\n        }\n");
+    }
 
     private static String limits(Graph graph, ExecutableElement m) {
         String timeout = timeout(graph, m);

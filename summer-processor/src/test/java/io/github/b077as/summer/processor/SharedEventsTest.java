@@ -89,8 +89,17 @@ public class SharedEventsTest {
 
     private Compile talk() throws Exception { return compile(APP, POSTED, PLAIN, TALK).expectSuccess(); }
 
+    private Compile talk(String url) throws Exception { return compile(app(url), POSTED, PLAIN, TALK).expectSuccess(); }
+
+    /** For the events of an application that has both: {@code redis <prefix> <url of its database>}. */
+    private static String app(String url) { return url.startsWith("redis ") ? APP.replace("@Use(", "@Use({io.github.b077as.summer.redis.Redis.class, ").replace(".class)", ".class})") : APP; }
+
     /** An empty database of this kind, without a table of ours. */
     private String url(String kind) throws SQLException {
+        if (kind.equals("redis")) {
+            Assumptions.assumeTrue(TestDb.server(kind) != null, "no redis given");
+            return "redis test-e" + System.nanoTime() + ": " + url("h2");
+        }
         String url = switch (kind) {
             case "h2" -> "jdbc:h2:mem:s" + System.nanoTime() + ";DB_CLOSE_DELAY=-1";
             case "sqlite" -> "jdbc:sqlite:" + dir.resolve(System.nanoTime() + ".db");
@@ -109,7 +118,8 @@ public class SharedEventsTest {
 
     private Container server(Compile c, String url, String name, String... properties) throws Exception {
         HEARD.remove(name);
-        Summer.Builder app = c.app("t.MainWiring").property("db.url", url).property("events.store", "database").property("events.poll", "20ms").property("test.server", name);
+        Summer.Builder app = c.app("t.MainWiring").property("db.url", url.substring(url.lastIndexOf(' ') + 1)).property("events.store", "database").property("events.poll", "20ms").property("test.server", name);
+        if (url.startsWith("redis ")) app.property("events.store", "redis").property("redis.url", TestDb.server("redis")).property("redis.prefix", url.split(" ")[1]);
         for (int i = 0; i < properties.length; i += 2) app.property(properties[i], properties[i + 1]);
         return app.start();
     }
@@ -121,10 +131,10 @@ public class SharedEventsTest {
 
     private static String text(String room) { return room + "[1, 2]5"; }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb", "redis"})
     void everyServerHearsEachOnceAndInOrder(String kind) throws Exception {
         String url = url(kind);
-        Compile c = talk();
+        Compile c = talk(url);
         String odd = "caf\u00e9 \ud83d\ude00 \\ \" ' \n end ";
         try (Container a = server(c, url, "a")) {
             publish(a, "early");
@@ -157,12 +167,12 @@ public class SharedEventsTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb", "redis"})
     void inATransactionItHappensWithTheCommit(String kind) throws Exception {
         String url = url(kind);
         String texts = "@Component public class Texts { private final Db db; Texts(Db db) { this.db = db; }"
                 + " void add(String text) { db.sql(\"insert into shared_texts (text) values (:text)\").bind(\"text\", text).update(); } }";
-        Compile c = compile(APP, POSTED, PLAIN, TALK, "import io.github.b077as.summer.data.*; " + WORK, "import io.github.b077as.summer.data.*; " + texts).expectSuccess();
+        Compile c = compile(app(url), POSTED, PLAIN, TALK, "import io.github.b077as.summer.data.*; " + WORK, "import io.github.b077as.summer.data.*; " + texts).expectSuccess();
         try (Container a = server(c, url, "a"); Container _ = server(c, url, "b")) {
             @SuppressWarnings("unchecked") java.util.function.Function<String, String> work = a.get(java.util.function.Function.class);
             assertThrows(IllegalStateException.class, () -> work.apply("undo"));
@@ -206,21 +216,28 @@ public class SharedEventsTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite"})
+    private interface Foreign {
+        void insert(String sender, long number, String name, String data) throws Exception;
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "redis"})
     void whatCannotBeHandledDoesNotStopTheNext(String kind) throws Exception {
         String url = url(kind);
-        Compile c = talk();
+        Compile c = talk(url);
         try (Container a = server(c, url, "a"); Container _ = server(c, url, "b")) {
             publish(a, "bad b");
             assertEquals(text("bad b"), next("a"), "the failure of another server is not ours");
-            try (Connection by = DriverManager.getConnection(url)) {
-                insert(by, "x", 1, "t.Posted", "{\"room\":");
-                insert(by, "x", 2, "java.lang.Runtime", "{}");
-                insert(by, "x", 3, "t.Posted", "[".repeat(60_000));
-                insert(by, "x", 4, "t.Plain", "{\"text\":\"not shared\"}");
-                insert(by, "x", 5, "summer.users", "?");
-                insert(by, "x", 6, "t.Posted", "{\"room\":\"new\",\"numbers\":[1,2],\"at\":\"1970-01-01T00:00:00.005Z\",\"since version 2\":true}");
-                insert(by, "x", 6, "t.Posted", "{\"room\":\"twice\",\"numbers\":[],\"at\":\"1970-01-01T00:00:00.005Z\"}");
+            try (Connection by = DriverManager.getConnection(url.substring(url.lastIndexOf(' ') + 1))) {
+                Foreign f = !kind.equals("redis") ? (sender, number, name, data) -> insert(by, sender, number, name, data)
+                        : (sender, number, name, data) -> a.get(io.github.b077as.summer.redis.Redis.class).run("XADD", url.split(" ")[1] + "summer:events", "*",
+                                "s", sender, "n", number, "e", name, "d", data);
+                f.insert("x", 1, "t.Posted", "{\"room\":");
+                f.insert("x", 2, "java.lang.Runtime", "{}");
+                f.insert("x", 3, "t.Posted", "[".repeat(60_000));
+                f.insert("x", 4, "t.Plain", "{\"text\":\"not shared\"}");
+                f.insert("x", 5, "summer.users", "?");
+                f.insert("x", 6, "t.Posted", "{\"room\":\"new\",\"numbers\":[1,2],\"at\":\"1970-01-01T00:00:00.005Z\",\"since version 2\":true}");
+                f.insert("x", 6, "t.Posted", "{\"room\":\"twice\",\"numbers\":[],\"at\":\"1970-01-01T00:00:00.005Z\"}");
             }
             publish(a, "good");
             assertEquals(text("new"), next("b"), "a field it does not know is no reason");
@@ -240,10 +257,30 @@ public class SharedEventsTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb"})
+    /** The connection that waits for events is another one than that for everything else. */
+    @Test void redisCanBeAwayForAWhile() throws Exception {
+        String url = url("redis");
+        Compile c = talk(url);
+        try (Container a = server(c, url, "a", "redis.timeout", "500ms"); Container _ = server(c, url, "b", "redis.timeout", "500ms")) {
+            publish(a, "before");
+            assertEquals(text("before"), next("b"));
+            var redis = a.get(io.github.b077as.summer.redis.Redis.class);
+            for (int i = 0; i < 5; i++) {
+                redis.run("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes");
+                publish(a, "k" + i);
+                assertEquals(text("k" + i), next("b"));
+            }
+            redis.run("DEL", url.split(" ")[1] + "summer:events");
+            publish(a, "after");
+            assertEquals(text("after"), next("b"), "though the stream is a new one");
+            assertNull(of("b").poll(200, TimeUnit.MILLISECONDS), "each once");
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"h2", "sqlite", "postgres", "mysql", "mariadb", "redis"})
     void theLastOnesAreSentBeforeItCloses(String kind) throws Exception {
         String url = url(kind);
-        Compile c = talk();
+        Compile c = talk(url);
         try (Container _ = server(c, url, "b")) {
             try (Container a = server(c, url, "a")) {
                 for (int i = 0; i < 1000; i++) publish(a, "l" + i);
@@ -279,7 +316,7 @@ public class SharedEventsTest {
             publish(a, "x");
             assertEquals(text("x"), of("a").poll());
         }
-        for (var wrong : Map.of("database", "add Database.class", "blog", "nor the name").entrySet()) {
+        for (var wrong : Map.of("database", "add Database.class", "blog", "nor the name", "redis", "add Redis.class").entrySet()) {
             var e = assertThrows(RuntimeException.class, () -> c.app("t.MainWiring").property("test.server", "a").property("events.store", wrong.getKey()).start());
             assertTrue(e.getMessage().contains(wrong.getValue()), e.getMessage());
         }
@@ -342,9 +379,12 @@ public class SharedEventsTest {
     private static final String WEB = "import io.github.b077as.summer.web.*; import io.github.b077as.summer.stomp.*; import io.github.b077as.summer.starter.ServerModule; "
             + "import io.github.b077as.summer.data.Database; ";
 
-    @Test void clientsOfEveryServerGetTheMessage() throws Exception {
-        String url = url("h2");
-        Compile c = compile(WEB + "@App @Use({ServerModule.class, Database.class, Stomp.class}) public class Main { }",
+    private static final String REDIS = "io.github.b077as.summer.redis.Redis.class, ";
+
+    @ParameterizedTest @ValueSource(strings = {"h2", "redis"})
+    void clientsOfEveryServerGetTheMessage(String kind) throws Exception {
+        String url = url(kind);
+        Compile c = compile(WEB + "@App @Use({" + (kind.equals("redis") ? REDIS : "") + "ServerModule.class, Database.class, Stomp.class}) public class Main { }",
                 "@Shared public record Said(String text) { }",
                 WEB + "import io.github.b077as.summer.http.WebSocket; @Socket(\"/ws\") public class Chat extends JsonSocket<Integer> { private final Events events; private final Stomp stomp;"
                         + " Chat(Events events, Stomp stomp) { this.events = events; this.stomp = stomp; }"
@@ -385,10 +425,11 @@ public class SharedEventsTest {
         assertTrue(e.getMessage().contains("needs events.store=database"), e.getMessage());
     }
 
-    @Test void aLogoutClosesTheSocketsOnEveryServer() throws Exception {
-        String url = url("h2");
+    @ParameterizedTest @ValueSource(strings = {"h2", "redis"})
+    void aLogoutClosesTheSocketsOnEveryServer(String kind) throws Exception {
+        String url = url(kind);
         String secured = "import io.github.b077as.summer.security.*; import io.github.b077as.summer.http.SocketHandler; " + WEB;
-        Compile c = compile(secured + "@App @Use({ServerModule.class, Database.class, FormLogin.class}) public class Main { }",
+        Compile c = compile(secured + "@App @Use({" + (kind.equals("redis") ? REDIS : "") + "ServerModule.class, Database.class, FormLogin.class}) public class Main { }",
                 secured + "public record Account(String id, String passwordHash) implements User { }",
                 secured + "@Component public class Accounts implements UserStore { private final String hash = Passwords.hash(\"secret\");"
                         + " public Optional<Account> byId(String id) { return Optional.of(new Account(id, hash)); }"
@@ -396,7 +437,7 @@ public class SharedEventsTest {
                 secured + "@Component public class Ban implements java.util.function.Consumer<String> { private final Users users; Ban(Users users) { this.users = users; }"
                         + " public void accept(String who) { if (who.equals(\"*\")) users.logoutEveryone(); else users.logoutAll(who); } }",
                 secured + "@Socket(\"/ws\") public class Ws implements SocketHandler { }").expectSuccess();
-        String[] settings = {"server.port", "0", "security.store", "database", "security.cookie.secure", "false"};
+        String[] settings = {"server.port", "0", "security.store", kind.equals("redis") ? "redis" : "database", "security.cookie.secure", "false"};
         try (Container a = server(c, url, "a", settings); Container b = server(c, url, "b", settings)) {
             Client ann = new Client(b, "/ws", login(a, "ann"));
             Client bob = new Client(b, "/ws", login(a, "bob"));

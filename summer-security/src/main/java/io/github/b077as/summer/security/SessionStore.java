@@ -4,7 +4,7 @@ import java.util.Map;
 
 /**
  * Where sessions live. The default keeps them in memory: a restart logs everyone out, and a second instance does not know
- * them. {@code security.store=database} keeps them in a database that all instances share, or implement this yourself. A key is the hash
+ * them. {@code security.store=database} or {@code redis} keeps them where all instances share them, or implement this yourself. A key is the hash
  * of a cookie, so what is stored opens nothing.
  */
 public interface SessionStore {

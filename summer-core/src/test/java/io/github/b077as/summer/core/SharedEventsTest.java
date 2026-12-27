@@ -74,7 +74,7 @@ class SharedEventsTest {
     }
 
     private static SharedEvents server(Source source, long keepMillis, long staleMillis) {
-        return new SharedEvents(source, Duration.ofMillis(10), true, keepMillis * MILLI, 50 * MILLI, staleMillis * MILLI);
+        return new DatabaseEvents(source, Duration.ofMillis(10), true, keepMillis * MILLI, 50 * MILLI, staleMillis * MILLI);
     }
 
     private static LinkedBlockingQueue<String> hear(SharedEvents server) {

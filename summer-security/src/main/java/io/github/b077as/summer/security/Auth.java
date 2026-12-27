@@ -1,5 +1,6 @@
 package io.github.b077as.summer.security;
 
+import io.github.b077as.summer.core.Caches;
 import io.github.b077as.summer.core.Task;
 import io.github.b077as.summer.web.Forbidden;
 import io.github.b077as.summer.web.Unauthorized;
@@ -20,7 +21,10 @@ public final class Auth {
     private Auth() { }
 
     /** Null when nobody is logged in. */
-    public static User userOrNull() { return CURRENT.isBound() ? CURRENT.get().user() : null; }
+    public static User userOrNull() {
+        Caches.refuse("Auth was asked who is calling");
+        return CURRENT.isBound() ? CURRENT.get().user() : null;
+    }
 
     /** Throws {@link Unauthorized} when nobody is logged in. */
     public static User user() {

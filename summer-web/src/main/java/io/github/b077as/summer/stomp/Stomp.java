@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * publishes to, and send to the destinations that have a {@link Topic} method. To use another path or to allow other web
  * origins, extend it: {@code @Socket("/ws") public class Ws extends Stomp}.
  * <p>
- * With {@code stomp.shared=true} and {@code events.store=database}, what is sent reaches the clients of the application's other servers too.
+ * With {@code stomp.shared=true} and {@code events.store=database} or {@code redis}, what is sent reaches the clients of the application's other servers too.
  * <p>
  * Transactions, acknowledgements and STOMP heartbeats are not offered; the WebSocket's own pings keep connections honest.
  */
@@ -84,7 +84,7 @@ public class Stomp implements SocketHandler {
         if (shared.equals("false")) return false;
         if (!shared.equals("true")) throw new ConfigException(List.of("stomp.shared: true or false"));
         if (settings.get("events.store", "memory").strip().equals("memory")) {
-            throw new ConfigException(List.of("stomp.shared=true needs events.store=database, which carries the messages to the other servers"));
+            throw new ConfigException(List.of("stomp.shared=true needs events.store=database or redis, which carries the messages to the other servers"));
         }
         return true;
     }

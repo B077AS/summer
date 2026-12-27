@@ -27,7 +27,7 @@ Kubernetes. A restart does not bring back a database, so this one does not ask t
 
 ## Health checks
 
-The database of `summer-data` is checked by itself. For anything else that you cannot work without, write a component:
+The database of `summer-data` and [Redis](../data/redis.md) are checked by themselves. For anything else that you cannot work without, write a component:
 
 ```java PaymentsCheck.java
 @Component
@@ -85,8 +85,13 @@ What is there without a line of code:
 | `db_pool_in_use`, `db_pool_size`, `db_pool_waiting` | the connections to the database, and who waits for one |
 | `db_pool_timeouts_total` | who waited in vain. Above 0, the pool is too small or a query too slow |
 | `job_duration_seconds` | runs of your jobs: which one, whether it went well, how long it took |
+| `cache_hits_total`, `cache_shared_hits_total`, `cache_loads_total` | calls of `@Cached` methods that were answered from memory, from Redis, and by running the method |
+| `cache_size` | results in memory |
+| `redis_seconds` | commands to Redis: how many, and how long they took |
+| `redis_failures_total` | commands without an answer: Redis was away or too slow |
+| `redis_connections_total`, `redis_waiting` | how often the connection was opened, and commands that wait for their answer now |
 | `shared_events_sent_total`, `shared_events_received_total` | `@Shared` events for other servers, and from them |
-| `shared_events_dropped_total` | events that did not reach the others, because the database did not answer or did not keep up |
+| `shared_events_dropped_total` | events that did not reach the others, because the database or Redis did not answer or did not keep up |
 | `shared_events_waiting` | events not written yet |
 | `jobs_running` | jobs at work now |
 | `health_check_up` | 1 or 0 for each check |

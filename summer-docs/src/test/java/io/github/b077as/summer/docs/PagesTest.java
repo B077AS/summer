@@ -43,7 +43,7 @@ class PagesTest {
     private static final Pattern HEADING = Pattern.compile("(?m)^#{1,6} +(.+?) *$");
     private static final Pattern LINK = Pattern.compile("\\[[^\\]]*]\\(([^)\\s]+)\\)");
     private static final Pattern IMPORT = Pattern.compile("(?m)^import [^\\n]+\\n");
-    private static final String IMPORTS = Stream.of("core", "web", "stomp", "http", "data", "security", "scheduler", "pages", "mail", "client", "openapi", "starter", "test")
+    private static final String IMPORTS = Stream.of("core", "web", "stomp", "http", "data", "redis", "security", "scheduler", "pages", "mail", "client", "openapi", "starter", "test")
             .map(p -> "import io.github.b077as.summer." + p + ".*;").reduce("", String::concat)
             + "import java.util.*;import java.io.*;import java.math.*;import java.nio.file.*;import java.time.*;import java.util.concurrent.*;import java.util.concurrent.atomic.*;import lombok.*;import lombok.extern.slf4j.*;"
             + "import org.junit.jupiter.api.Test;import static org.junit.jupiter.api.Assertions.*;"

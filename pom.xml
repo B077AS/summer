@@ -44,6 +44,7 @@
         <module>summer-monitor</module>
         <module>summer-pages</module>
         <module>summer-data</module>
+        <module>summer-redis</module>
         <module>summer-client</module>
         <module>summer-core</module>
         <module>summer-scheduler</module>

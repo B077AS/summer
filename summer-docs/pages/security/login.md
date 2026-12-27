@@ -273,6 +273,8 @@ Sessions are in memory. After a restart, everybody has to log in again, and a se
 security.store=database
 ```
 
+With [Redis](../data/redis.md) it can be `security.store=redis`.
+
 ## What is taken care of
 
 - **Guessing passwords.** After 5 wrong ones in 15 minutes from one address, there is a pause.

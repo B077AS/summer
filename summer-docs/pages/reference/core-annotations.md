@@ -266,17 +266,70 @@ public class Prices {
 }
 ```
 
-It needs [`events.store=database`](settings.md#events). Without it, the event stays on this server.
+It needs [`events.store=database`](settings.md#events) or `redis`. Without it, the event stays on this server.
 
 - **The other servers get a copy**, made from JSON. A field with `@JsonIgnore` is missing in it.
 - **In a transaction** (`@Tx`) it happens once that has committed, here too. If it is rolled back, it never happened.
 - **A listener runs on each server.** What may happen only once, such as sending a mail, does not belong there: do it where you publish, or in a [job](../jobs/jobs.md).
 - **Do not publish a shared event from a listener of another one.** Every server would, and all would get it several times. The log warns you.
-- **An event comes at most once.** A server that is down, or a database that does not answer for longer than a minute, misses it.
+- **An event comes at most once.** A server that is down misses it. So do the others if the database or Redis does not answer for longer than a minute.
 - **The events of one server arrive in their order**, one after the other. A listener that takes long holds up the next one: give it `async = true` if the order does not matter.
 - **It is small:** at most 65,536 characters of JSON. Share the id of a large thing, not the thing.
 
 It does not compile on an interface, an abstract or a generic class, or if no `@On` method takes the event.
+
+## `@Cached`
+
+Keeps what a method returns, and gives it to the next caller with the same arguments. The guide: [Caching](../data/caching.md).
+
+**Goes on:** a method of a component that returns something.
+
+| Value | Type | Default | Meaning |
+|---|---|---|---|
+| `value` | a time, such as `30s`, `10m`, `1d` | required | how long it is good for, up to ten years |
+| `max` | number | `10000` | for how many different arguments, in the memory of each server |
+
+```java Rates.java
+@Component
+public class Rates {
+
+    @Cached("1h")
+    public double rate(String currency) {
+        // imagine that this asks a slow service
+        return currency.equals("EUR") ? 1 : 1.1;
+    }
+
+    @Forgets(value = "rate", all = true)
+    public void reload() {
+    }
+}
+```
+
+- **All callers get the same object.** Return a record or a list that nobody changes.
+- **Nothing is kept** of an exception, of `null` and of an empty `Optional`.
+- **In a `@Tx` that can write**, the method always runs.
+- **Parameters** are texts, numbers, booleans, enums, UUIDs, dates, and lists of these.
+- `Auth.user()`, and all else that depends on who is asking, throws in it.
+
+It does not compile on a `private`, `static`, `final` or generic method, in a `final` class or a record, together with `@Tx` or `@Forgets`, or if two such methods of a class have the same name.
+
+[`cache.store`](settings.md#cache) says where it is kept.
+
+## `@Forgets`
+
+After this method, what `@Cached` methods of the same class returned is loaded again. In a transaction: once it has committed.
+
+**Goes on:** a method of a component. It can be there several times.
+
+| Value | Type | Default | Meaning |
+|---|---|---|---|
+| `value` | texts | required | the names of the `@Cached` methods |
+| `all` | boolean | `false` | forgets all their results, not only the one for the arguments |
+
+Each parameter of the `@Cached` method is looked for by its name among those of this one, and then inside them. For `product(long id)`, both `rename(long id, ...)` and `save(Product product)` say
+which `id`.
+
+It forgets after an exception too: something may have changed before it. It does not compile if there is no such method, or if the arguments cannot be found.
 
 ## `@Config`
 

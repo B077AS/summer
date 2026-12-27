@@ -92,9 +92,10 @@ final class Graph {
         for (TypeElement t : all) declare(t);
         applyMissing();
         databases();
+        redisServers();
         router();   // before resolving: something may ask for the Handler it provides
         jobs();     // last: its node starts after every component has, and stops first
-        for (Node b : List.copyOf(components)) if (b.database == null) resolve(b);
+        for (Node b : List.copyOf(components)) if (b.database == null && b.redis == null) resolve(b);
         if (!failed) sort();
     }
 
@@ -228,6 +229,7 @@ final class Graph {
         conditions(t, b);
         lifecycle(b, t);
         transactional(b, t);
+        Caching.find(this, b, t);
         components.add(b);
         return b;
     }
@@ -236,7 +238,7 @@ final class Graph {
     final Map<String, String> pools = new LinkedHashMap<>();
 
     private void transactional(Node b, TypeElement t) {
-        List<ExecutableElement> methods = TxSubclass.methods(env, t);
+        List<ExecutableElement> methods = Subclass.methods(env, t);
         if (methods.isEmpty()) return;
         if (t.getKind() != ElementKind.CLASS || t.getModifiers().contains(Modifier.FINAL)) {
             error(t, "a class with @Tx methods cannot be final or a record: a subclass runs them in a transaction");
@@ -253,7 +255,7 @@ final class Graph {
             if (m.getThrownTypes().stream().anyMatch(x -> x.toString().equals("java.lang.Throwable"))) error(m, "a @Tx method cannot throw Throwable");
         }
         for (ExecutableElement m : methods) {
-            String pool = TxSubclass.pool(m);
+            String pool = Subclass.pool(m);
             if (!pool.isEmpty()) pools.putIfAbsent(pool, t.getQualifiedName() + "." + m.getSimpleName() + ", @Tx(pool)");
         }
         b.transactional.addAll(methods);
@@ -334,8 +336,11 @@ final class Graph {
         if (self != null) b.conditions.addAll(self.conditions);
         else conditions(module, b);
         lifecycle(b, type);
-        if (!TxSubclass.methods(env, type).isEmpty()) {
+        if (!Subclass.methods(env, type).isEmpty()) {
             error(m, "@Tx on " + type.getSimpleName() + " needs it to be a @Component: what a @Provide method returns cannot be intercepted");
+        }
+        if (Caching.used(env, type)) {
+            error(m, "@Cached and @Forgets on " + type.getSimpleName() + " need it to be a @Component: what a @Provide method returns cannot be intercepted");
         }
         components.add(b);
     }
@@ -575,25 +580,60 @@ final class Graph {
     }
 
     private Node database(TypeElement type, String database, String name, Node pool) {
+        Node b = further(type, name, "db", database, pool);
+        b.database = database;
+        return b;
+    }
+
+    private static final String REDIS = "io.github.b077as.summer.redis.";
+
+    /** {@code @RedisServers}: one more {@code Redis} for each name, set up by {@code redis.<name>.*}. */
+    private void redisServers() {
+        AnnotationMirror declared = Annotations.find(app, REDIS + "RedisServers");
+        if (declared == null) return;
+        TypeElement redis = elements.getTypeElement(REDIS + "Redis");
+        if (candidates(redis.asType()).size() != 1) {
+            error(app, "@RedisServers adds to the main Redis: add @Use(Redis.class)");
+            return;
+        }
+        Set<String> names = new LinkedHashSet<>();
+        for (String name : Annotations.strings(declared, "value")) {
+            if (!name.matches("[a-z][a-z0-9]*") || Set.of("url", "user", "password", "timeout", "prefix", "redis", "memory", "database", "main").contains(name)) {
+                error(app, "@RedisServers: \"" + name + "\" is not a name for a server: lower case letters and digits, and not a redis.* property, memory or database");
+            } else if (databaseNames.contains(name)) {
+                error(app, "@RedisServers: \"" + name + "\" is one of @Databases already, and a setting such as security.store has to tell them apart");
+            } else if (!names.add(name)) {
+                error(app, "@RedisServers names " + name + " twice");
+            } else {
+                further(redis, name + "Redis", "redis", name, null).redis = name;
+            }
+        }
+    }
+
+    /**
+     * One more of what a module has one of, set up by {@code <settings>.<which>.*}.
+     *
+     * @param needs what it is given where it does not ask for a setting
+     */
+    private Node further(TypeElement type, String name, String settings, String which, Node needs) {
         Node b = new Node();
         b.kind = Node.Kind.COMPONENT;
         b.element = app;
         b.typeElement = type;
         b.type = type.asType();
         b.name = name;
-        b.database = database;
         b.callable = constructor(type);
         for (VariableElement p : b.callable.getParameters()) {
             Config config = p.getAnnotation(Config.class);
             Node.Dep d;
             if (config == null) {
                 d = new Node.Dep(Node.Need.INSTANCE, p.asType(), p);
-                d.resolved.add(pool);
+                d.resolved.add(needs);
             } else {
                 Default otherwise = p.getAnnotation(Default.class);
-                String fallback = otherwise == null ? null : otherwise.value().replaceFirst("^db/", "db/" + database + "/");
+                String fallback = otherwise == null ? null : otherwise.value().replaceFirst("^db/", "db/" + which + "/");
                 d = new Node.Dep(Node.Need.VALUE, p.asType(), p);
-                d.value = new Node.Value(config.value().replaceFirst("^db\\.", "db." + database + "."), p.asType(), fallback, p);
+                d.value = new Node.Value(config.value().replaceFirst("^" + settings + "\\.", settings + "." + which + "."), p.asType(), fallback, p);
                 values.add(d.value);
             }
             b.deps.add(d);
@@ -613,6 +653,16 @@ final class Graph {
         if (ofSummer(consumer) || Set.of("db", "database", "pool", "dataSource", "source").contains(name)) {
             return new ArrayList<>(found.stream().filter(x -> x.database == null).toList());
         }
+        return found;
+    }
+
+    /** The one of several Redis servers a parameter means, in the same way. */
+    private List<Node> whichRedis(List<Node> found, Node consumer, VariableElement p) {
+        if (found.stream().noneMatch(x -> x.redis != null)) return found;
+        String name = p.getSimpleName().toString();
+        List<Node> named = found.stream().filter(x -> x.redis != null && (name.equals(x.redis) || name.equals(x.redis + "Redis"))).toList();
+        if (!named.isEmpty()) return new ArrayList<>(named);
+        if (ofSummer(consumer) || name.equals("redis")) return new ArrayList<>(found.stream().filter(x -> x.redis == null).toList());
         return found;
     }
 
@@ -978,7 +1028,7 @@ final class Graph {
                 }
             }
         }
-        if (need != Node.Need.LIST) direct = whichDatabase(direct, consumer, p);
+        if (need != Node.Need.LIST) direct = whichRedis(whichDatabase(direct, consumer, p), consumer, p);
         Node.Dep d = new Node.Dep(need, target, p);
         String who = consumer.describe() + "(" + simple(want) + " " + p.getSimpleName() + ")";
 

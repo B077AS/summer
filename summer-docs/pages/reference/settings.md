@@ -204,6 +204,30 @@ With [Jackson or Gson](../web/json.md#jackson) these have no effect.
 
 For each of the [`@Databases`](data-annotations.md#databases) the same names have its name in the middle: `db.blog.url`, `db.blog.pool.size`.
 
+## Redis
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `redis.url` | required | where it is: `redis://localhost:6379`, or `rediss://` with encryption. A number after it, such as `/2`, is the database in it |
+| `redis.user` | none | the user, if there is another one than `default` |
+| `redis.password` | none | the password |
+| `redis.timeout` | `2s` | how long to wait for an answer, and for a connection |
+| `redis.prefix` | none | stands before every key, so that several applications can share one Redis |
+| `redis.max-value` | `1MB` | how large one value may be, from `256KB` to `64MB` |
+| `redis.trust-certificates` | none | a PEM file with the certificates to trust, if it is not one that everybody knows |
+| `redis.allow-plaintext` | `false` | `true`: send the password to another machine without encryption |
+
+For each of the [`@RedisServers`](redis-annotations.md#redisservers) the same names have its name in the middle: `redis.cache.url`, `redis.cache.password`.
+
+## Cache
+
+For [`@Cached`](core-annotations.md#cached).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `cache.store` | `memory` | where results are kept. `memory`: on each server by itself. `redis`: shared by all, with a copy on each. Or the name of one of the `@RedisServers` |
+| `cache.enabled` | `true` | `false`: nothing is kept, and the methods always run |
+
 ## Scheduler
 
 | Setting | Default | Meaning |
@@ -237,8 +261,8 @@ For events that are [`@Shared`](core-annotations.md#shared).
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `events.store` | `memory` | who hears them. `memory`: only this server. `database`: all servers with the same database. Or the name of one of the `@Databases` |
-| `events.poll` | `250ms` | how often to look for those of other servers. PostgreSQL says by itself when there is one, on a connection of its own, and is asked every 5 seconds only to be sure |
+| `events.store` | `memory` | who hears them. `memory`: only this server. `database` or `redis`: all servers with the same one. Or the name of one of the `@Databases` or `@RedisServers` |
+| `events.poll` | `250ms` | how often to look for those of other servers in the database. PostgreSQL says by itself when there is one, on a connection of its own, and is asked every 5 seconds only to be sure. Redis says it too, and is not asked |
 | `events.jdbc.create-tables` | `true` | make the table `summer_events` when it is not there |
 | `stomp.shared` | `false` | `true`: what `stomp.send` sends reaches the clients of all servers. Needs `events.store` |
 
@@ -247,7 +271,7 @@ For events that are [`@Shared`](core-annotations.md#shared).
 | Setting | Default | Meaning |
 |---|---|---|
 | `security.default` | `login` | what a route needs that says nothing. `login`: a login. `public`: nothing |
-| `security.store` | `memory` | where sessions, refresh tokens, wrong logins and limits are kept. `memory`: gone after a restart. `database`: kept, and shared by several servers. Or the name of one of the `@Databases` |
+| `security.store` | `memory` | where sessions, refresh tokens, wrong logins, password resets and limits are kept. `memory`: gone after a restart. `database` or `redis`: kept, and shared by several servers. Or the name of one of the `@Databases` or `@RedisServers`. Second factors are in the database with `redis` too |
 | `security.jdbc.create-tables` | `true` | make the `summer_*` tables when they are not there |
 | `security.require-https` | `true` | take passwords, keys and cookies only over HTTPS. `localhost` works without |
 | `security.trusted-origins` | none | other sites whose forms and scripts may act for a logged-in user |

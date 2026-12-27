@@ -1,8 +1,11 @@
 package io.github.b077as.summer.processor;
 
 import io.github.b077as.summer.core.App;
+import io.github.b077as.summer.core.Cached;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
+import io.github.b077as.summer.core.Forgets;
+import io.github.b077as.summer.core.ForgetsEach;
 import io.github.b077as.summer.core.On;
 import io.github.b077as.summer.core.Provide;
 import io.github.b077as.summer.core.Shared;
@@ -154,7 +157,7 @@ public final class SummerProcessor extends AbstractProcessor {
         for (TypeElement table : graph.repositories.tables) graph.entities.write(graph.entities.of(table, table));
         for (TypeElement row : graph.repositories.rows) if (!Annotations.has(row, Rows.ROW)) Rows.compile(processingEnv, row);
         for (Node node : graph.ordered) {
-            if (!node.transactional.isEmpty()) TxSubclass.write(graph, node, writer::type);
+            if (node.hasSubclass()) Subclass.write(graph, node, writer::type);
         }
         try {
             Set<TypeElement> from = new LinkedHashSet<>(sorted);
@@ -329,7 +332,20 @@ public final class SummerProcessor extends AbstractProcessor {
                 }
             }
         }
-        TypeElement tx = typeNamed(TxSubclass.TX);
+        for (Class<? extends Annotation> annotation : List.of(Cached.class, Forgets.class, ForgetsEach.class)) {
+            Class<? extends Annotation> caching = annotation == ForgetsEach.class ? Forgets.class : annotation;
+            for (Element e : round.getElementsAnnotatedWith(annotation)) {
+                if (!(e.getEnclosingElement() instanceof TypeElement owner)) continue;
+                if (e.getModifiers().contains(Modifier.ABSTRACT)) {
+                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "nothing would act on @" + caching.getSimpleName()
+                            + " here: write it on the component's method that implements this one", e);
+                } else if (owner.getKind() != ElementKind.INTERFACE && !owner.getModifiers().contains(Modifier.ABSTRACT) && !intercepted(owner)) {
+                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "nothing would act on @" + caching.getSimpleName() + " here: "
+                            + owner.getSimpleName() + " is not a @Component", e);
+                }
+            }
+        }
+        TypeElement tx = typeNamed(Subclass.TX);
         if (tx == null) return;
         for (Element e : round.getElementsAnnotatedWith(tx)) {
             if (!(e.getEnclosingElement() instanceof TypeElement owner)) continue;

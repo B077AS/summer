@@ -8,6 +8,7 @@ import io.github.b077as.summer.data.Database;
 import io.github.b077as.summer.mail.Mail;
 import io.github.b077as.summer.mail.Mailer;
 import io.github.b077as.summer.monitor.Monitor;
+import io.github.b077as.summer.redis.Redis;
 import io.github.b077as.summer.scheduler.Scheduler;
 import io.github.b077as.summer.security.FormLogin;
 import io.github.b077as.summer.security.Passwords;
@@ -36,10 +37,11 @@ import javax.sql.DataSource;
 /**
  * What the sample does not use, in one application that calls itself and says what failed: security, TLS, HTTP/2, the
  * scheduler, the HTTP client, mail and file logging. {@code .github/native/check.sh} builds it natively, where a missing
- * reflection or resource hint shows up only when it is used. Arguments: a PKCS12 keystore for localhost, its password.
+ * reflection or resource hint shows up only when it is used. Arguments: a PKCS12 keystore for localhost, its password, the address of
+ * a Redis.
  */
 @App
-@Use({ServerModule.class, Database.class, FormLogin.class, TokenLogin.class, Scheduler.class, Mailer.class, Monitor.class})
+@Use({ServerModule.class, Database.class, FormLogin.class, TokenLogin.class, Scheduler.class, Mailer.class, Monitor.class, Redis.class})
 public class Main {
     static final String PASSWORD = "correct horse battery";
     private static int failures;
@@ -60,7 +62,7 @@ public class Main {
                 .property("server.tls.keystore", args[0]).property("server.tls.keystore-password", args[1])
                 .property("db.url", "jdbc:h2:mem:check;DB_CLOSE_DELAY=-1").property("db.schema", "apply")
                 .property("security.store", "database").property("scheduler.store", "database")
-                .property("events.store", "database")
+                .property("events.store", "database").property("cache.store", "redis").property("redis.url", args[2])
                 .property("security.jwt.secret", Base64.getEncoder().encodeToString(new byte[48]))
                 .property("mail.folder", mail.toString()).property("mail.from", "Check <check@example.com>")
                 .property("mail.dkim.domain", "example.com").property("mail.dkim.selector", "s1").property("mail.dkim.key", "dkim.pem")
@@ -161,6 +163,22 @@ public class Main {
             }
             for (int i = 0; i < 100 && !work.moves.contains("there 2"); i++) Thread.sleep(50);
             expect(work.moves.equals(Set.of("here 2", "there 2")), work.moves);
+        });
+        check("values in Redis", () -> {
+            var baskets = app.get(Baskets.class);
+            baskets.add("ann", "tea");
+            var basket = baskets.add("ann", "milk");
+            expect(basket.items().toString().equals("[Line[name=tea, count=1], Line[name=milk, count=1]]"), basket);
+        });
+        check("what a method returned, shared through Redis", () -> {
+            var baskets = app.get(Baskets.class);
+            var first = baskets.offer(1);
+            // a server whose connection ended drops its own copies and reads those of Redis
+            try (var other = Redis.at(app.settings().get("redis.url", ""))) {
+                other.run("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes");
+            }
+            for (int i = 0; i < 100 && baskets.offer(1) == first; i++) Thread.sleep(20);
+            expect(baskets.offer(1) != first && baskets.offer(1).equals(first) && baskets.loaded.get() == 1, baskets.offer(1) + " " + baskets.loaded.get());
         });
         check("the HTTP client", () -> {
             try (var client = io.github.b077as.summer.client.Http.to("https://localhost:8443").trust(trusted)
