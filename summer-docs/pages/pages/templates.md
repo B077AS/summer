@@ -155,7 +155,7 @@ To repeat or decide without an element of its own, use `<block>`, which is not i
 | `sm-match`, `sm-case` | one of several |
 | `sm-show` | the element is there but hidden when the condition is false. Not for secrets |
 | `sm-class.name` | adds the class `name` when the condition is true |
-| `sm-fragment` | a part that can be sent [alone](page-forms.md#change-a-part-of-the-page) |
+| `sm-fragment` | a part that can be sent [alone](htmx.md#how-summer-finds-the-part), for htmx |
 | `sm-modal`, `sm-close` | open a link [in a window](page-forms.md#a-window-over-the-page) over the page, and close it |
 | `sm-slot` | which place of a component this goes to |
 

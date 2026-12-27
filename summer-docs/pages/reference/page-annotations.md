@@ -5,7 +5,7 @@ position: 960
 description: The two annotations of summer-pages, for a page and for what every page may show.
 ---
 
-These are in `summer-pages`. Switch it on with `@Use(Pages.class)`. The guides: [HTML pages](../pages/templates.md), [Forms in pages](../pages/page-forms.md).
+These are in `summer-pages`. Switch it on with `@Use(Pages.class)`. The guides: [HTML pages](../pages/templates.md), [Forms in pages](../pages/page-forms.md), [htmx](../pages/htmx.md).
 
 ## `@View`
 

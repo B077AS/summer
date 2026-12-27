@@ -2,7 +2,7 @@
 title: Forms in pages
 group: Pages
 position: 210
-description: Check what a visitor typed, show mistakes next to the fields, say "Saved" once, and change parts of a page.
+description: Check what a visitor typed, show mistakes next to the fields, say "Saved" once, and open a form in a window.
 ---
 
 ## A form with checks
@@ -103,53 +103,17 @@ A route that always redirects can return it. One that otherwise shows a page thr
 
 ## Change a part of the page
 
-With [htmx](https://htmx.org), a click changes a part of the page and leaves the rest. It is included:
+With [htmx](htmx.md), a form changes a part of the page and leaves the rest. Mark the part with `sm-fragment` and an `id`, and name it as the target:
 
 ```html
-<script src="/summer/htmx.js" defer></script>
-<script src="/summer/pages.js" defer></script>
-```
-
-Mark the part with `sm-fragment` and an `id`:
-
-```java CounterPage.java
-@View("counter")
-@Getter
-@Setter
-public class CounterPage {
-    private int count;
-}
-```
-
-```html templates/counter.html
-<h1>Votes</h1>
-<section id="votes" sm-fragment>
-    <p>{count} votes</p>
-    <button hx-post="/votes" hx-target="#votes">Vote</button>
+<section id="guests" sm-fragment>
+    <form hx-post="/guests" hx-target="#guests">
+        ...
+    </form>
 </section>
 ```
 
-```java VotesController.java
-@Controller("/votes")
-public class VotesController {
-    private final AtomicInteger votes = new AtomicInteger();
-
-    @Get
-    CounterPage show() {
-        CounterPage page = new CounterPage();
-        page.setCount(votes.get());
-        return page;
-    }
-
-    @Post
-    CounterPage vote() {
-        votes.incrementAndGet();
-        return show();
-    }
-}
-```
-
-Your route returns the whole page, as always. Summer sees that only `votes` was asked for, and sends that part.
+Your route returns the whole page, as always, and Summer sends only this part. The page about [htmx](htmx.md) shows it from the start.
 
 ## A window over the page
 
