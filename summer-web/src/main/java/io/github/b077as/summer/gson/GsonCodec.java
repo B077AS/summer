@@ -5,10 +5,13 @@ import com.google.gson.FieldAttributes;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.Strictness;
 import com.google.gson.TypeAdapter;
 import com.google.gson.TypeAdapterFactory;
+import com.google.gson.annotations.SerializedName;
 import com.google.gson.reflect.TypeToken;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
@@ -20,14 +23,18 @@ import io.github.b077as.summer.web.PasswordHolder;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.lang.reflect.Field;
 import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.time.Instant;
@@ -75,6 +82,7 @@ public class GsonCodec implements JsonCodec {
     private static Gson standard() {
         return new GsonBuilder().setStrictness(Strictness.STRICT).disableHtmlEscaping()
                 .registerTypeAdapterFactory(new Optionals())
+                .registerTypeAdapterFactory(new MissingOptionals())
                 .registerTypeAdapter(Instant.class, text(Instant::parse))
                 .registerTypeAdapter(LocalDate.class, text(LocalDate::parse))
                 .registerTypeAdapter(LocalDateTime.class, text(LocalDateTime::parse))
@@ -89,7 +97,7 @@ public class GsonCodec implements JsonCodec {
         }.nullSafe();
     }
 
-    /** An absent or null field is an empty {@code Optional}; an empty one is left out. */
+    /** A null field is an empty {@code Optional}; an empty one is left out. */
     private static final class Optionals implements TypeAdapterFactory {
         @SuppressWarnings("unchecked")
         @Override public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type) {
@@ -109,6 +117,49 @@ public class GsonCodec implements JsonCodec {
                 }
             };
             return (TypeAdapter<T>) adapter;
+        }
+    }
+
+    /**
+     * An {@code Optional} of a record that is not in the JSON is empty. Gson would hand null to the constructor. In a class
+     * it stays what the class says, as with the other libraries.
+     */
+    private static final class MissingOptionals implements TypeAdapterFactory {
+        @Override public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type) {
+            if (!type.getRawType().isRecord()) return null;
+            List<List<String>> optionals = new ArrayList<>();     // of each, all the names it can have
+            for (RecordComponent part : type.getRawType().getRecordComponents()) {
+                if (part.getType() == Optional.class) optionals.add(names(gson, type.getRawType(), part));
+            }
+            if (optionals.isEmpty()) return null;
+            TypeAdapter<T> record = gson.getDelegateAdapter(this, type);
+            TypeAdapter<JsonElement> trees = gson.getAdapter(JsonElement.class);
+            return new TypeAdapter<>() {
+                @Override public void write(JsonWriter out, T value) throws IOException { record.write(out, value); }
+
+                @Override public T read(JsonReader in) throws IOException {
+                    JsonElement tree = trees.read(in);
+                    if (tree instanceof JsonObject object) {
+                        for (List<String> names : optionals) {
+                            if (names.stream().noneMatch(object::has)) object.add(names.getFirst(), JsonNull.INSTANCE);
+                        }
+                    }
+                    return record.fromJsonTree(tree);
+                }
+            };
+        }
+
+        private static List<String> names(Gson gson, Class<?> record, RecordComponent part) {
+            try {
+                Field field = record.getDeclaredField(part.getName());
+                SerializedName own = field.getAnnotation(SerializedName.class);
+                if (own == null) return List.of(gson.fieldNamingStrategy().translateName(field));
+                List<String> names = new ArrayList<>(List.of(own.value()));
+                names.addAll(List.of(own.alternate()));
+                return names;
+            } catch (NoSuchFieldException e) {
+                throw new IllegalStateException(e);     // a record has a field for each component
+            }
         }
     }
 

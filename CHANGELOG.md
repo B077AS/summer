@@ -17,6 +17,7 @@ between versions, and this file says when they do.
   `hx-confirm` is always shown as text.
 - `mvn package` compiles everything again with the newer Maven compiler plugins too. With 3.15 and later, a second build left out the classes
   of the pages.
+- With `GsonCodec`, an `Optional` of a record that is not in the body is empty. It was `null`.
 - The newest Maven plugins in `summer-app`.
 
 ## 0.1.0
