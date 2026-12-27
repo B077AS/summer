@@ -46,46 +46,10 @@ location / {
 
 ## The log
 
-It goes to the console, from `INFO` on. In your code:
+It goes to the console, from `INFO` on. In a container or under systemd that is all you need: they collect it.
 
-```java Cashier.java
-@Slf4j
-@Component
-public class Cashier {
-
-    public void pay(int number) {
-        log.info("order {} is paid", number);
-    }
-}
-```
-
-One line for each request, if you want that:
-
-```properties
-summer.request-log=true
-```
-
-For anything more, put a `logback.xml` into `src/main/resources`: a file that starts anew each day, or more from one class. It replaces the one from Summer completely:
-
-```xml logback.xml
-<configuration>
-    <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
-            <fileNamePattern>logs/app-%d.log</fileNamePattern>
-            <maxHistory>30</maxHistory>
-        </rollingPolicy>
-        <encoder>
-            <pattern>%d %-5level %logger{36} - %msg%n</pattern>
-        </encoder>
-    </appender>
-
-    <logger name="com.example" level="DEBUG"/>
-
-    <root level="INFO">
-        <appender-ref ref="FILE"/>
-    </root>
-</configuration>
-```
+To write to a file, a new one each day, or to have more from one class, put a `logback.xml` into `src/main/resources`. The page about [logging](../start/logging.md#choose-what-is-logged-and-where) has it
+ready to copy, and says how to have [one line for each request](../start/logging.md#requests).
 
 ## Stop and start
 

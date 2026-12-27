@@ -146,7 +146,7 @@ names all of it, and your method is not called:
 
 | The method returns | The answer is |
 |---|---|
-| a record, a class, a list, a map | JSON |
+| a record, a class, a list, a map | [JSON](json.md) |
 | `String` | plain text |
 | `Optional` | what is in it, or a 404 |
 | nothing (`void`) | 204, without content. If the method takes the `Response`, it is what you put there |

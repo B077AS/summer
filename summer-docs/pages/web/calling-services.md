@@ -112,10 +112,92 @@ It does not follow redirects, keeps no cookies, and does not try again by itself
 
 ## Another library
 
-The client of the JDK does the work. To use OkHttp or Apache HttpClient, add that library to your `pom.xml` and one line to your modules:
+The client of the JDK does the work. OkHttp and Apache HttpClient can do it instead, and your code stays the same.
 
-```java
-@Use(OkHttpTransport.class)
+For OkHttp, add it to your `pom.xml`:
+
+```xml pom.xml
+<dependency>
+    <groupId>com.squareup.okhttp3</groupId>
+    <artifactId>okhttp-jvm</artifactId>
+    <version>5.5.1</version>
+</dependency>
 ```
 
-It is `ApacheTransport.class` for the other. Your code stays the same.
+And one line to your [modules](../start/application.md#the-modules):
+
+```java Modules.java
+@Use({
+        ServerModule.class,
+        OkHttpTransport.class
+})
+public class Modules {
+}
+```
+
+For Apache HttpClient, the line is `ApacheTransport.class`:
+
+```xml pom.xml
+<dependency>
+    <groupId>org.apache.httpcomponents.client5</groupId>
+    <artifactId>httpclient5</artifactId>
+    <version>5.7</version>
+</dependency>
+```
+
+To use one for a single service only, leave the line out of your modules, and say it where you make the `Http`:
+
+```java Payments.java
+@Module
+public class Payments {
+
+    @Provide
+    static Http bank() {
+        return Http.to("https://bank.example.com")
+                .transport(new OkHttpTransport())
+                .build();
+    }
+}
+```
+
+JSON is read and written by [the library of your application](json.md#what-changes-with-another-library). The `json77.*` settings do not count here, because another service has names of its own.
+
+## Your own transport
+
+What sends the requests is a `Transport`. Write a component that is a `Transport.Factory`, and every `Http` uses it. It can call any library, or stand in front of another transport. This
+one writes each call to the log:
+
+```java LoggedTransport.java
+@Slf4j
+@Component
+public class LoggedTransport implements Transport.Factory {
+
+    @Override
+    public Transport create(Transport.Settings settings) {
+        Transport real = new OkHttpTransport().create(settings);
+        return new Transport() {
+
+            @Override
+            public Received exchange(Sent request) throws IOException, InterruptedException {
+                Received answer = real.exchange(request);
+                log.info("{} {} -> {}", request.method(), request.uri().getPath(), answer.status());
+                return answer;
+            }
+
+            @Override
+            public void close() {
+                real.close();
+            }
+        };
+    }
+}
+```
+
+With `LoggedTransport` in your application, leave `OkHttpTransport.class` out of your modules, since there can be only one.
+
+If you call a library directly, `exchange` has to keep what `Http` promises:
+
+- it does not follow redirects, does not try again, and keeps no cookies;
+- it ends within `request.timeout()`, the body included;
+- it throws an `IOException` if the body is larger than `request.maxBytes()`;
+- it uses the certificates in `settings.tls()` and `settings.trust()`, if they are not null.

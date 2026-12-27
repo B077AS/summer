@@ -46,7 +46,7 @@ Capitals, `-` and `_` do not matter: `server.max-body-bytes` and `server.maxBody
 
 The colors are `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan` and `white`. Each can be `bright-red`, `bold red` or `bold bright-red`. `none` is no color.
 
-What is logged at all is not a setting: that stands in a `logback.xml`.
+What is logged at all is not a setting: that stands in a [`logback.xml`](../start/logging.md#choose-what-is-logged-and-where).
 
 ## Server
 
@@ -183,7 +183,7 @@ All other `web.*` settings can be there as well, such as `web.sites.<name>.cors.
 | `json77.limits.max-entries` | `1000000` | fields in one object, or elements in one list |
 | `json77.limits.max-values` | `2000000` | values in all |
 
-With Jackson or Gson these have no effect.
+With [Jackson or Gson](../web/json.md#jackson) these have no effect.
 
 ## Database
 
