@@ -360,12 +360,11 @@ public record Shop(String name, @Default("20") int pageSize, @Default("30s") Dur
 
 ```java Titles.java
 @Component
+@RequiredArgsConstructor
 public class Titles {
+    @Config("app.title")
+    @Default("My notes")
     private final String title;
-
-    public Titles(@Config("app.title") @Default("My notes") String title) {
-        this.title = title;
-    }
 
     public String title() {
         return title;

@@ -31,12 +31,10 @@ public class HelloApp {
 
 ```java HelloController.java
 @Controller("/hello")
+@RequiredArgsConstructor
 public class HelloController {
+    @Config("app.greeting")
     private final String greeting;
-
-    public HelloController(@Config("app.greeting") String greeting) {
-        this.greeting = greeting;
-    }
 
     @Get
     String hello() {

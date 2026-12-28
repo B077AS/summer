@@ -15,16 +15,14 @@ app.page-size=20
 
 ## Read one setting
 
-Take it in a constructor:
+Put `@Config` on a `final` field. Lombok writes the constructor:
 
 ```java Titles.java
 @Component
+@RequiredArgsConstructor
 public class Titles {
+    @Config("app.title")
     private final String title;
-
-    public Titles(@Config("app.title") String title) {
-        this.title = title;
-    }
 
     public String title() {
         return title;
@@ -32,14 +30,23 @@ public class Titles {
 }
 ```
 
-With Lombok, put it on the field. The project template has the line in `lombok.config` that this needs:
+This needs two lines in `lombok.config`, which the project template has:
+
+```properties
+lombok.copyableAnnotations += io.github.b077as.summer.core.Config
+lombok.copyableAnnotations += io.github.b077as.summer.core.Default
+```
+
+Without Lombok, write the constructor yourself and put `@Config` on its parameter:
 
 ```java Footer.java
 @Component
-@RequiredArgsConstructor
 public class Footer {
-    @Config("app.title")
     private final String title;
+
+    public Footer(@Config("app.title") String title) {
+        this.title = title;
+    }
 
     public String text() {
         return "This is " + title;
@@ -51,14 +58,14 @@ A setting that is missing stops the start, with its name. If it may be missing, 
 
 ```java Limits.java
 @Component
+@RequiredArgsConstructor
 public class Limits {
+    @Config("app.page-size")
+    @Default("20")
     private final int pageSize;
-    private final Optional<String> support;
 
-    public Limits(@Config("app.page-size") @Default("20") int pageSize, @Config("app.support") Optional<String> support) {
-        this.pageSize = pageSize;
-        this.support = support;
-    }
+    @Config("app.support")
+    private final Optional<String> support;
 
     public int pageSize() {
         return pageSize;

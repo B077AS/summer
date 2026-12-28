@@ -70,7 +70,7 @@ Now any constructor can take a `Clock`. The method may have parameters: they are
 | `List<Mailbox> all` | all of them, sorted by `@Order` |
 | `Optional<Mailbox> mailbox` | the component, if there is one |
 | `Provider<Mailbox> mailbox` | a handle. Call `get()` when you need it |
-| `@Config("app.title") String title` | a [setting](configuration.md) |
+| `@Config("app.title") private final String title` | a [setting](configuration.md) |
 | `Events events` | to tell others that [something happened](#events) |
 
 **Several of one type.** The name of the parameter decides. A class has its own name with a small first letter, a `@Provide` method has the

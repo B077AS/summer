@@ -138,7 +138,7 @@ class PagesTest {
 
     private static void compile(Page page, Map<String, String> files, Path folder) throws IOException {
         Path sources = Files.createDirectories(folder.resolve("src/example"));
-        Files.writeString(folder.resolve("src/lombok.config"), "config.stopBubbling = true\nlombok.copyableAnnotations += io.github.b077as.summer.core.Config\n");
+        Files.writeString(folder.resolve("src/lombok.config"), "config.stopBubbling = true\nlombok.copyableAnnotations += io.github.b077as.summer.core.Config\nlombok.copyableAnnotations += io.github.b077as.summer.core.Default\n");
         // an application that does not use security does not have the jar
         boolean unsecured = files.values().stream().anyMatch(f -> f.contains("@App\n") || f.contains(".App\n"))
                 && files.values().stream().noneMatch(f -> f.contains("Security.class"));
