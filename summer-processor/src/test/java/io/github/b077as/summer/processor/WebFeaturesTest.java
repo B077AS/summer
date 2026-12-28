@@ -362,6 +362,92 @@ class WebFeaturesTest {
         }
     }
 
+    // ------------------------------------------------------------------ a front end of its own: React, Vue
+
+    private Path frontEnd() throws IOException {
+        Path site = Files.createDirectories(dir.resolve("dist"));
+        Files.createDirectories(site.resolve("assets"));
+        Files.writeString(site.resolve("index.html"), "<!doctype html><div id=root></div>");
+        Files.writeString(site.resolve("assets/app-1a2b.js"), "let x = 1;\n".repeat(500));
+        Files.writeString(site.resolve("assets/tiny.js"), "1");
+        return site;
+    }
+
+    private static InProcess.Call browser(String target) {
+        return InProcess.get(target).header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8");
+    }
+
+    @Test void anAddressOfTheFrontEndOpensItAndNothingElseDoes() throws Exception {
+        try (Container app = compile(PLAIN).expectSuccess().app("t.MainWiring").property("web.static.dir", frontEnd().toString())
+                .property("web.spa", "true").start()) {
+            Handler h = app.get(Handler.class);
+            for (String path : List.of("/users/5", "/a/b/c", "/", "/users/5?tab=1")) {
+                var page = browser(path).send(h);
+                assertEquals(200, page.status(), path);
+                assertTrue(page.text().contains("id=root"), path);
+                assertEquals("no-cache", page.header("Cache-Control"), path);
+            }
+            // where only a POST route is, a browser gets the page too, and a program is told as before
+            assertEquals("abc".repeat(1000), browser("/big").send(h).text());
+            assertEquals(404, InProcess.get("/users/5").send(h).status());
+            assertEquals(404, InProcess.get("/users/5").header("Accept", "application/json").send(h).status());
+            assertEquals(404, browser("/assets/old-9f8e.js").send(h).status(), "a file that is gone is not the page");
+            assertEquals(404, InProcess.post("/users/5").header("Accept", "text/html").send(h).status());
+            assertEquals(400, browser("/users/../x").send(h).status());
+
+            var hashed = InProcess.get("/assets/app-1a2b.js").send(h);
+            assertEquals("public, max-age=31536000, immutable", hashed.header("Cache-Control"));
+        }
+        try (Container app = compile(PLAIN).expectSuccess().app("t.MainWiring").property("web.static.dir", frontEnd().toString()).start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals(404, browser("/users/5").send(h).status(), "only when asked for");
+            assertEquals("no-cache", InProcess.get("/assets/app-1a2b.js").send(h).header("Cache-Control"));
+        }
+        var builder = compile(PLAIN).expectSuccess().app("t.MainWiring").property("web.static.immutable", "/assets/*");
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, builder::start);
+    }
+
+    @Test void staticFilesAreSentCompressed() throws Exception {
+        Path site = frontEnd();
+        try (Container app = compile(PLAIN).expectSuccess().app("t.MainWiring").property("web.static.dir", site.toString()).start()) {
+            Handler h = app.get(Handler.class);
+            var plain = InProcess.get("/assets/app-1a2b.js").send(h);
+            assertEquals(null, plain.header("Content-Encoding"));
+            assertEquals("Accept-Encoding", plain.header("Vary"));
+            var packed = InProcess.get("/assets/app-1a2b.js").header("Accept-Encoding", "gzip, br").send(h);
+            assertEquals("gzip", packed.header("Content-Encoding"));
+            assertEquals(5500, new GZIPInputStream(new ByteArrayInputStream(packed.body())).readAllBytes().length);
+            assertFalse(packed.header("ETag").equals(plain.header("ETag")));
+            assertEquals(304, InProcess.get("/assets/app-1a2b.js").header("Accept-Encoding", "gzip")
+                    .header("If-None-Match", packed.header("ETag")).send(h).status());
+            var part = InProcess.get("/assets/app-1a2b.js").header("Accept-Encoding", "gzip").header("Range", "bytes=0-2").send(h);
+            assertEquals("let", part.text());
+            assertEquals(null, part.header("Content-Encoding"));
+            assertEquals(null, InProcess.get("/assets/tiny.js").header("Accept-Encoding", "gzip").send(h).header("Content-Encoding"));
+
+            // what the build made is preferred, unless the file has changed since
+            Files.writeString(site.resolve("assets/app-1a2b.js.br"), "made by the build");
+            var made = InProcess.get("/assets/app-1a2b.js").header("Accept-Encoding", "gzip, br").send(h);
+            assertEquals("br", made.header("Content-Encoding"));
+            assertEquals("made by the build", made.text());
+            assertEquals("text/javascript; charset=utf-8", made.header("Content-Type"));
+            Files.setLastModifiedTime(site.resolve("assets/app-1a2b.js.br"), java.nio.file.attribute.FileTime.fromMillis(0));
+            assertEquals("gzip", InProcess.get("/assets/app-1a2b.js").header("Accept-Encoding", "gzip, br").send(h).header("Content-Encoding"));
+        }
+    }
+
+    @Test void aProxyThatRewritesHostDoesNotBreakForms() throws Exception {
+        try (Container app = compile("@Controller public class Api { @Post(\"/f\") String f(Form form) { return \"ok\"; } }")
+                .expectSuccess().app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            for (String[] sent : new String[][] {{"same-origin", "200"}, {"none", "200"}, {"same-site", "403"}, {"cross-site", "403"}}) {
+                assertEquals(Integer.parseInt(sent[1]), InProcess.post("/f").header("Content-Type", "application/x-www-form-urlencoded")
+                        .header("Origin", "http://localhost:5173").header("Host", "localhost:8080").header("Sec-Fetch-Site", sent[0])
+                        .body("a=1").send(h).status(), sent[0]);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ static files
 
     @Test void staticFilesStayInsideTheirDirectory() throws Exception {

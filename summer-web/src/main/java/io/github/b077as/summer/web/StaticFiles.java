@@ -1,8 +1,10 @@
 package io.github.b077as.summer.web;
 
 import io.github.b077as.summer.http.Exchange;
+import io.github.b077as.summer.http.Response;
 import io.github.b077as.summer.http.Status;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Serves the files of one folder, on disk or inside the application's jar, where no route matches. Nothing outside the
@@ -46,6 +49,8 @@ final class StaticFiles {
 
     /** A file of the jar up to this size is sent from memory, a larger one is read from the jar each time. */
     private static final int SMALL = 1 << 20;
+    /** A larger file is not compressed here: the build can put a `.gz` beside it. */
+    private static final int LARGEST_GZIPPED = 8 << 20;
     /** What the files kept in memory may take together. */
     private static final long KEPT = 32L << 20;
 
@@ -56,6 +61,7 @@ final class StaticFiles {
     private final String base;
     private final Map<String, Packed> packed = new ConcurrentHashMap<>();   // only files that exist, so the jar bounds it
     private final AtomicLong kept = new AtomicLong();
+    private final Map<String, Gzipped> gzipped = new ConcurrentHashMap<>();
     private List<String> others = List.of();   // folders in this one that belong to other sites
 
     StaticFiles(Path directory, String cache) {
@@ -123,33 +129,51 @@ final class StaticFiles {
     /** What stays known about a file of the jar, which cannot change. */
     private record Packed(long size, String tag, byte[] bytes) { }
 
+    /** A file compressed once. No bytes: compressing it does not help. */
+    private record Gzipped(String tag, byte[] bytes) { }
+
+    /** What is sent in place of a file to a client that can unpack it. */
+    private record Encoded(String encoding, Found file, byte[] bytes) { }
+
     /** False if there is no such file. */
-    boolean serve(Exchange exchange, String[] segments, Guard guard) throws Exception {
+    boolean serve(Exchange exchange, String[] segments, Guard guard, WebOptions options) throws Exception {
         List<String> asked = names(segments);
-        Found file = asked == null ? null : root != null ? onDisk(asked) : inJar(asked);
+        Found file = asked == null ? null : find(asked);
         if (file == null) return false;
         if (file.real().size() > 1 && others.stream().anyMatch(file.real().getFirst()::equalsIgnoreCase)) return false;
-        if (guard != null) checkRealName(guard, segments, asked, file.real());
+        if (guard != null) checkRealName(guard, segments, asked, options.spa(), file.real());
         long size = file.size();
         var request = exchange.request();
         var response = exchange.response();
-        response.setHeader("ETag", file.tag()).setHeader("Cache-Control", cache).setHeader("Accept-Ranges", "bytes")
-                .setHeader("X-Content-Type-Options", "nosniff");
+        String name = file.real().getLast();
+        String type = TYPES.getOrDefault(name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT), "application/octet-stream");
+        String range = request.headers().first("Range");
+        Encoded encoded = null;
+        if (compressible(type)) {
+            response.header("Vary", "Accept-Encoding");
+            // a range counts in the bytes of the file itself
+            if (range == null) encoded = encoded(request.headers().first("Accept-Encoding"), asked, file, options.compressionMinSize());
+        }
+        String tag = encoded == null ? file.tag() : file.tag().substring(0, file.tag().length() - 1) + "-" + encoded.encoding() + "\"";
+        response.setHeader("ETag", tag).setHeader("Cache-Control", cacheFor(file.real(), guard, options))
+                .setHeader("Accept-Ranges", "bytes").setHeader("X-Content-Type-Options", "nosniff");
         String known = request.headers().first("If-None-Match");
-        if (known != null && matches(known, file.tag())) {
+        if (known != null && matches(known, tag)) {
             response.status(Status.NOT_MODIFIED);
             return true;
         }
-        String name = file.real().getLast();
-        response.contentType(TYPES.getOrDefault(name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT), "application/octet-stream"));
+        response.contentType(type);
+        if (encoded != null) {
+            response.setHeader("Content-Encoding", encoded.encoding());
+            if (encoded.bytes() != null) response.body(encoded.bytes());
+            else send(response, encoded.file());
+            return true;
+        }
 
-        String range = request.headers().first("Range");
         // If-Range needs a strong validator, which this tag is not: send the whole file
         Matcher m = range == null || request.headers().contains("If-Range") ? null : ONE_RANGE.matcher(range);
         if (m == null || !m.matches() || m.group(1).isEmpty() && m.group(2).isEmpty()) {
-            if (file.path() != null) response.file(file.path());
-            else if (file.bytes() != null) response.body(file.bytes());
-            else response.stream(size, out -> copy(file, 0, size, out));
+            send(response, file);
             return true;
         }
         long from;
@@ -171,6 +195,70 @@ final class StaticFiles {
         response.status(Status.PARTIAL_CONTENT).setHeader("Content-Range", "bytes " + from + "-" + to + "/" + size);
         response.stream(length, out -> copy(file, start, length, out));
         return true;
+    }
+
+    private Found find(List<String> names) throws IOException {
+        return root != null ? onDisk(names) : inJar(names);
+    }
+
+    private static void send(Response response, Found file) throws IOException {
+        if (file.path() != null) response.file(file.path());
+        else if (file.bytes() != null) response.body(file.bytes());
+        else response.stream(file.size(), out -> copy(file, 0, file.size(), out));
+    }
+
+    /** A year for what has its version in its name. What only some may read is not for a shared cache. */
+    private String cacheFor(List<String> real, Guard guard, WebOptions options) {
+        String path = String.join("/", real);
+        if (path.endsWith(".html") || options.immutable().stream().noneMatch(path::startsWith)) return cache;
+        return (guard == null || guard.openFile(real.toArray(String[]::new), options.spa()) ? "public" : "private") + ", max-age=31536000, immutable";
+    }
+
+    private static boolean compressible(String type) {
+        return type.startsWith("text/") || type.startsWith("application/json") || type.startsWith("application/xml")
+                || type.startsWith("application/manifest+json") || type.startsWith("image/svg+xml") || type.startsWith("application/wasm");
+    }
+
+    /**
+     * `name.br` or `name.gz` beside the file, if the build made them and they are not older than it, and otherwise the file
+     * compressed here, once. Null to send it as it is.
+     */
+    private Encoded encoded(String accepted, List<String> asked, Found file, int minSize) throws IOException {
+        if (accepted == null) return null;
+        for (String[] form : new String[][] {{"br", ".br"}, {"gzip", ".gz"}}) {
+            if (Accept.quality(accepted, form[0]) <= 0) continue;
+            List<String> names = new ArrayList<>(asked);
+            names.set(names.size() - 1, names.getLast() + form[1]);
+            Found beside = find(names);
+            if (beside != null && beside.real().getLast().equals(file.real().getLast() + form[1])
+                    && (beside.path() == null || Files.getLastModifiedTime(beside.path()).compareTo(Files.getLastModifiedTime(file.path())) >= 0)) {
+                return new Encoded(form[0], beside, null);
+            }
+        }
+        if (Accept.quality(accepted, "gzip") <= 0 || file.size() < minSize || file.size() > LARGEST_GZIPPED) return null;
+        byte[] bytes = gzip(file);
+        return bytes == null ? null : new Encoded("gzip", null, bytes);
+    }
+
+    private byte[] gzip(Found file) {
+        String key = String.join("/", file.real());
+        Gzipped done = gzipped.get(key);
+        if (done == null || !done.tag().equals(file.tag())) {
+            if (kept.get() >= KEPT) return null;
+            done = gzipped.compute(key, (k, old) -> {
+                if (old != null && old.tag().equals(file.tag())) return old;
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
+                    copy(file, 0, file.size(), gzip);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+                byte[] bytes = out.size() < file.size() ? out.toByteArray() : null;
+                kept.addAndGet((bytes == null ? 0 : bytes.length) - (old == null || old.bytes() == null ? 0 : old.bytes().length));
+                return new Gzipped(file.tag(), bytes);
+            });
+        }
+        return done.bytes();
     }
 
     private static void copy(Found file, long start, long length, java.io.OutputStream out) throws IOException {
@@ -208,9 +296,9 @@ final class StaticFiles {
      * A file can answer to names other than its own: another case on Windows and macOS, a short name, a link. The rules for
      * its real path apply too.
      */
-    private static void checkRealName(Guard guard, String[] segments, List<String> asked, List<String> real) throws Exception {
+    private static void checkRealName(Guard guard, String[] segments, List<String> asked, boolean front, List<String> real) throws Exception {
         String[] name = real.toArray(String[]::new);
-        if (!real.equals(asked)) guard.check(Access.UNSAID, name);
+        if (!real.equals(asked)) guard.checkFile(name, front);
         else if (segments[segments.length - 1].isEmpty()) guard.checkIndex(segments, name);
     }
 

@@ -198,6 +198,16 @@ public class SecurityGuard implements Guard {
         if (access.limit() != null) count(access.limit(), user);   // last: a refused caller uses up nothing
     }
 
+    @Override public void checkFile(String[] path, boolean front) { check(forFile(rule(path), front), path); }
+
+    @Override public boolean openFile(String[] path, boolean front) {
+        Rules.Rule rule = rule(path);
+        return !needsLogin(forFile(rule, front), rule);
+    }
+
+    /** A front end's files are open where nobody wrote a rule: a rule, with a role or without, closes them as it says. */
+    private static Access forFile(Rules.Rule rule, boolean front) { return front && rule == null ? Access.PUBLIC : Access.UNSAID; }
+
     @Override public void checkIndex(String[] asked, String[] file) {
         if (position(file) < position(asked)) check(Access.UNSAID, file);
     }

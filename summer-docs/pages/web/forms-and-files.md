@@ -193,6 +193,8 @@ Browsers keep a file, and ask each time whether it has changed. For files that n
 web.static.cache-control=public, max-age=31536000
 ```
 
+Or only for some folders, with `web.static.immutable=/assets/**`. Text files are sent compressed. A front end made with React or Vue has a [page of its own](react-and-vue.md).
+
 A folder on the server instead of the one in the jar:
 
 ```properties

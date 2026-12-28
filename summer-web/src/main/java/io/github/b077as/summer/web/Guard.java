@@ -17,6 +17,16 @@ public interface Guard {
     void check(Access access, String[] path) throws Exception;
 
     /**
+     * Called instead of {@link #check} before a static file is served.
+     *
+     * @param front the files are a public front end ({@code web.spa}): open, unless a rule about the path says otherwise
+     */
+    default void checkFile(String[] path, boolean front) throws Exception { check(front ? Access.PUBLIC : Access.UNSAID, path); }
+
+    /** Whether anybody may read the file at this path, so that a shared cache may keep it. */
+    default boolean openFile(String[] path, boolean front) { return true; }
+
+    /**
      * Called instead of {@link #check} for the file behind a directory, once the directory itself, {@code asked}, was let
      * through. Throws if {@code file} is closed by something said about it that comes before what opened the directory. A
      * guard with rules about paths implements it; without, only the name that was asked for counts.

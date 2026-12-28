@@ -6,13 +6,26 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
 /** Which {@link Site} the request at hand came to; empty for the main one. */
 public final class CurrentSite {
     private static final ScopedValue<String> NAME = ScopedValue.newInstance();
 
+    private static final ScopedValue<Set<String>> SHARED = ScopedValue.newInstance();
+
     private CurrentSite() { }
+
+    /**
+     * Whether this request's site lets scripts of `origin` call with cookies ({@code web.cors.credentials}). For security:
+     * such a site may act for a logged-in user.
+     */
+    public static boolean sharesCredentials(String origin) { return SHARED.isBound() && SHARED.get().contains(origin); }
+
+    static <T> T serving(String site, Set<String> shared, Callable<T> work) throws Exception {
+        return ScopedValue.where(NAME, site).where(SHARED, shared).<T, Exception>call(work::call);
+    }
 
     public static String current() {
         Caches.refuse("CurrentSite was asked for");

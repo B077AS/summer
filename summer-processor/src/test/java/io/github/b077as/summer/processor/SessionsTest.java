@@ -168,6 +168,63 @@ class SessionsTest {
         }
     }
 
+    @Test void aSiteWhoseScriptsBringCookiesMayActForTheUser() throws Exception {
+        Compile c = compile("FormLogin.class", API);
+        try (Container app = c.app("t.MainWiring").property("web.cors.origins", "https://front.example")
+                .property("web.cors.credentials", "true").start()) {
+            Handler h = app.get(Handler.class);
+            String cookie = cookie(login(h, "ann", "secret", "Origin", "https://front.example", "Sec-Fetch-Site", "same-site"));
+            assertEquals(200, InProcess.post("/change").header("Cookie", cookie).header("Origin", "https://front.example")
+                    .header("Sec-Fetch-Site", "cross-site").send(h).status());
+            assertEquals(403, InProcess.post("/change").header("Cookie", cookie).header("Origin", "https://other.example")
+                    .header("Sec-Fetch-Site", "same-site").send(h).status());
+        }
+        // without credentials, being named for CORS says nothing about acting for somebody
+        try (Container app = compile("FormLogin.class", API).app("t.MainWiring").property("web.cors.origins", "https://front.example").start()) {
+            assertEquals(403, login(app.get(Handler.class), "ann", "secret", "Origin", "https://front.example", "Sec-Fetch-Site", "same-site").status());
+        }
+    }
+
+    @Test void aFrontEndIsPublicAndTheApplicationBehindItIsNot() throws Exception {
+        java.nio.file.Path site = java.nio.file.Files.createDirectories(dir.resolve("dist"));
+        java.nio.file.Files.createDirectories(site.resolve("assets/admin"));
+        java.nio.file.Files.writeString(site.resolve("index.html"), "the page");
+        java.nio.file.Files.writeString(site.resolve("assets/app.js"), "1");
+        java.nio.file.Files.writeString(site.resolve("assets/admin/secret.js"), "2");
+        Compile c = compile("FormLogin.class", API, "@Component public class Closed implements SecurityRules {"
+                + " public void rules(Rules r) { r.group(\"/admin/**\"); r.group(\"/assets/admin/**\").role(\"admin\"); } }");
+        try (Container app = c.app("t.MainWiring").property("web.static.dir", site.toString()).property("web.spa", "true").start()) {
+            Handler h = app.get(Handler.class);
+            for (String path : java.util.List.of("/", "/users/5", "/login", "/index.html")) {
+                var page = InProcess.get(path).header("Accept", "text/html").send(h);
+                assertEquals("the page", page.text(), path);
+            }
+            assertEquals("public, max-age=31536000, immutable", InProcess.get("/assets/app.js").send(h).header("Cache-Control"));
+            assertEquals(401, InProcess.get("/me").send(h).status());
+            assertEquals(401, InProcess.get("/nothing").send(h).status(), "a program learns no more than before");
+            assertEquals(401, InProcess.get("/admin/x").send(h).status());
+            assertEquals(303, InProcess.get("/admin/x").header("Accept", "text/html").send(h).status());
+            assertEquals(401, InProcess.get("/assets/admin/secret.js").send(h).status());
+            assertEquals(401, InProcess.get("/ASSETS/Admin/secret.js").send(h).status());
+            String cookie = cookie(login(h, "ann", "secret"));
+            assertEquals(403, InProcess.get("/assets/admin/secret.js").header("Cookie", cookie).send(h).status());
+            assertEquals("the page", InProcess.get("/admin/x").header("Accept", "text/html").header("Cookie", cookie).send(h).text());
+        }
+    }
+
+    @Test void aFileThatOnlySomeMayReadIsNotForASharedCache() throws Exception {
+        java.nio.file.Path site = java.nio.file.Files.createDirectories(dir.resolve("dist/assets"));
+        java.nio.file.Files.writeString(site.resolve("app.js"), "1");
+        Compile c = compile("FormLogin.class", API, "@Component public class Closed implements SecurityRules {"
+                + " public void rules(Rules r) { r.group(\"/assets/**\"); } }");
+        try (Container app = c.app("t.MainWiring").property("web.static.dir", site.getParent().toString()).property("web.spa", "true").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals(401, InProcess.get("/assets/app.js").send(h).status());
+            assertEquals("private, max-age=31536000, immutable",
+                    InProcess.get("/assets/app.js").header("Cookie", cookie(login(h, "ann", "secret"))).send(h).header("Cache-Control"));
+        }
+    }
+
     @Test void theRedirectAfterLoginStaysHere() throws Exception {
         Compile c = compile("FormLogin.class", API);
         try (Container app = c.app("t.MainWiring").property("security.login.attempts", "100").start()) {

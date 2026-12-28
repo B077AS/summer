@@ -123,7 +123,10 @@ public final class Call {
     private void refuseOtherSites() {
         String origin = request().headers().first("Origin");
         if (origin != null && router.options.origins().contains(origin)) return;
-        boolean crossSite = "cross-site".equalsIgnoreCase(request().headers().first("Sec-Fetch-Site"));
+        // set by the browser and no page can forge it: a proxy may have changed Host, and then Origin does not match it
+        String site = request().headers().first("Sec-Fetch-Site");
+        if ("same-origin".equals(site) || "none".equals(site)) return;
+        boolean crossSite = "cross-site".equalsIgnoreCase(site);
         if (origin != null) {
             int scheme = origin.indexOf("://");
             crossSite |= scheme < 0 || !origin.substring(scheme + 3).equalsIgnoreCase(client().host());

@@ -136,9 +136,12 @@ final class ApiSpec {
         Map<String, Object> paths = new TreeMap<>();
         Map<ExecutableElement, Map<String, Object>> operations = new LinkedHashMap<>();
         Set<String> ids = new LinkedHashSet<>();
+        // names that several methods have: all of those get the controller's, so that a new one renames none of the others
+        Set<String> names = new LinkedHashSet<>();
+        Set<String> twice = described.stream().map(r -> r.method().getSimpleName().toString()).filter(n -> !names.add(n)).collect(java.util.stream.Collectors.toSet());
         Map<String, String> templates = new LinkedHashMap<>();   // a path without its names -> as first written
         for (Routes.Described route : described) {
-            Map<String, Object> operation = operation(route, ids);
+            Map<String, Object> operation = operation(route, ids, twice);
             operations.put(route.method(), operation);
             String template = templates.computeIfAbsent(VARIABLE.matcher(route.path()).replaceAll("{}"), shape -> route.path());
             if (!template.equals(route.path())) rename(operation, route.path(), template);
@@ -457,12 +460,14 @@ final class ApiSpec {
         }
     }
 
-    private Map<String, Object> operation(Routes.Described route, Set<String> ids) {
+    private Map<String, Object> operation(Routes.Described route, Set<String> ids, Set<String> twice) {
         ExecutableElement method = route.method();
         TypeElement controller = route.controller().typeElement;
         Texts text = texts.get(method);
-        String id = method.getSimpleName().toString();
-        for (int n = 2; !ids.add(id); n++) id = tag(controller) + "_" + method.getSimpleName() + (n > 2 ? "_" + n : "");
+        String simple = method.getSimpleName().toString();
+        String wanted = twice.contains(simple) ? tag(controller) + "_" + simple : simple;
+        String id = wanted;
+        for (int n = 2; !ids.add(id); n++) id = wanted + "_" + n;
         Map<String, Object> operation = map("tags", List.of(tag(controller)), "operationId", id);
         if (text.text("summary") != null) operation.put("summary", text.text("summary"));
         if (text.text("description") != null) operation.put("description", text.text("description"));
@@ -739,6 +744,9 @@ final class ApiSpec {
             Map<String, Object> named = name.equals("Problem") ? problem() : (Map<String, Object>) schemas.components().get(name);
             return check(named, value, at, request);
         }
+        if (schema.get("anyOf") instanceof List<?> options) {
+            return value == null ? null : check((Map<String, Object>) options.getFirst(), value, at, request);
+        }
         if (schema.get("oneOf") instanceof List<?> options) {
             for (Object option : options) if (check((Map<String, Object>) option, value, at, request) == null) return null;
             return at + " fits none of the possible shapes";
@@ -758,7 +766,9 @@ final class ApiSpec {
             }
             return check(map("type", "object", "properties", properties, "required", required), value, at, request);
         }
-        if (!(schema.get("type") instanceof String type)) return null;
+        Object declared = schema.get("type") instanceof List<?> either ? either.getFirst() : schema.get("type");
+        if (value == null && schema.get("type") instanceof List<?>) return null;
+        if (!(declared instanceof String type)) return null;
         if (schema.get("enum") instanceof List<?> allowed && !allowed.contains(value)) return at + " is not one of " + allowed;
         switch (type) {
             case "object" -> {

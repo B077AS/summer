@@ -10,6 +10,7 @@ import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.Status;
 
 import java.io.UncheckedIOException;
+import java.util.Set;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -208,11 +209,11 @@ public final class Router implements Handler {
     }
 
     @Override public void handle(Exchange exchange) throws Exception {
-        if (site.isEmpty()) {
+        if (site.isEmpty() && !options.credentials()) {
             serve(exchange);
             return;
         }
-        CurrentSite.in(site, () -> {
+        CurrentSite.serving(site, options.credentials() ? options.origins() : Set.of(), () -> {
             serve(exchange);
             return null;
         });
@@ -295,12 +296,10 @@ public final class Router implements Handler {
         List<String> values = new ArrayList<>(2);
         Endpoint endpoint = find(root, segments, 0, method, values, allowed);
         if (endpoint == null) {
+            if (files != null && method == Method.GET && file(exchange, segments, allowed.isEmpty())) return;
             if (allowed.isEmpty()) {
-                if (files != null && method == Method.GET) {
-                    // before looking for the file, so a stranger does not learn which ones exist
-                    if (guard != null) guard.check(Access.UNSAID, segments);
-                    if (files.serve(exchange, segments, guard)) return;
-                }
+                // without web.spa this was asked already, before looking for the file
+                if (options.spa() && guard != null) guard.check(Access.UNSAID, segments);
                 throw new NotFound("no such resource");
             }
             exchange.response().setHeader("Allow", String.join(", ", new TreeSet<>(allowed)));
@@ -320,6 +319,30 @@ public final class Router implements Handler {
         } finally {
             call.end();
         }
+    }
+
+    /**
+     * Answers with a static file where no route is. With {@code web.spa} these files are the application's public front end,
+     * and a browser that opens one of its addresses gets {@code index.html}, also where only a POST route is.
+     *
+     * @param unrouted no method has a route here
+     */
+    private boolean file(Exchange exchange, String[] segments, boolean unrouted) throws Exception {
+        boolean spa = options.spa();
+        boolean page = spa && opensAPage(exchange.request(), segments);
+        if (!unrouted && !page) return false;
+        // before looking for the file, so a stranger does not learn which ones exist
+        if (guard != null) guard.checkFile(segments, spa);
+        if (unrouted && files.serve(exchange, segments, guard, options)) return true;
+        if (!page || !files.serve(exchange, new String[] {"index.html"}, guard, options)) return false;
+        exchange.response().header("Vary", "Accept");
+        return true;
+    }
+
+    /** A browser going to an address, not a script asking for data or a file. */
+    private static boolean opensAPage(Request request, String[] segments) {
+        String accept = request.headers().first("Accept");
+        return accept != null && accept.contains("text/html") && segments[segments.length - 1].indexOf('.') < 0;
     }
 
     private static Endpoint find(Node node, String[] segments, int at, Method method, List<String> values, List<String> allowed) {

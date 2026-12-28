@@ -273,7 +273,7 @@ final class Schemas {
             }
             if (member.access.equals("READ_ONLY")) schema.put("readOnly", true);
             if (member.access.equals("WRITE_ONLY")) schema.put("writeOnly", true);
-            properties.put(name, schema);
+            properties.put(name, optional ? nullable(schema) : schema);
             if (!optional) required.add(name);
         }
         Map<String, Object> schema = map("type", "object", "properties", properties);
@@ -281,6 +281,21 @@ final class Schemas {
         if (additional != null) schema.put("additionalProperties", additional);
         describe(schema, e);
         return schema;
+    }
+
+    /** The same, or null: JSON has `"note": null` where an Optional is empty, and a client's types must say so. */
+    private static Map<String, Object> nullable(Map<String, Object> schema) {
+        if (schema.get("type") instanceof String type) {
+            schema.put("type", List.of(type, "null"));
+            return schema;
+        }
+        Object named = schema.get("allOf") instanceof List<?> parts && parts.size() == 1 ? parts.getFirst() : schema.get("$ref") == null ? null : map("$ref", schema.get("$ref"));
+        if (named == null) return schema;   // it says nothing, so null fits already
+        Map<String, Object> either = new LinkedHashMap<>(schema);
+        either.remove("allOf");
+        either.remove("$ref");
+        either.put("anyOf", List.of(named, map("type", "null")));
+        return either;
     }
 
     @SuppressWarnings("unchecked")

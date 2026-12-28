@@ -124,7 +124,9 @@ server.tls.private-key=/etc/letsencrypt/live/example.com/privkey.pem
 | `web.url` | none | the public address, such as `https://example.com`. Needed by `url()` in pages, by `<sm-seo>` and by `Sitemap` |
 | `web.static.dir` | the folder `static` in the jar | where the static files are. A folder on disk, `classpath:static/blog`, or empty for none |
 | `web.static.cache-control` | `no-cache` | the `Cache-Control` of static files. `no-cache` lets the browser keep them, and ask whether they changed |
-| `web.compression.enabled` | `false` | compress answers. Leave it off for pages that show a secret next to what the visitor typed |
+| `web.spa` | `false` | the static files are a [React or Vue front end](../web/react-and-vue.md): they are public, and a browser that opens an address without a route gets `index.html` |
+| `web.static.immutable` | with `web.spa`: `/assets/**`, else none | folders whose files never change under the same name: the browser keeps them for a year |
+| `web.compression.enabled` | `false` | compress answers (static files are compressed without it). Leave it off for pages that show a secret next to what the visitor typed |
 | `web.compression.min-size` | `1024` | do not compress less than this many bytes |
 | `web.multipart.max-parts` | `100` | how many fields and files one form may have |
 | `web.upload.dir` | the one of the system | where large uploads are until the route returns. The folder has to exist |
@@ -133,7 +135,7 @@ server.tls.private-key=/etc/letsencrypt/live/example.com/privkey.pem
 | `web.cors.origins` | none | other sites whose scripts may call you: `https://app.example.com`, several, or `*` |
 | `web.cors.methods` | `GET,POST,PUT,PATCH,DELETE` | what they may do |
 | `web.cors.headers` | `Content-Type,Authorization` | the headers they may send |
-| `web.cors.credentials` | `false` | whether cookies come along. Then `web.cors.origins` cannot be `*` |
+| `web.cors.credentials` | `false` | whether cookies come along, so that these sites may act for a logged-in user. Then `web.cors.origins` cannot be `*` |
 | `web.cors.max-age` | `600` | the seconds a browser may remember this |
 
 A name that starts with `web.` and is not here stops the start.

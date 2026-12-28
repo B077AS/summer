@@ -1,5 +1,6 @@
 package io.github.b077as.summer.security;
 
+import io.github.b077as.summer.web.CurrentSite;
 import io.github.b077as.summer.http.CidrSet;
 import io.github.b077as.summer.http.Method;
 import io.github.b077as.summer.http.Request;
@@ -38,7 +39,7 @@ final class Web {
         Method method = request.method();
         if (method == Method.GET || method == Method.HEAD || method == Method.OPTIONS) return;
         String origin = request.headers().first("Origin");
-        if (origin != null && trustedOrigins.contains(origin)) return;
+        if (origin != null && (trustedOrigins.contains(origin) || CurrentSite.sharesCredentials(origin))) return;
         String site = request.headers().first("Sec-Fetch-Site");
         boolean other;
         if (site != null) {   // set by the browser, and no page can forge it

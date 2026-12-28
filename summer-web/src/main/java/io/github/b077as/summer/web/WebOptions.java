@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 /** The {@code web.*} properties. A key nobody reads is a typing mistake, so it stops the start. */
 record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, boolean credentials, long corsMaxAge,
                   boolean compression, int compressionMinSize, Path staticDirectory, String staticFolder, boolean staticDefault,
-                  String staticCache,
+                  String staticCache, boolean spa, List<String> immutable,
                   CidrSet trustedProxies, int maxFormParts, Spool.Disk uploads, String url) {
 
     private static final String INSIDE = "classpath:";
@@ -36,6 +36,10 @@ record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, b
         String directory = left.remove("static.dir");
         boolean unsaid = directory == null;   // empty is an answer: serve nothing
         String cache = Objects.requireNonNullElse(left.remove(plain("static.cache-control")), "no-cache");
+        boolean spa = flag(left, "spa");
+        boolean unnamed = !left.containsKey(plain("static.immutable"));
+        List<String> immutable = folders(list(left, "static.immutable", ""));
+        if (spa && unnamed) immutable = List.of("assets/");   // where Vite puts what it numbers
         CidrSet trusted = CidrSet.of(list(left, "forwarded.trusted", "").toArray(String[]::new));
         int parts = (int) number(left, "multipart.max-parts", 100);
         String uploads = left.remove("upload.dir");
@@ -56,8 +60,18 @@ record WebOptions(Set<String> origins, String corsMethods, String corsHeaders, b
             }
         }
         return new WebOptions(origins, methods, headers, credentials, maxAge, compression, minSize,
-                directory == null ? null : Path.of(directory), folder, unsaid, cache, trusted, parts, disk,
+                directory == null ? null : Path.of(directory), folder, unsaid, cache, spa, immutable, trusted, parts, disk,
                 url == null || url.isBlank() ? null : SiteUrl.base("web.url", url));
+    }
+
+    /** `/assets/**` as the start of a file's name, `assets/`. */
+    private static List<String> folders(List<String> patterns) {
+        return patterns.stream().map(pattern -> {
+            if (!pattern.startsWith("/") || !pattern.endsWith("/**") || pattern.indexOf('*') != pattern.length() - 2) {
+                throw new IllegalStateException("web.static.immutable names folders, such as /assets/**, not " + pattern);
+            }
+            return pattern.substring(1, pattern.length() - 2);
+        }).toList();
     }
 
     private static String plain(String key) {
