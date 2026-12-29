@@ -192,6 +192,34 @@ public interface Statistics extends Repo<Product, Long> {
 Mistakes show early. A `:name` that is no parameter does not compile. And every query is tried when the application starts: if a table or a column does not exist, it does not start, and says which
 method is wrong.
 
+## Optional filters
+
+A search often has filters that somebody may leave empty. Take each one as an `Optional`, and write its condition like this:
+
+```java ProductSearch.java
+public interface ProductSearch extends Repo<Product, Long> {
+
+    @Query("""
+            select * from products
+            where (:category is null or category = :category)
+              and (:color is null or color = :color)
+              and (:cheapest is null or price >= :cheapest)
+            order by name, id
+            """)
+    List<Product> search(Optional<String> category, Optional<String> color, Optional<BigDecimal> cheapest);
+}
+```
+
+```java
+List<Product> yellow = search.search(Optional.empty(), Optional.of("yellow"), Optional.empty());
+```
+
+An empty `Optional` is `null` in the database, so its condition is true for every row. A route can take the same `Optional` parameters and pass them on, and with a `PageRequest` the result
+comes in [pages](#one-page-of-many).
+
+On a large table, look at what your database does with such a query (`explain`): it may use an index less well than for a query with only the conditions in use. If the user also chooses the
+order or the tables, put the SQL together yourself [with the `Db`](#without-a-repository).
+
 ## One page of many
 
 ```java Search.java
