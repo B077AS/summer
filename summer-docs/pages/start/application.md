@@ -104,7 +104,12 @@ Among what does not compile:
 
 1. Reads the settings, and checks all of them. If some are wrong, it lists them all and stops.
 2. Creates the components.
-3. Calls their `@Start` methods, those that others depend on first. The web server opens its port here.
+3. Calls their `@PostInit` methods, those that others depend on first.
+4. Opens the port of the web server, then starts the jobs.
+5. Publishes [`Started`](components.md#when-everything-has-started).
+
+So no request arrives before every `@PostInit` has run. If you stop the application while it is still starting, a running `@PostInit` is interrupted,
+and the `@PreDispose` methods run all the same.
 
 Then the application runs until it is stopped, with Ctrl+C or by the system. It stops in the reverse order: the server first finishes the
 requests it has, and running jobs get time to end.

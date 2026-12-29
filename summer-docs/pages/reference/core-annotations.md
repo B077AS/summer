@@ -176,29 +176,49 @@ public class First implements Sender {
 }
 ```
 
-## `@Start`
+## `@PostInit`
 
-Called once when all components exist. What this component takes in its constructor has started before.
+Gets a component ready. It is called once, when all components exist, so it can use everything the constructor was given. What the constructor
+takes has had its own `@PostInit` before.
 
-**Goes on:** a method without parameters. **Values:** none.
+Use it for what a constructor should not do: opening a file or a connection, starting a thread, checking that something is as it should be.
+Requests cannot arrive yet: the web server opens its port, and the jobs start, only after every `@PostInit`. For what needs a running
+application, listen to [`Started`](../start/components.md#when-everything-has-started).
 
-## `@Stop`
+**Goes on:** a method without parameters. It may not be private, and must be public if it is in another package than your application.
+It may throw: then the application does not start. **Values:** none.
 
-Called once when the application stops, in the reverse order. It may be called although `@Start` was not, if the start failed.
+```java Exports.java
+@Component
+public class Exports {
+    private final Path folder = Path.of("exports");
 
-**Goes on:** a method without parameters. **Values:** none.
+    @PostInit
+    void prepare() throws IOException {
+        Files.createDirectories(folder);
+    }
+}
+```
+
+## `@PreDispose`
+
+Cleans up before a component is thrown away. It is called once, when the application stops. What was built last goes first, so what a
+component took in its constructor is still there.
+
+**Goes on:** a method without parameters, as visible as for `@PostInit`. If it throws, that goes to the log and the others are still called.
+**Values:** none.
 
 ```java Feed.java
 @Component
 public class Feed {
     private Thread reader;
 
-    @Start
+    @PostInit
     void open() {
         reader = Thread.ofVirtual().start(() -> System.out.println("reading"));
     }
 
-    @Stop
+    @PreDispose
     void close() {
         if (reader != null) {
             reader.interrupt();
@@ -207,9 +227,16 @@ public class Feed {
 }
 ```
 
+- It may be called although `@PostInit` was not, when the start failed or the application was stopped while starting. That is why `close`
+  above looks whether there is a reader.
+- A component that is `AutoCloseable` needs no `@PreDispose`: `close()` is called. With a `@PreDispose`, only that is called.
+- On a [`@PerRequest`](#perrequest) component it is called when the request ends. There is no `@PostInit` there: use the constructor.
+- A component from `@Provide(lazy = true)` has its `@PostInit` when it is first used, and none of the two if it never is.
+
 ## `@On`
 
-Listens to an event. The parameter says which. Send one with `events.publish(...)`.
+Listens to an event. The parameter says which. Send one with `events.publish(...)`, from `@PostInit` or later, not from a constructor.
+Summer publishes one itself: [`Started`](../start/components.md#when-everything-has-started), when the application is up.
 
 **Goes on:** a method of a component, with one parameter.
 

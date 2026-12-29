@@ -9,8 +9,8 @@ import io.github.b077as.summer.core.Order;
 import io.github.b077as.summer.core.PerRequest;
 import io.github.b077as.summer.core.Provide;
 import io.github.b077as.summer.core.Shared;
-import io.github.b077as.summer.core.Start;
-import io.github.b077as.summer.core.Stop;
+import io.github.b077as.summer.core.PostInit;
+import io.github.b077as.summer.core.PreDispose;
 import io.github.b077as.summer.core.Use;
 import io.github.b077as.summer.core.When;
 
@@ -185,7 +185,7 @@ final class Graph {
                 .filter(m -> m.getAnnotation(Provide.class) != null).toList();
         if (component && !provides.isEmpty()) error(t, "@Provide methods belong in a @Module, not in a @Component");
         boolean lifecycle = ElementFilter.methodsIn(t.getEnclosedElements()).stream()
-                .anyMatch(m -> m.getAnnotation(Start.class) != null || m.getAnnotation(Stop.class) != null || m.getAnnotation(On.class) != null);
+                .anyMatch(m -> m.getAnnotation(PostInit.class) != null || m.getAnnotation(PreDispose.class) != null || m.getAnnotation(On.class) != null);
         boolean needsInstance = component || lifecycle || provides.stream().anyMatch(m -> !m.getModifiers().contains(Modifier.STATIC));
 
         Node self = null;
@@ -443,8 +443,8 @@ final class Graph {
         Set<String> seen = new LinkedHashSet<>();
         for (TypeElement t : lineage(type)) {
             for (ExecutableElement m : ElementFilter.methodsIn(t.getEnclosedElements())) {
-                boolean start = m.getAnnotation(Start.class) != null;
-                boolean stop = m.getAnnotation(Stop.class) != null;
+                boolean start = m.getAnnotation(PostInit.class) != null;
+                boolean stop = m.getAnnotation(PreDispose.class) != null;
                 boolean on = m.getAnnotation(On.class) != null;
                 if (!start && !stop && !on) continue;
                 if (!seen.add(m.getSimpleName() + "(" + (on && !m.getParameters().isEmpty() ? m.getParameters().getFirst().asType() : "") + ")")) continue;
@@ -461,9 +461,9 @@ final class Graph {
                     }
                     continue;
                 }
-                if (!m.getParameters().isEmpty()) error(m, "@Start and @Stop methods take no parameters");
+                if (!m.getParameters().isEmpty()) error(m, "@PostInit and @PreDispose methods take no parameters");
                 else if (b.scope == Node.Scope.EACH) error(m, "the container does not track 'each' instances, so it cannot start or stop them");
-                else if (start && b.scope == Node.Scope.REQUEST) error(m, "@Start is not called on per-request components: use the constructor");
+                else if (start && b.scope == Node.Scope.REQUEST) error(m, "@PostInit is not called on per-request components: use the constructor");
                 else (start ? b.starts : b.stops).add(m);
             }
         }

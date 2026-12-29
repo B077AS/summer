@@ -4,8 +4,8 @@ import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Events;
-import io.github.b077as.summer.core.Start;
-import io.github.b077as.summer.core.Stop;
+import io.github.b077as.summer.core.PostInit;
+import io.github.b077as.summer.core.PreDispose;
 import io.github.b077as.summer.http.Status;
 import io.github.b077as.summer.http.BodyWriter;
 import io.github.b077as.summer.http.CidrSet;
@@ -481,7 +481,7 @@ public class SecurityGuard implements Guard {
         return String.join(", ", all.subList(0, NAMED)) + " and " + (all.size() - NAMED) + " more (all of them at DEBUG)";
     }
 
-    @Start
+    @PostInit
     public void start() {
         for (Rules.Rule rule : rules) {
             // a restriction written for a misspelled site would restrict nothing
@@ -517,7 +517,7 @@ public class SecurityGuard implements Guard {
         });
     }
 
-    @Stop
+    @PreDispose
     public void stop() {
         Thread running = sweeper;
         if (running != null) running.interrupt();

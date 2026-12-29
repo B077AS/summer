@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -97,7 +98,7 @@ public final class Events implements Measured {
 
     public void publish(Object event) {
         if (event == null) throw new NullPointerException("event");
-        if (!open) throw new IllegalStateException("events can be published from @Start onwards, not while components are being built");
+        if (!open) throw new IllegalStateException("events can be published from @PostInit onwards, not while components are being built");
         Kind<?> kind = kinds.get(event.getClass());
         if (kind == null) {
             deliver(event);
@@ -119,19 +120,28 @@ public final class Events implements Measured {
     }
 
     private void deliver(Object event) {
+        for (Subscription<?> s : subscriptions) if (s.type().isInstance(event)) deliver(s, event);
+    }
+
+    /** An event of this server only, to one listener after the other for as long as it is {@code wanted}. */
+    void announce(Object event, BooleanSupplier wanted) {
         for (Subscription<?> s : subscriptions) {
-            if (!s.type().isInstance(event)) continue;
-            if (s.async()) {
-                later(s, event);
-            } else {
-                try {
-                    s.deliver(event);
-                } catch (RuntimeException e) {
-                    throw e;
-                } catch (Exception e) {
-                    throw new IllegalStateException("listener for " + s.type().getName() + " failed", e);
-                }
-            }
+            if (!wanted.getAsBoolean()) return;
+            if (s.type().isInstance(event)) deliver(s, event);
+        }
+    }
+
+    private void deliver(Subscription<?> s, Object event) {
+        if (s.async()) {
+            later(s, event);
+            return;
+        }
+        try {
+            s.deliver(event);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("listener for " + s.type().getName() + " failed", e);
         }
     }
 

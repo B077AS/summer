@@ -53,7 +53,7 @@ ready to copy, and says how to have [one line for each request](../start/logging
 
 ## Stop and start
 
-`Ctrl+C`, `kill` and `docker stop` end the application in order. It takes no new requests, gives those that are running 10 seconds, and jobs 30. Then the `@Stop` methods run.
+`Ctrl+C`, `kill` and `docker stop` end the application in order. It takes no new requests, gives those that are running 10 seconds, and jobs 30. Then the `@PreDispose` methods run. This is so while the application is still starting, too.
 
 Is it well? With `summer-monitor`, your load balancer can ask `/health`: see [Health and metrics](health-and-metrics.md).
 

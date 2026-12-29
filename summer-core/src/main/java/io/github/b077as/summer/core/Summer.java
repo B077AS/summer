@@ -79,26 +79,25 @@ public final class Summer {
             }
             if (banner) Banner.show(settings, wiring.getClass().getClassLoader(), LOG);
             Container c = new Container(settings);
+            if (hook) c.closeAtExitFrom(Thread.currentThread());      // before anything is built: a stop during a slow start counts too
             try {
                 c.within(() -> {
                     wiring.wire(c);
-                    c.start();
+                    if (c.start()) {
+                        LOG.log(System.Logger.Level.INFO, "started {0} components in {1} ms{2}", c.componentCount(), (System.nanoTime() - t0) / 1_000_000,
+                                settings.profiles().isEmpty() ? "" : ", profiles " + settings.profiles());
+                        c.announce();
+                    }
                     return null;
                 });
-            } catch (RuntimeException | Error e) {
+            } catch (Throwable e) {
+                if (!c.startOver()) c.awaitExit(e);
                 c.close();
-                throw e;
-            } catch (Exception e) {
-                c.close();
+                if (e instanceof RuntimeException runtime) throw runtime;
+                if (e instanceof Error error) throw error;
                 throw new WiringException("the application could not start", e);
             }
-            if (hook) {
-                Thread h = new Thread(c::closeAtExit, "summer-shutdown");
-                Runtime.getRuntime().addShutdownHook(h);
-                c.shutdownHook(h);
-            }
-            LOG.log(System.Logger.Level.INFO, "started {0} components in {1} ms{2}", c.componentCount(), (System.nanoTime() - t0) / 1_000_000,
-                    settings.profiles().isEmpty() ? "" : ", profiles " + settings.profiles());
+            if (!c.startOver()) c.awaitExit(null);
             return c;
         }
     }

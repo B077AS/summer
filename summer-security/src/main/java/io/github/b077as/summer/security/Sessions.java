@@ -5,7 +5,7 @@ import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.Order;
-import io.github.b077as.summer.core.Start;
+import io.github.b077as.summer.core.PostInit;
 import io.github.b077as.summer.core.Use;
 import io.github.b077as.summer.http.CidrSet;
 import io.github.b077as.summer.http.Exchange;
@@ -83,7 +83,7 @@ public class Sessions implements Authenticator, Filter {
         this.trustedOrigins = List.copyOf(trustedOrigins);
     }
 
-    @Start
+    @PostInit
     public void report() {
         if (!secureCookie) LOG.log(System.Logger.Level.WARNING, "security: the session cookie is sent over plain HTTP too (security.session.secure-cookie=false)");
     }

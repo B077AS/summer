@@ -8,7 +8,7 @@ import io.github.b077as.summer.core.Measured;
 import io.github.b077as.summer.core.Metrics;
 import io.github.b077as.summer.core.Named;
 import io.github.b077as.summer.core.Signals;
-import io.github.b077as.summer.core.Stop;
+import io.github.b077as.summer.core.PreDispose;
 
 import javax.sql.DataSource;
 import java.io.PrintWriter;
@@ -392,7 +392,7 @@ public final class Pool implements DataSource, Named<DataSource>, HealthCheck, M
         return named.get(pool).inUse();
     }
 
-    @Stop @Override public void close() {
+    @PreDispose @Override public void close() {
         closed = true;
         List<Physical> all = new ArrayList<>(idle);
         idle.clear();

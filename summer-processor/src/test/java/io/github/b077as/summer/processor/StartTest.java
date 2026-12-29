@@ -125,6 +125,25 @@ class StartTest {
                 .contains("{\"name\": \"t.MainWiring\", \"methods\": [{\"name\": \"<init>\", \"parameterTypes\": []}]}"));
     }
 
+    @Test void theServerOpensAfterEveryStart() throws Exception {
+        // it takes the server, so it is built and started after it: the port is still closed then
+        String check = """
+                @Component public class Check {
+                    public boolean open, openWhenStarted;
+                    private final io.github.b077as.summer.starter.WebServer server;
+                    public Check(io.github.b077as.summer.starter.WebServer server) { this.server = server; }
+                    @PostInit public void check() { open = server.port().isPresent(); }
+                    @On public void ready(Started event) { openWhenStarted = server.port().isPresent(); }
+                }
+                """;
+        Compile c = compile("@App @Use(io.github.b077as.summer.starter.ServerModule.class) public class Main { }", HELLO, check);
+        try (Container app = Summer.builder(c.type("t.Main")).property("server.port", "0").start()) {
+            Object component = app.get(c.type("t.Check"));
+            assertFalse((boolean) component.getClass().getField("open").get(component), "open during @PostInit");
+            assertTrue((boolean) component.getClass().getField("openWhenStarted").get(component), "closed at Started");
+        }
+    }
+
     // ------------------------------------------------------------------ how long the program lasts
 
     private static final String MAIN = """
@@ -203,7 +222,7 @@ class StartTest {
                 }
                 """, """
                 @Component public class Slow {
-                    @Stop public void stop() throws Exception {
+                    @PreDispose public void stop() throws Exception {
                         Thread.sleep(1500);
                         java.nio.file.Files.writeString(java.nio.file.Path.of("closed.txt"), "");
                     }
@@ -214,8 +233,8 @@ class StartTest {
     }
 
     @Test void aComponentCanKeepTheProgramUp() throws Exception {
-        String reader = "@Component public class Reader { @Start public void start() { Container.keepRunning(); } ";
+        String reader = "@Component public class Reader { @PostInit public void start() { Container.keepRunning(); } ";
         assertTrue(stays(compile("@App " + MAIN, reader + "}")));
-        assertFalse(stays(compile("@App " + MAIN, reader + "@Stop public void stop() { throw new AssertionError(\"broken\"); } }"), "close"), "a stop that fails must not hold it");
+        assertFalse(stays(compile("@App " + MAIN, reader + "@PreDispose public void stop() { throw new AssertionError(\"broken\"); } }"), "close"), "a stop that fails must not hold it");
     }
 }

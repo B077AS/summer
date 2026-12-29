@@ -194,6 +194,11 @@ final class WiringWriter {
         return b.typeElement != null && b.typeElement.getQualifiedName().contentEquals(Rows.DB);
     }
 
+    /** The web server: it opens its ports after every {@code @PostInit}. */
+    private boolean isServer(Node b) {
+        return b.typeElement != null && b.typeElement.getQualifiedName().contentEquals("io.github.b077as.summer.starter.WebServer");
+    }
+
     private boolean isPages(Node b) {
         return b.typeElement != null && b.typeElement.getQualifiedName().contentEquals(PageCompiler.PACKAGE + "PageViews");
     }
@@ -286,7 +291,8 @@ final class WiringWriter {
             methods.append("        ").append(b.server.field).append(".site(").append(quote(b.site)).append(", component);\n");
         }
         for (ExecutableElement m : b.starts) {
-            methods.append("        c.onStart(").append(quote(b.name)).append(", () -> component.").append(m.getSimpleName()).append("());\n");
+            methods.append(isServer(b) ? "        c.onServe(" : "        c.onStart(")
+                    .append(quote(b.name)).append(", () -> component.").append(m.getSimpleName()).append("());\n");
         }
         if (!b.stops.isEmpty()) {
             methods.append("        c.onStop(component, () -> {\n");
@@ -332,7 +338,7 @@ final class WiringWriter {
                         .append(");\n");
             }
         }
-        methods.append("        c.onStart(\"jobs\", component::start);\n        c.onStop(component, component::stop);\n");
+        methods.append("        c.onJobs(\"jobs\", component::start);\n        c.onStop(component, component::stop);\n");
     }
 
     private void close(Node b, String type) {

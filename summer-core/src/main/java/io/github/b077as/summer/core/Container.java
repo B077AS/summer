@@ -8,13 +8,14 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * The running application. Generated wiring fills it through {@code add/lazy/each/perRequest/onStart/onStop/listen};
+ * The running application. Generated wiring fills it through {@code add/lazy/each/perRequest/onStart/onServe/onJobs/onStop/listen};
  * application code and tests read components with {@link #get}. Created by {@link Summer}.
  */
 public final class Container implements AutoCloseable {
@@ -54,9 +55,20 @@ public final class Container implements AutoCloseable {
     private final List<String> boundPrefixes = new ArrayList<>();
     private final List<Closer> closers = new ArrayList<>();
     private final List<Starter> starters = new ArrayList<>();
+    /** Run after all of {@link #starters}: what opens the application to the outside. */
+    private final List<Starter> servers = new ArrayList<>();
+    /** Run last, when the ports are open: a port that is taken then ends the start before any job has run. */
+    private final List<Starter> jobs = new ArrayList<>();
     private final ReentrantLock lifecycle = new ReentrantLock();
     private final CountDownLatch stopped = new CountDownLatch(1);
-    /** From here on what registers a {@code @Start} is a lazy component that somebody waits for: all others have. */
+    private final CountDownLatch startOver = new CountDownLatch(1);
+    /** How long a shutdown waits for a start that is going on, before it closes what there is. */
+    private static final Duration START_GRACE = Duration.ofSeconds(5);
+    /** Who is starting the application, while a shutdown hook is there to close it. */
+    private Thread startingThread;
+    /** The program was told to stop. */
+    private volatile boolean stopRequested;
+    /** From here on what registers a {@code @PostInit} is a lazy component that somebody waits for: all others have. */
     private volatile boolean starting;
     private boolean closed;
     private Thread shutdownHook;
@@ -79,7 +91,7 @@ public final class Container implements AutoCloseable {
 
     /**
      * For library code that an application calls while it is being wired, such as a builder that takes its default from
-     * the application's components. Empty outside component construction and {@code @Start} (a request handler, a plain
+     * the application's components. Empty outside component construction and {@code @PostInit} (a request handler, a plain
      * {@code main}), and when there is no such component.
      */
     public static <T> Optional<T> current(Class<T> type) {
@@ -99,7 +111,7 @@ public final class Container implements AutoCloseable {
     }
 
     /**
-     * For a component that works in the background, such as a queue reader, to call in its {@code @Start} or constructor: the
+     * For a component that works in the background, such as a queue reader, to call in its {@code @PostInit} or constructor: the
      * program then stays up until the application is closed, though {@code main} has ended. The web server and the scheduler do.
      * It counts for an application started with {@link Summer#run}, and does nothing anywhere else.
      */
@@ -193,7 +205,7 @@ public final class Container implements AutoCloseable {
         return List.copyOf(out);
     }
 
-    /** Registers a built singleton. An {@link AutoCloseable} component is closed at shutdown unless it has {@code @Stop} methods. */
+    /** Registers a built singleton. An {@link AutoCloseable} component is closed at shutdown unless it has {@code @PreDispose} methods. */
     public <T> T add(String name, T component, Class<?>... types) {
         if (component == null) throw new WiringException("the factory for component '" + name + "' returned null");
         entries.add(new Entry(name, List.of(types), () -> component));
@@ -259,12 +271,20 @@ public final class Container implements AutoCloseable {
     }
 
     /** Runs the task when the container starts, or now if it already does (a lazy component, before it is handed out). */
-    public void onStart(String name, Task task) {
+    public void onStart(String name, Task task) { register(starters, name, task); }
+
+    /** As {@link #onStart}, but after all of those: for the web server, which lets requests in. */
+    public void onServe(String name, Task task) { register(servers, name, task); }
+
+    /** As {@link #onStart}, but after {@link #onServe}: for the jobs. */
+    public void onJobs(String name, Task task) { register(jobs, name, task); }
+
+    private void register(List<Starter> phase, String name, Task task) {
         if (starting) invoke("starting " + name, task);
-        else starters.add(new Starter(name, task));
+        else phase.add(new Starter(name, task));
     }
 
-    /** Replaces the default close of {@code component} with its {@code @Stop} methods, called in the order registered. */
+    /** Replaces the default close of {@code component} with its {@code @PreDispose} methods, called in the order registered. */
     public void onStop(Object component, Task task) {
         lifecycle.lock();
         try {
@@ -292,13 +312,23 @@ public final class Container implements AutoCloseable {
 
     // ---------------------------------------------------------------- lifecycle
 
-    void start() {
+    /** Runs the {@code @PostInit} methods, then opens the server, then starts the jobs. False if the program was told to stop meanwhile. */
+    boolean start() {
         events.open(sharedEvents());
         if (cacheOn) caches.open(sharedCaches());
         starting = true;
-        for (int i = 0; i < starters.size(); i++) invoke("starting " + starters.get(i).name(), starters.get(i).task());
-        starters.clear();
+        for (List<Starter> phase : List.of(starters, servers, jobs)) {
+            for (Starter starter : phase) {
+                if (stopRequested) return false;
+                invoke("starting " + starter.name(), starter.task());
+            }
+            phase.clear();
+        }
+        return !stopRequested;
     }
+
+    /** Publishes {@link Started}. A program that is told to stop calls no further listener. */
+    void announce() { events.announce(new Started(), () -> !stopRequested); }
 
     /** Null for {@code events.store=memory}. */
     private SharedEvents sharedEvents() {
@@ -396,17 +426,69 @@ public final class Container implements AutoCloseable {
         }
     }
 
-    /** Java ends when its hooks have. If another thread is closing already, that one is waited for, but not for ever: it may be waiting for Java to end. */
-    void closeAtExit() {
-        close();
+    /** From now on a program that is told to stop closes this application, however far {@code starter} has got with starting it. */
+    void closeAtExitFrom(Thread starter) {
+        startingThread = starter;
+        shutdownHook = new Thread(this::closeAtExit, "summer-shutdown");
+        Runtime.getRuntime().addShutdownHook(shutdownHook);
+    }
+
+    /** The start has ended, well or not. False if the program was told to stop meanwhile. */
+    boolean startOver() {
+        lifecycle.lock();
         try {
+            startingThread = null;
+            return !stopRequested;
+        } finally {
+            lifecycle.unlock();
+            startOver.countDown();
+        }
+    }
+
+    /** For the thread that was starting, when Java is ending: what comes after {@code Summer.run} would have no application to work with. */
+    void awaitExit(Throwable failure) {
+        LOG.log(System.Logger.Level.INFO, "told to stop while starting");
+        if (failure != null) LOG.log(System.Logger.Level.DEBUG, "the start ended with", failure);
+        while (true) {
+            Thread.interrupted();      // it was interrupted to end the start, and would not park
+            LockSupport.park(this);
+        }
+    }
+
+    /**
+     * Java ends when its hooks have. A start that is still going on is interrupted and waited for, so that no {@code @PreDispose} runs
+     * beside a {@code @PostInit}. If another thread is closing already, that one is waited for, but not for ever: it may be waiting
+     * for Java to end.
+     */
+    private void closeAtExit() {
+        Thread starter;
+        lifecycle.lock();
+        try {
+            stopRequested = true;
+            starter = startingThread;
+        } finally {
+            lifecycle.unlock();
+        }
+        try {
+            // one that called System.exit itself waits for this hook: it will not end its start
+            if (starter != null && !exiting(starter)) {
+                starter.interrupt();
+                if (!startOver.await(START_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
+                    LOG.log(System.Logger.Level.WARNING, "the start did not end when it was told to: closing what there is");
+                }
+            }
+            close();
             if (!stopped.await(2, TimeUnit.MINUTES)) LOG.log(System.Logger.Level.WARNING, "the program ends before the application has closed");
         } catch (InterruptedException e) {
+            close();
             Thread.currentThread().interrupt();
         }
     }
 
-    void shutdownHook(Thread hook) { this.shutdownHook = hook; }
+    private static boolean exiting(Thread thread) {
+        for (StackTraceElement frame : thread.getStackTrace()) if (frame.getClassName().equals("java.lang.Shutdown")) return true;
+        return false;
+    }
 
     /** Stops and closes every component, newest first. A failure is logged and the others still run. Safe to call twice. */
     @Override public void close() {

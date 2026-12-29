@@ -48,7 +48,7 @@ class SchedulerTest {
     private static final String OPENER = IMPORTS + "@Component public class Opener { "
             + " private final CloseJournal close;"
             + " public Opener(CloseJournal close) { this.close = close; }"
-            + " @Start void open() { close.in(\"a\", Duration.ofHours(24), new CloseJournal.Closure(new UUID(1, 2), List.of(\"x\", \"y\"))); } }";
+            + " @PostInit void open() { close.in(\"a\", Duration.ofHours(24), new CloseJournal.Closure(new UUID(1, 2), List.of(\"x\", \"y\"))); } }";
 
     private Compile compiled() throws IOException {
         return new Compile(dir.resolve("app")).sources("t", IMPORTS + "@App @Use(Scheduler.class) public class Main { }",

@@ -9,8 +9,8 @@ import io.github.b077as.summer.core.ForgetsEach;
 import io.github.b077as.summer.core.On;
 import io.github.b077as.summer.core.Provide;
 import io.github.b077as.summer.core.Shared;
-import io.github.b077as.summer.core.Start;
-import io.github.b077as.summer.core.Stop;
+import io.github.b077as.summer.core.PostInit;
+import io.github.b077as.summer.core.PreDispose;
 import io.github.b077as.summer.core.Use;
 
 import javax.annotation.processing.AbstractProcessor;
@@ -381,7 +381,7 @@ public final class SummerProcessor extends AbstractProcessor {
             idle(round, name, "methods belong in a @Controller or a @Component", SummerProcessor::isSummerType);
         }
         idle(round, Provide.class.getName(), "methods belong in a @Module", SummerProcessor::intercepted);
-        for (Class<?> lifecycle : List.of(Start.class, Stop.class, On.class)) {
+        for (Class<?> lifecycle : List.of(PostInit.class, PreDispose.class, On.class)) {
             // in any other class it may be right: a @Provide method can return one
             idle(round, lifecycle.getName(), "is for a component, and this class is not one", owner -> !isSummerType(owner) || intercepted(owner));
         }

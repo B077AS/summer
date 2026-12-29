@@ -6,8 +6,8 @@ import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.RequestScope;
 import io.github.b077as.summer.core.Settings;
-import io.github.b077as.summer.core.Start;
-import io.github.b077as.summer.core.Stop;
+import io.github.b077as.summer.core.PostInit;
+import io.github.b077as.summer.core.PreDispose;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Handler;
 import io.github.b077as.summer.http.HttpServer;
@@ -64,7 +64,7 @@ public class WebServer {
         return routes;
     }
 
-    @Start
+    @PostInit
     public void start() throws IOException {
         if (handler.isEmpty()) {
             LOG.warn("no Handler component: the HTTP server is not started");
@@ -183,7 +183,7 @@ public class WebServer {
         return s == null ? OptionalInt.empty() : OptionalInt.of(s.port());
     }
 
-    @Stop
+    @PreDispose
     public void stop() {
         siteServers.values().forEach(HttpServer::close);
         siteServers.clear();

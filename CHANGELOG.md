@@ -5,6 +5,10 @@ between versions, and this file says when they do.
 
 ## Unreleased
 
+- **Renamed:** `@Start` is now `@PostInit`, and `@Stop` is now `@PreDispose`. Change the annotations and their imports.
+- **`Started`**, an event for what needs a running application: `@On void ready(Started event)`.
+- The web server opens its port only when every `@PostInit` has run, so `server.port()` is empty during `@PostInit`. Jobs start after it.
+- Stopping an application while it is still starting runs the `@PreDispose` methods too.
 - **`summer-redis`**, for Redis 8.4 and Valkey 9.2 or newer. `redis.values("cart", Cart.class, Duration.ofDays(7))` keeps your records, and `update` changes them
   without losing what another server does at the same moment. There are also counters, sets, rankings, locks, and any command with `redis.run`. It is an own
   client without further libraries. `security.store`, `events.store` and `cache.store` can be `redis`.

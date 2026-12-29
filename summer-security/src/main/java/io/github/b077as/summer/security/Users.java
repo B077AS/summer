@@ -6,7 +6,7 @@ import io.github.b077as.summer.core.CurrentTransaction;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.Provider;
-import io.github.b077as.summer.core.Start;
+import io.github.b077as.summer.core.PostInit;
 
 import java.time.Duration;
 import java.util.HashSet;
@@ -49,7 +49,7 @@ public class Users {
         this.others = events.relay("summer.users", this::told);
     }
 
-    @Start
+    @PostInit
     public void report() {
         LOG.log(System.Logger.Level.INFO, "security: users are " + (cacheFor == 0 ? "read on each request that needs them"
                 : "cached for " + Duration.ofMillis(cacheFor) + " on this instance"));

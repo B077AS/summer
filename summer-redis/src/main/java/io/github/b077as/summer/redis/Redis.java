@@ -9,8 +9,8 @@ import io.github.b077as.summer.core.HealthCheck;
 import io.github.b077as.summer.core.Measured;
 import io.github.b077as.summer.core.Metrics;
 import io.github.b077as.summer.core.RedisLink;
-import io.github.b077as.summer.core.Start;
-import io.github.b077as.summer.core.Stop;
+import io.github.b077as.summer.core.PostInit;
+import io.github.b077as.summer.core.PreDispose;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
@@ -153,7 +153,7 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
     public void server(String name) { server = name; }
 
     /** Connects, so that a wrong address or password shows at the start. */
-    @Start public void ready() {
+    @PostInit public void ready() {
         link.first();
         String policy = lasting.isEmpty() ? null : forgetful();
         if (policy != null) {
@@ -460,7 +460,7 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
         timer = metrics.timer("redis", "server", server);
     }
 
-    @Stop @Override public void close() {
+    @PreDispose @Override public void close() {
         List.copyOf(waiting).forEach(Waiting::close);
         link.close();
     }
