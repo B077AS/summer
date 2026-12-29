@@ -1,5 +1,6 @@
 package io.github.b077as.summer.processor;
 
+import java.io.IOException;
 import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.core.Summer;
 import io.github.b077as.summer.starter.WebServer;
@@ -257,6 +258,21 @@ public class SharedEventsTest {
         }
     }
 
+    /** All that lead to the server, or to each server of a Cluster that redis.url names. */
+    private static void closeAllConnections(io.github.b077as.summer.redis.Redis redis) throws IOException {
+        String url = System.getProperty("summer.test.redis");
+        if (!url.startsWith("redis-cluster://")) {
+            redis.run("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes");
+            return;
+        }
+        for (String node : url.substring(url.indexOf("//") + 2).split(",")) {
+            try (var socket = new java.net.Socket(node.substring(0, node.indexOf(':')), Integer.parseInt(node.substring(node.indexOf(':') + 1)))) {
+                socket.getOutputStream().write("CLIENT KILL TYPE normal SKIPME yes\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                socket.getInputStream().read();      // it is done when it answers
+            }
+        }
+    }
+
     /** The connection that waits for events is another one than that for everything else. */
     @Test void redisCanBeAwayForAWhile() throws Exception {
         String url = url("redis");
@@ -266,7 +282,7 @@ public class SharedEventsTest {
             assertEquals(text("before"), next("b"));
             var redis = a.get(io.github.b077as.summer.redis.Redis.class);
             for (int i = 0; i < 5; i++) {
-                redis.run("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes");
+                closeAllConnections(redis);
                 publish(a, "k" + i);
                 assertEquals(text("k" + i), next("b"));
             }

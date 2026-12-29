@@ -215,13 +215,21 @@ class SessionsTest {
     @Test void aFileThatOnlySomeMayReadIsNotForASharedCache() throws Exception {
         java.nio.file.Path site = java.nio.file.Files.createDirectories(dir.resolve("dist/assets"));
         java.nio.file.Files.writeString(site.resolve("app.js"), "1");
+        for (String copy : List.of("app.js.gz", "app.js.br")) java.nio.file.Files.writeString(site.resolve(copy), "packed");
         Compile c = compile("FormLogin.class", API, "@Component public class Closed implements SecurityRules {"
-                + " public void rules(Rules r) { r.group(\"/assets/**\"); } }");
+                + " public void rules(Rules r) { r.group(\"/assets/app.js\"); } }");
         try (Container app = c.app("t.MainWiring").property("web.static.dir", site.getParent().toString()).property("web.spa", "true").start()) {
             Handler h = app.get(Handler.class);
             assertEquals(401, InProcess.get("/assets/app.js").send(h).status());
+            // the rule names the file, and its compressed copies are the same file
+            for (String copy : List.of("/assets/app.js.gz", "/assets/app.js.br", "/ASSETS/App.js.GZ")) {
+                int status = InProcess.get(copy).send(h).status();
+                assertTrue(status == 401 || status == 404, copy + " " + status);     // 404 where names have one case
+            }
             assertEquals("private, max-age=31536000, immutable",
                     InProcess.get("/assets/app.js").header("Cookie", cookie(login(h, "ann", "secret"))).send(h).header("Cache-Control"));
+            assertEquals("private, max-age=31536000, immutable",
+                    InProcess.get("/assets/app.js.gz").header("Cookie", cookie(login(h, "ann", "secret"))).send(h).header("Cache-Control"));
         }
     }
 

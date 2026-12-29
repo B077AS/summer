@@ -47,7 +47,10 @@ final class Answers {
         spent = 0;
         over = null;
         Object answer = value(read(), 0);
-        return over == null ? answer : new Refused(over);
+        if (over == null) return answer;
+        // taken for the answer to a command, every answer after it would go to the wrong one
+        if (answer instanceof Push) throw new IOException("a message from the server that is too large: " + over);
+        return new Refused(over);
     }
 
     private Object value(int type, int depth) throws IOException {
@@ -194,6 +197,7 @@ final class Answers {
             text[n++] = (byte) c;
         }
         if (read() != '\n') throw new IOException("a line without its end");
+        spend(n);
         return new String(text, 0, n, StandardCharsets.UTF_8);
     }
 

@@ -208,6 +208,8 @@ class PagesTest {
         rejected("Box box", "<script>\n// @page\nconst box = {hidden: ''};\n</script>", "is never sent");
         rejected("Object thing", "<script>\n// @page\nconst thing = {};\n</script>", "make a record");
         rejected("String name", "{can('x')}", "needs summer-security");
+        rejected("String name", "<div hx-disable>{name}</div>", "use hx-ignore");
+        rejected("String name", "<div data-hx-disable=\"\">{name}</div>", "use hx-ignore");
         rejected("String name", "<a data-hx-on:click=\"{name}\">x</a>", "could run as code");
         rejected("String name", "<script src=\"{name}\"></script>", "starts with a fixed path");
         rejected("String name", "<block sm-show=\"name\">x</block>", "needs a real element");

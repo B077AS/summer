@@ -63,6 +63,9 @@ final class Caching {
             graph.error(t, "a class with @Cached or @Forgets methods cannot be final or a record: a subclass acts on them");
             return;
         }
+        if (b.scope != Node.Scope.SINGLETON && all.stream().anyMatch(Caching::cached)) {
+            graph.error(t, "a component with @Cached methods is a singleton: what they return is kept for everybody");
+        }
         for (ExecutableElement m : all) if (cached(m) && overridable(graph, m, t, "@Cached")) cached(graph, b, t, m);
         for (ExecutableElement m : all) {
             Forgets[] forgets = m.getAnnotationsByType(Forgets.class);
@@ -125,7 +128,7 @@ final class Caching {
         if (shape.problem == null && Conversion.hidden(kept) != null) shape.problem = Conversion.hidden(kept) + " is private";
         if (shape.problem == null && token == null) shape.problem = "JSON cannot be written for " + Conversion.name(kept);
         String field = "cache" + b.cached.size();
-        b.cached.put(name, new Cached(m, field, t.getSimpleName() + "." + name, nanos, annotation.max(), returns, kept, optional, token, shape.hash(), shape.problem));
+        b.cached.put(name, new Cached(m, field, t.getQualifiedName() + "." + name, nanos, annotation.max(), returns, kept, optional, token, shape.hash(), shape.problem));
     }
 
     /** Whether the same values always make the same text, and others another one. */

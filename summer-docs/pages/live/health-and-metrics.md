@@ -89,7 +89,7 @@ What is there without a line of code:
 | `cache_size` | results in memory |
 | `redis_seconds` | commands to Redis: how many, and how long they took |
 | `redis_failures_total` | commands without an answer: Redis was away or too slow |
-| `redis_primary_changes_total` | how often [Sentinel](../data/redis.md#sentinel) named another primary |
+| `redis_primary_changes_total` | how often [Sentinel](../data/redis.md#sentinel) or a [Cluster](../data/redis.md#cluster) put another primary in place of one |
 | `redis_connections_total`, `redis_waiting` | how often the connection was opened, and commands that wait for their answer now |
 | `shared_events_sent_total`, `shared_events_received_total` | `@Shared` events for other servers, and from them |
 | `shared_events_dropped_total` | events that did not reach the others, because the database or Redis did not answer or did not keep up |

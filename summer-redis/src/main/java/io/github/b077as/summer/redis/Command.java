@@ -14,7 +14,7 @@ final class Command {
     /** These change or occupy the connection that everybody shares. */
     private static final Set<String> NOT_SHARED = Set.of("SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "UNSUBSCRIBE", "PUNSUBSCRIBE", "SUNSUBSCRIBE", "MONITOR",
             "MULTI", "EXEC", "DISCARD", "WATCH", "UNWATCH", "SELECT", "HELLO", "AUTH", "RESET", "QUIT", "SYNC", "PSYNC", "READONLY", "READWRITE", "ASKING",
-            "BLPOP", "BRPOP", "BRPOPLPUSH", "BLMOVE", "BLMOVEM", "BLMPOP", "BZPOPMIN", "BZPOPMAX", "BZMPOP", "BZMOVE", "WAIT", "WAITAOF");
+            "BLPOP", "BRPOP", "BRPOPLPUSH", "BLMOVE", "BLMOVEM", "BLMPOP", "BZPOPMIN", "BZPOPMAX", "BZMPOP", "BZMOVE", "WAIT", "WAITAOF", "REPLCONF");
 
     private byte[] bytes;
     private int size;
@@ -50,18 +50,19 @@ final class Command {
     /** For {@code redis.run}: refuses what would take the connection away from everybody else. */
     static void shared(Object... command) {
         if (command.length == 0) throw new IllegalArgumentException("a command has a name");
-        String name = String.valueOf(command[0]).toUpperCase(Locale.ROOT);
+        String name = word(command[0]).toUpperCase(Locale.ROOT);
         String why = null;
         if (NOT_SHARED.contains(name)) {
             why = name.equals("MULTI") || name.equals("EXEC") ? ": use redis.atomic(...)" : "";
         } else if (command.length > 1 && name.equals("CLIENT")) {
-            String what = String.valueOf(command[1]).toUpperCase(Locale.ROOT);
+            String what = word(command[1]).toUpperCase(Locale.ROOT);
             if (Set.of("REPLY", "TRACKING", "CACHING", "SETNAME", "NO-EVICT", "NO-TOUCH", "PAUSE").contains(what)) why = "";
-        } else if (command.length > 1 && name.equals("SCRIPT") && "DEBUG".equalsIgnoreCase(String.valueOf(command[1]))) {
+        } else if (command.length > 1 && name.equals("SCRIPT") && "DEBUG".equalsIgnoreCase(word(command[1]))) {
             why = "";
         } else if (name.startsWith("XREAD") || name.equals("TS.READ")) {
-            for (Object part : command) {
-                String text = String.valueOf(part);
+            // in XREADGROUP the names of the group and of the consumer come first, and they can be any word
+            for (int i = name.equals("XREADGROUP") ? 4 : 1; i < command.length; i++) {
+                String text = word(command[i]);
                 if (text.equalsIgnoreCase("STREAMS")) break;        // names of keys from here on
                 if (text.equalsIgnoreCase("BLOCK")) why = " with BLOCK";
             }
@@ -69,6 +70,9 @@ final class Command {
         if (why != null) throw new IllegalArgumentException(name + (why.startsWith(":") ? "" : why) + " would stop everybody else on the shared connection"
                 + (why.startsWith(":") ? why : ""));
     }
+
+    /** An argument as a word of a command: also one that is given as bytes. */
+    static String word(Object argument) { return argument instanceof byte[] raw ? new String(raw, StandardCharsets.UTF_8) : String.valueOf(argument); }
 
     private void argument(Object value) {
         switch (value) {
@@ -109,6 +113,18 @@ final class Command {
         limit(length);
         size = at;
         end();
+    }
+
+    /** One argument as it goes to Redis: of a key, this says which server of a Cluster has it. */
+    static byte[] bytes(Object value) {
+        return switch (value) {
+            case byte[] raw -> raw;
+            case Double d -> number(d).getBytes(StandardCharsets.US_ASCII);
+            case Float f -> number(f.doubleValue()).getBytes(StandardCharsets.US_ASCII);
+            case Enum<?> e -> e.name().getBytes(StandardCharsets.UTF_8);
+            case String text -> Arrays.copyOf(utf8(text).array(), utf8(text).limit());
+            default -> value.toString().getBytes(StandardCharsets.UTF_8);
+        };
     }
 
     /** Half a character is refused: as a question mark, two different keys would be one. */

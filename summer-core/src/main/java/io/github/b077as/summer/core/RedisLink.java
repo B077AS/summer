@@ -45,10 +45,11 @@ public interface RedisLink {
     }
 
     /**
-     * Has the server say which keys are changed by others, or have expired. One follower for each Redis.
+     * Has the server say which keys are changed by others, or have expired. One follower for each Redis. In a Cluster each of its
+     * servers says it, on a thread of its own.
      *
      * @param prefix  what the keys begin with, {@link #key} included
-     * @param changed gets them, on the thread that all answers come on: it must be quick
+     * @param changed gets them, on the thread that the answers of that server come on: it must be quick
      * @param lost    changes may have been missed. Called before anything else is sent on a new connection
      */
     void follow(String prefix, Consumer<List<String>> changed, Runnable lost);
@@ -58,6 +59,11 @@ public interface RedisLink {
      * missing on it. Called before anything is sent to the new one.
      */
     void failedOver(Runnable then);
+
+    /**
+     * Every key that fits the pattern, a few at a time: {@code SCAN}, on each server of a Cluster. A key can come twice.
+     */
+    void scan(String pattern, Consumer<List<String>> found);
 
     /** Whether there is a connection right now. */
     boolean connected();

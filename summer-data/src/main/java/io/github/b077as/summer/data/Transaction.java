@@ -238,7 +238,7 @@ public final class Transaction {
                 try {
                     ending.action.accept(context.kept.contains(ending.source));
                 } catch (RuntimeException e) {      // must not hide why it was rolled back
-                    LOG.log(System.Logger.Level.ERROR, "what had to stay after a transaction could not be written", e);
+                    LOG.log(System.Logger.Level.ERROR, "what had to be done at the end of a transaction failed", e);
                 }
             }
         }

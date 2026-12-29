@@ -81,8 +81,8 @@ public class Stock {
 
 A new price can change every list of cheap products. `all = true` forgets all of them, whatever the arguments were.
 
-If Summer cannot tell what to forget, the build stops and says so. In a [transaction](transactions.md), it is forgotten when the changes are saved, and not at all if
-they are taken back.
+If Summer cannot tell what to forget, the build stops and says so. In a [transaction](transactions.md), it is forgotten once the transaction has ended, and before anything
+that waits for the save, such as the listeners of its events. It is also forgotten if the changes are taken back: the next call then loads it again.
 
 > [!NOTE]
 > Both are for calls through the object, and for calls from one method to another in the same class. The class cannot be `final`, and the methods cannot be `private`.
@@ -94,7 +94,8 @@ they are taken back.
   answer for somebody else. Pass the id of the user as a parameter.
 - **Nothing is kept** of an exception, of `null` and of an empty `Optional`. The next call tries again.
 - **Parameters** can be texts, numbers, enums, UUIDs, dates, and lists of these.
-- **In a `@Tx` that can write**, the method always runs, so that you see your own changes.
+- **In a `@Tx` that can write**, the method always runs, so that you see your own changes. In a `@Tx(readOnly = true)` it takes what is kept, but keeps nothing new.
+- **The class is a normal component**, of which there is one: a `@PerRequest` one cannot have `@Cached` methods.
 - **It keeps 10,000 answers** for each method. Then the ones that nobody asked for go first. `@Cached(value = "10m", max = 500)` keeps fewer.
 
 ## Several servers

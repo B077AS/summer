@@ -24,7 +24,7 @@ final class Line {
 
     private static final int NEW = 0, SENT = 1, ANSWERED = 2, NOT_SENT = 3, BROKEN = 4;
 
-    private static final class Call {
+    static final class Call {
         final Thread who;
         /** One for a command, several for a block of them. */
         final Object[] answers;
@@ -116,9 +116,17 @@ final class Line {
      * @throws NotSent        if it certainly did not reach the server
      * @throws RedisException if there is no answer: nobody knows what became of it
      */
-    Object[] ask(byte[] command, int answers, long deadline) throws NotSent {
+    Object[] ask(byte[] command, int answers, long deadline) throws NotSent { return await(submit(command, answers, deadline)); }
+
+    /** Sends without waiting: the same thread then asks {@link #await}. So one thread can ask several servers at once. */
+    Call submit(byte[] command, int answers, long deadline) throws NotSent {
         Call call = new Call(Thread.currentThread(), answers, deadline);
         if (add(command, call)) write(ROUNDS);
+        return call;
+    }
+
+    Object[] await(Call call) throws NotSent {
+        long deadline = call.deadline;
         boolean interrupted = false;
         try {
             while (call.state < ANSWERED) {
@@ -228,10 +236,13 @@ final class Line {
             }
         } catch (Throwable e) {
             fail(e);
+        } finally {
+            // only this thread takes from the queue: were another to, an answer could go to the call behind the one it is for
+            for (Call call = waiting.poll(); call != null; call = waiting.poll()) call.end(BROKEN);
         }
     }
 
-    /** Ends it, once. What was not sent can go over another one; for the rest nobody knows. */
+    /** Ends it, once. What was not sent can go over another one; for the rest nobody knows, and the reading thread says so. */
     void fail(Throwable reason) {
         List<Call> unsent;
         lock.lock();
@@ -252,7 +263,6 @@ final class Line {
         }
         ended.run();
         for (Call call : unsent) call.end(NOT_SENT);
-        for (Call call = waiting.poll(); call != null; call = waiting.poll()) call.end(BROKEN);
     }
 
     /**

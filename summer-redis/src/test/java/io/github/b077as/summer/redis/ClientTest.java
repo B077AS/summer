@@ -5,9 +5,12 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -82,6 +85,72 @@ class ClientTest {
         assertEquals("next", in.next());
     }
 
+    /** A message that is too large is no answer to a command: taken for one, every answer after it would go to the wrong caller. */
+    @Test void aMessageTooLargeEndsTheConnection() {
+        assertThrows(IOException.class, () -> read(">2\r\n$10\r\ninvalidate\r\n*1\r\n$2000\r\n" + "x".repeat(2000) + "\r\n+next\r\n"));
+    }
+
+    @Test void longLinesCountAgainstTheLimit() throws IOException {
+        byte[] line = ("+" + "x".repeat(65_000) + "\r\n").getBytes();
+        int n = Answers.LARGEST / 65_000 + 10;
+        List<java.io.InputStream> parts = new ArrayList<>(List.of(new ByteArrayInputStream(("*" + n + "\r\n").getBytes())));
+        for (int i = 0; i < n; i++) parts.add(new ByteArrayInputStream(line));
+        var in = new Answers(new java.io.SequenceInputStream(java.util.Collections.enumeration(parts)), 1000);
+        assertInstanceOf(Answers.Refused.class, in.next());
+    }
+
+    /** Whoever closes it while answers arrive, an answer goes to the call that it is for, or to none. */
+    @Test void aConnectionThatIsClosedMeanwhile() throws Exception {
+        int commands = 300;
+        try (var server = new ServerSocket(0); var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int round = 0; round < 300; round++) {
+                var tcp = new Socket("127.0.0.1", server.getLocalPort());
+                var peer = server.accept();
+                threads.submit(() -> {
+                    var in = new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.UTF_8));
+                    var all = new StringBuilder();
+                    for (int i = 0; i < commands; i++) {
+                        for (int skipped = 0; skipped < 4; skipped++) in.readLine();
+                        String id = in.readLine();
+                        all.append('$').append(id.length()).append("\r\n").append(id).append("\r\n");
+                    }
+                    peer.getOutputStream().write(all.toString().getBytes(StandardCharsets.UTF_8));
+                    return null;
+                });
+                var line = new Line(tcp, tcp, 1000, 5_000_000_000L, push -> { }, () -> { }, "summer-redis-test");
+                List<Line.Call> calls = new ArrayList<>();
+                for (int i = 0; i < commands; i++) calls.add(line.submit(Command.encode(1000, "ECHO", i), 1, System.nanoTime() + 5_000_000_000L));
+                var closing = threads.submit(() -> {
+                    while (calls.getFirst().state < 2) Thread.onSpinWait();
+                    line.fail(new IOException("closed meanwhile"));
+                });
+                for (int i = 0; i < commands; i++) {
+                    try {
+                        assertEquals(String.valueOf(i), Answers.text(line.await(calls.get(i))[0]), "round " + round);
+                    } catch (RedisException | Line.NotSent broken) {
+                        // it says that there is no answer
+                    }
+                }
+                closing.get();
+                peer.close();
+            }
+        }
+    }
+
+    /** A block that a replica refuses says so in its second answer and later, not in the first. */
+    @Test void aBlockOnAReplicaLeavesTheConnection() throws IOException {
+        try (var server = new FakeServer((command, out, socket) -> switch (command.getFirst()) {
+            case "SET" -> "-READONLY You can't write against a read only replica.\r\n";
+            case "EXEC" -> "-EXECABORT Transaction discarded because of previous errors.\r\n";
+            default -> null;
+        }); Redis redis = redis(server.url(), 1000)) {
+            redis.ready();
+            assertThrows(RedisException.class, () -> redis.atomic(all -> all.run("SET", "a", "b")));
+            redis.run("PING");
+            assertEquals(2, server.connections.get());
+        }
+    }
+
     // ---------------------------------------------------------------- what is sent
 
     private static String sent(Object... command) { return new String(Command.encode(1000, command), StandardCharsets.UTF_8); }
@@ -104,7 +173,8 @@ class ClientTest {
     @Test void whatWouldTakeTheConnectionIsRefused() throws IOException {
         try (var server = new FakeServer((command, out, socket) -> null); Redis redis = redis(server.url(), 1000)) {
             for (Object[] command : new Object[][] {{"SUBSCRIBE", "x"}, {"subscribe", "x"}, {"BLPOP", "x", 0}, {"MULTI"}, {"SELECT", 1}, {"HELLO", 2}, {"CLIENT", "reply", "off"},
-                    {"XREAD", "BLOCK", 0, "STREAMS", "x", "$"}, {"MONITOR"}, {"RESET"}, {"SCRIPT", "DEBUG", "YES"}, {}}) {
+                    {"XREAD", "BLOCK", 0, "STREAMS", "x", "$"}, {"MONITOR"}, {"RESET"}, {"SCRIPT", "DEBUG", "YES"}, {"REPLCONF", "ACK", 0}, {"SUBSCRIBE".getBytes(), "x"},
+                    {"CLIENT", "reply".getBytes(), "off"}, {"XREADGROUP", "GROUP", "streams", "c", "BLOCK", 0, "STREAMS", "x", ">"}, {}}) {
                 assertThrows(IllegalArgumentException.class, () -> redis.run(command));
                 assertThrows(IllegalArgumentException.class, () -> redis.atomic(all -> all.run(command)));
             }

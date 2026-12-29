@@ -337,6 +337,17 @@ public class CachedTest {
                     %1$s.LOG.add("inside " + note(id));
                     if (text.equals("undo")) throw new IllegalStateException("undo");
                 }
+                @Tx @Forgets("note") public void tell(long id, String text) {
+                    db.sql("update note set text = :text where id = :id").bind("text", text).bind("id", id).update();
+                    io.github.b077as.summer.data.Transaction.afterCommit(() -> %1$s.LOG.add("told " + note(id)));
+                }
+                @Tx public void aroundTell(long id, String text) { tell(id, text); }
+                @Cached("1m") public String many(java.util.List<Long> ids) { %1$s.load(); return "x"; }
+                @Tx @Forgets("many") public void edit(java.util.List<Long> ids) { }
+                @Tx public void reuse(java.util.List<Long> ids) {
+                    edit(ids);
+                    ids.clear();
+                }
                 @Tx public void around(long id, String text) {
                     change(id, text);
                     %1$s.LOG.add("around " + note(id));
@@ -371,6 +382,27 @@ public class CachedTest {
             call(c, app, "Notes", "around", 1L, "two");
             assertEquals(List.of("inside two", "around two", "others one"), LOG);
             assertEquals("two", call(c, app, "Notes", "note", 1L));
+        }
+    }
+
+    /** What waits for the commit, as the listeners of events do, reads what is new. */
+    @Test void whatRunsAfterTheCommitReadsWhatIsNew() throws Exception {
+        String url = "jdbc:h2:mem:c" + System.nanoTime() + ";DB_CLOSE_DELAY=-1";
+        try (var db = java.sql.DriverManager.getConnection(url); var s = db.createStatement()) {
+            s.execute("create table note (id bigint primary key, text varchar(50))");
+            s.execute("insert into note values (1, 'one')");
+        }
+        Compile c = compile("@App @Use(io.github.b077as.summer.data.Database.class) public class Main { }", NOTES).expectSuccess();
+        try (Container app = start(c, "db.url", url, "db.user", "", "db.password", "")) {
+            assertEquals("one", call(c, app, "Notes", "note", 1L));
+            call(c, app, "Notes", "tell", 1L, "two");
+            call(c, app, "Notes", "aroundTell", 1L, "three");
+            assertEquals(List.of("told two", "told three"), LOG);
+            call(c, app, "Notes", "many", List.of(1L));
+            int loads = LOADS.get();
+            call(c, app, "Notes", "reuse", new ArrayList<>(List.of(1L)));
+            call(c, app, "Notes", "many", List.of(1L));
+            assertEquals(loads + 1, LOADS.get(), "the list was changed after it said what to forget");
         }
     }
 
@@ -445,6 +477,12 @@ public class CachedTest {
         assertTrue(c.errors().contains("needs it to be a @Component") || c.errors().contains("need it to be a @Component"), c.errors());
     }
 
+    @Test void aComponentThatExistsMoreThanOnceKeepsNothing() throws Exception {
+        Compile c = compile(APP, "@Component @PerRequest public class Cart { @Cached(\"1m\") public int total() { return 1; } }");
+        assertFalse(c.ok);
+        assertTrue(c.errors().contains("is a singleton"), c.errors());
+    }
+
     // ---------------------------------------------------------------- in Redis
 
     private static String redis() {
@@ -493,6 +531,26 @@ public class CachedTest {
                 call(c, b, "Shop", "product", 2L);
                 return LOADS.get() == 1;
             });
+        }
+    }
+
+    /** What is forgotten while the application stops has to reach Redis, which is therefore stopped last. */
+    @Test void whatIsForgottenWhileStoppingReachesRedis() throws Exception {
+        redis();
+        String last = """
+                @Component public class Last {
+                    @Cached("1m") public String text() { %1$s.load(); return "x"; }
+                    @Forgets("text") public void changed() { }
+                    @Stop public void bye() { changed(); }
+                }""".formatted(CachedTest.class.getName());
+        Compile c = compile(REDIS_APP, last).expectSuccess();
+        String prefix = prefix();
+        try (Container a = server(c, prefix)) {
+            call(c, a, "Last", "text");
+        }
+        try (Container b = server(c, prefix)) {
+            call(c, b, "Last", "text");
+            assertEquals(2, LOADS.get(), "the first one forgot it on its way out");
         }
     }
 
@@ -703,7 +761,7 @@ public class CachedTest {
 
     @ParameterizedTest @ValueSource(strings = {"rename", "clear"})
     void withoutRedisTheMethodRunsAndNothingOldStays(String how) throws Exception {
-        Assumptions.assumeFalse(redis().startsWith("redis-sentinel://"), "the wire is put before one server");
+        Assumptions.assumeFalse(redis().startsWith("redis-sentinel://") || redis().startsWith("redis-cluster://"), "the wire is put before one server");
         Compile c = compile(REDIS_APP, PRODUCT, SHOP, COLOR).expectSuccess();
         String prefix = prefix();
         try (Wire wire = new Wire(); Container a = server(c, prefix, "redis.url", wire.url(), "redis.timeout", "300ms"); Container b = server(c, prefix)) {

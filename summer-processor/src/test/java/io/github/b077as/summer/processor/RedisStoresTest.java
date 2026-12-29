@@ -326,9 +326,10 @@ class RedisStoresTest {
         attempts.attempt("ann", "1", "phone");
         new RedisRateLimiter(redis).check("k", 5, Duration.ofMinutes(1));
         new RedisResetStore(redis).put("ann", "t", now + 60_000);
-        List<?> keys = ((List<?>) redis.run("KEYS", "test-*")).stream().filter(k -> ((String) k).startsWith(prefix)).toList();
+        var keys = new java.util.HashSet<String>();
+        redis.scan("test-*", found -> found.stream().filter(k -> k.startsWith(prefix)).forEach(keys::add));
         assertTrue(keys.size() >= 11, keys.toString());
-        for (Object key : keys) assertTrue((Long) redis.run("PTTL", key) > 0, key.toString());
+        for (String key : keys) assertTrue((Long) redis.run("PTTL", key) > 0, key);
     }
 
     private static final String IMPORTS = "import io.github.b077as.summer.web.*; import io.github.b077as.summer.security.*; ";
@@ -438,7 +439,7 @@ class RedisStoresTest {
             app.get(SessionStore.class).put("k", new Session("ann", 1, 1));
             assertEquals(1L, main.run("EXISTS", prefix + "blog:summer:session:k"));
             h.getClass().getMethod("text").invoke(h);
-            assertEquals(1L, main.run("EXISTS", prefix + "blog:summer:cache:Holder.text"));
+            assertEquals(1L, main.run("EXISTS", prefix + "blog:summer:cache:t.Holder.text"));
         }
         for (String[] wrong : new String[][] {{"url", "is not a name for a server"}, {"Blog", "is not a name for a server"}, {"a\", \"a", "twice"}}) {
             Compile no = new Compile(dir.resolve("no" + System.nanoTime())).sources("t",

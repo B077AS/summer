@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,6 +35,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Redis or Valkey: {@code @Use(Redis.class)}, and {@code redis.url}. What an application keeps there is declared once, with a
@@ -55,6 +57,7 @@ import java.util.function.Consumer;
  * server, {@link RedisServers}.
  * <p>
  * With {@code redis.url=redis-sentinel://host,host,host/name} it follows the primary that Redis Sentinel names.
+ * With {@code redis.url=redis-cluster://host,host,host} the keys are spread over the servers of a Redis Cluster.
  * <p>
  * Redis takes no part in a transaction ({@code @Tx}): what is done here stays done. {@code Transaction.afterCommit} waits for the
  * commit.
@@ -65,7 +68,8 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
     /** For what is to stay until it is removed. */
     public static final Duration FOREVER = Duration.ofSeconds(Long.MAX_VALUE);
 
-    private final Link link;
+    private final Backend link;
+    private final int longest;
     private final String prefix;
     private final Map<String, String> names = new ConcurrentHashMap<>();
     private final Map<String, String> scripts = new ConcurrentHashMap<>();
@@ -84,12 +88,13 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
                  @Config("redis.sentinel.user") @Default("") String sentinelUser,
                  @Config("redis.sentinel.password") @Default("") String sentinelPassword) {
         Target target = Target.of(url, user, password, sentinelUser, sentinelPassword);
-        for (Address address : target.sentinel() ? target.sentinels() : List.of(target.server())) {
-            // the password of Redis goes to where the Sentinels are, or further
+        for (Address address : target.named()) {
+            // the password of Redis goes to where the Sentinels or the servers of a Cluster are, or further
             String sent = address.password().isEmpty() ? target.server().password() : address.password();
             if (!address.tls() && !sent.isEmpty() && !address.here() && !allowPlaintext) {
                 throw new IllegalArgumentException("redis.url: the password would go to another machine unencrypted. Use "
-                        + (target.sentinel() ? "rediss-sentinel://" : "rediss://") + ", or set redis.allow-plaintext=true if nobody else can listen on that network");
+                        + (target.sentinel() ? "rediss-sentinel://" : target.clustered() ? "rediss-cluster://" : "rediss://")
+                        + ", or set redis.allow-plaintext=true if nobody else can listen on that network");
             }
         }
         if (timeout.toMillis() < 10 || timeout.toMinutes() > 10) throw new IllegalArgumentException("redis.timeout: from 10ms to 10m");
@@ -103,7 +108,11 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
         if (longest < 256 * 1024 || longest > Answers.LARGEST) throw new IllegalArgumentException("redis.max-value: from 256KB to 64MB");
         this.prefix = prefix;
         Command.utf8(prefix);
-        this.link = new Link(target, target.server().tls() ? sockets(trust) : null, timeout, (int) longest, allowPlaintext);
+        // braces say which server of a Cluster a key is on: with them in the prefix, every key would be on one
+        if (target.clustered() && (prefix.contains("{") || prefix.contains("}"))) throw new IllegalArgumentException("redis.prefix: no { or } with a Redis Cluster");
+        SSLSocketFactory secure = target.server().tls() ? sockets(trust) : null;
+        this.link = target.clustered() ? new Cluster(target, secure, timeout, (int) longest, allowPlaintext) : new Link(target, secure, timeout, (int) longest, allowPlaintext);
+        this.longest = (int) longest;
         for (int i = 0; i < turns.length; i++) turns[i] = new ReentrantLock();
     }
 
@@ -240,6 +249,7 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
      */
     public Object run(Object... command) {
         Command.shared(command);
+        link.refuse(command);
         return call(command);
     }
 
@@ -267,11 +277,12 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
         commands.add(new Object[] {"MULTI"});
         work.accept(command -> {
             Command.shared(command);
+            link.refuse(command);
             commands.add(command.clone());
         });
         if (commands.size() == 1) return List.of();
         commands.add(new Object[] {"EXEC"});
-        Object[] answers = ask(Command.encode(link.longest(), commands), commands.size());
+        Object[] answers = timed(() -> link.atomic(commands));
         for (Object answer : answers) if (answer instanceof Answers.Refused refused) throw Answers.error(refused);
         Object all = Answers.text(answers[answers.length - 1]);
         if (!(all instanceof List<?> list)) throw new RedisException("Redis did not carry out the commands");
@@ -284,17 +295,17 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
     // ---------------------------------------------------------------- for modules
 
     @Override public Object call(Object... command) {
-        Object answer = ask(Command.encode(link.longest(), command), 1)[0];
+        Object answer = timed(() -> link.ask(command));
         if (answer instanceof Answers.Refused refused) throw Answers.error(refused);
         return Answers.text(answer);
     }
 
-    private Object[] ask(byte[] commands, int answers) {
+    private <T> T timed(Supplier<T> ask) {
         Metrics.Timer timer = this.timer;
-        if (timer == null) return link.ask(commands, answers);
+        if (timer == null) return ask.get();
         long start = System.nanoTime();
         try {
-            return link.ask(commands, answers);
+            return ask.get();
         } finally {
             timer.record(System.nanoTime() - start);
         }
@@ -302,10 +313,56 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
 
     @Override public List<Object> together(List<Object[]> commands) {
         if (commands.isEmpty()) return List.of();
-        Object[] answers = ask(Command.encode(link.longest(), commands), commands.size());
+        Object[] answers = timed(() -> link.together(commands));
         List<Object> out = new ArrayList<>(answers.length);
         for (Object answer : answers) out.add(Answers.text(answer));
         return out;
+    }
+
+    /** The values of these keys, null for one that is not there. In a Cluster they can be on different servers. */
+    List<?> many(Object[] keys) {
+        if (link instanceof Cluster) {
+            List<Object[]> commands = new ArrayList<>(keys.length);
+            for (Object key : keys) commands.add(new Object[] {"GET", key});
+            return together(commands);
+        }
+        Object[] command = new Object[keys.length + 1];
+        command[0] = "MGET";
+        System.arraycopy(keys, 0, command, 1, keys.length);
+        return (List<?>) call(command);
+    }
+
+    /**
+     * Every key that fits the pattern, a few at a time, from each server of a Cluster: for {@code SCAN}, which {@link #run} refuses
+     * there. A key can come twice.
+     */
+    @Override public void scan(String pattern, Consumer<List<String>> found) {
+        Set<Backend> scanned = new HashSet<>();
+        for (int again = 0; ; again++) {
+            Backend part = null;
+            for (Backend each : link.parts()) if (!scanned.contains(each)) part = each;
+            if (part == null) return;
+            try {
+                scan(part, pattern, found);
+                scanned.add(part);
+            } catch (RedisException e) {
+                // a primary that another took over from meanwhile: the other one is asked
+                if (again >= 1000 || link.parts().contains(part)) throw e;
+            }
+        }
+    }
+
+    private static void scan(Backend part, String pattern, Consumer<List<String>> found) {
+        Object cursor = "0";
+        do {
+            Object answer = part.ask(new Object[] {"SCAN", cursor, "MATCH", pattern, "COUNT", 500});
+            if (answer instanceof Answers.Refused refused) throw Answers.error(refused);
+            List<?> page = (List<?>) Answers.text(answer);
+            List<String> keys = new ArrayList<>();
+            for (Object key : (List<?>) page.getLast()) keys.add((String) key);
+            if (!keys.isEmpty()) found.accept(keys);
+            cursor = page.getFirst();
+        } while (!cursor.equals("0"));
     }
 
     @Override public Object script(String lua, List<String> keys, Object... arguments) {
@@ -316,11 +373,11 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
         command[2] = keys.size();
         for (int i = 0; i < keys.size(); i++) command[3 + i] = keys.get(i);
         System.arraycopy(arguments, 0, command, 3 + keys.size(), arguments.length);
-        Object answer = ask(Command.encode(link.longest(), command), 1)[0];
+        Object answer = timed(() -> link.ask(command));
         if (answer instanceof Answers.Refused refused && refused.text().startsWith("NOSCRIPT")) {       // it was not run: this server has not seen it yet
             command[0] = "EVAL";
             command[1] = lua;
-            answer = ask(Command.encode(link.longest(), command), 1)[0];
+            answer = timed(() -> link.ask(command));
         }
         if (answer instanceof Answers.Refused refused) throw Answers.error(refused);
         return Answers.text(answer);
@@ -352,9 +409,12 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
     /** Why it may drop what is there, or null. */
     String forgetful() {
         try {
-            String memory = String.valueOf(call("INFO", "memory"));
-            String policy = field(memory, "maxmemory_policy:");
-            return Set.of("", "0").contains(field(memory, "maxmemory:")) || Set.of("", "noeviction").contains(policy) ? null : policy;
+            for (Object answer : onEach("INFO", "memory")) {
+                if (!(answer instanceof String memory)) continue;
+                String policy = field(memory, "maxmemory_policy:");
+                if (!Set.of("", "0").contains(field(memory, "maxmemory:")) && !Set.of("", "noeviction").contains(policy)) return policy;
+            }
+            return null;
         } catch (Failure e) {
             return null;        // not every user may ask
         }
@@ -375,17 +435,28 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
 
     @Override public String name() { return server.equals("main") ? "redis" : "redis-" + server; }
 
-    @Override public void check() { call("PING"); }
+    /** For what each server of a Cluster has to be asked by itself. With one server, it is asked. */
+    List<Object> onEach(Object... command) {
+        List<Object> out = new ArrayList<>();
+        for (Backend part : link.parts()) {
+            Object answer = part.ask(command);
+            if (answer instanceof Answers.Refused refused) throw Answers.error(refused);
+            out.add(Answers.text(answer));
+        }
+        return out;
+    }
+
+    @Override public void check() { onEach("PING"); }
 
     @Override public void measure(Metrics metrics) {
         metrics.describe("redis_failures_total", "commands without an answer: Redis was away or too slow");
         metrics.describe("redis_connections_total", "how often the shared connection was opened");
-        metrics.describe("redis_primary_changes_total", "how often Sentinel named another primary");
+        metrics.describe("redis_primary_changes_total", "how often another server became a primary (Sentinel, Cluster)");
         metrics.describe("redis_waiting", "commands whose answer has not come yet");
-        metrics.counter("redis_failures", link.failures::sum, "server", server);
-        metrics.counter("redis_connections", link.connections::sum, "server", server);
-        metrics.counter("redis_primary_changes", link.moves::sum, "server", server);
-        metrics.gauge("redis_waiting", link::waiting, "server", server);
+        metrics.counter("redis_failures", link::failures, "server", server);
+        metrics.counter("redis_connections", link::connections, "server", server);
+        metrics.counter("redis_primary_changes", link::moves, "server", server);
+        metrics.gauge("redis_waiting", link::pending, "server", server);
         timer = metrics.timer("redis", "server", server);
     }
 

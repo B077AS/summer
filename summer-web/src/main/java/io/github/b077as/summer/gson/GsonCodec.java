@@ -144,7 +144,8 @@ public class GsonCodec implements JsonCodec {
                             if (names.stream().noneMatch(object::has)) object.add(names.getFirst(), JsonNull.INSTANCE);
                         }
                     }
-                    return record.fromJsonTree(tree);
+                    // as text: read from the tree, a number too large for its field would be cut to fit, and 1.5 would be 1
+                    return record.fromJson(tree.toString());
                 }
             };
         }

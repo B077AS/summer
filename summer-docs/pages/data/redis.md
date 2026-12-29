@@ -93,7 +93,7 @@ The cart of user 17 is in Redis as `cart:17`, as JSON. Seven days after the last
 > Do not write `get`, change the value and `put` it. If two servers do that at once, one change is lost. `update` notices, and does it again with the new value. So the function you give
 > it may run more than once: let it only make the new value.
 
-A key is a text, a number, a UUID, an enum or a date.
+A key is a text, a whole number, a UUID, an enum or a date.
 
 ## Count
 
@@ -277,6 +277,62 @@ Sentinel tells your application the address of the primary as it sees it. So:
 - Your application must be able to reach that address. In Docker, set `replica-announce-ip` and `sentinel announce-ip`.
 - With encryption, the certificate of each server must have that address in it. To use names instead of numbers, set `sentinel resolve-hostnames yes` and `sentinel announce-hostnames yes`.
 
+## Cluster
+
+A Redis Cluster spreads the keys over several primaries, each with its own replicas. Use it when one server is not enough for your data or your traffic. Name a few of its
+servers:
+
+```properties
+redis.url=redis-cluster://redis1:6379,redis2:6379,redis3:6379
+redis.password=${REDIS_PASSWORD}
+```
+
+Your application asks them for the others, so these only have to be there at the start. The port is 6379 if you leave it out, `rediss-cluster://` is encrypted, and a Cluster has
+no numbered databases.
+
+Your code stays as it is. Values, counters, sets, rankings, locks, sessions, caches and events each find their server, and follow when the Cluster changes. Only commands you
+write yourself have two rules.
+
+**What belongs together needs a shared name in braces.** Redis puts a key on a server by the text in braces, if there is one. `atomic`, and commands with several keys such as
+`SINTER`, work only on keys that are together:
+
+```java Sales.java
+@Component
+@RequiredArgsConstructor
+public class Sales {
+    private final Redis redis;
+
+    public void sell(String product) {
+        redis.atomic(all -> {
+            all.run("DECR", redis.key("left:{" + product + "}"));
+            all.run("RPUSH", redis.key("sold:{" + product + "}"), product);
+        });
+    }
+}
+```
+
+**A command without a key is refused.** `KEYS`, `SCAN`, `DBSIZE` or `FLUSHDB` would reach only one of the servers and answer for a part of the data. `PING`, `TIME` and
+`PUBLISH` are fine.
+
+| What happens | What your application sees |
+|---|---|
+| A primary dies or stops answering | Commands for its keys fail until a replica takes over. How long that takes is `cluster-node-timeout` of Redis, 15 seconds if you do not set it |
+| The other primaries, meanwhile | They go on. At the moment of the takeover they wait about a second, unless your servers have `cluster-require-full-coverage no` |
+| A replica is told to take over, as for maintenance | Commands for its keys wait about a tenth of a second |
+| Keys move to another server, as when you add one | Commands follow them. A block whose keys are moving waits until they have arrived |
+
+> [!WARNING]
+> As with Sentinel, what a primary took just before it died can be missing on the new one. A user's sessions and the list of them can be on different servers, so a login made
+> in that instant may be one that "log out everywhere" no longer reaches. It still ends when its time is over.
+
+The Cluster tells your application the addresses of its servers. So:
+
+- Your application must be able to reach them. In Docker, set `cluster-announce-ip`, or `cluster-announce-hostname` with `cluster-preferred-endpoint-type hostname`.
+- With encryption, the certificate of each server must have that address or name in it.
+- Without encryption, your password only goes to another machine with `redis.allow-plaintext=true`.
+
+A user that may only do certain things also needs `+command +cluster|info +cluster|shards +asking`.
+
 ## Several servers
 
 ```java Shop.java
@@ -325,5 +381,3 @@ With [`summer-monitor`](../live/health-and-metrics.md), `/health` asks Redis too
 ## Limits
 
 - A value has up to 1 MB (`redis.max-value`). Large ones hold up everybody else on the connection.
-- Redis Cluster is not supported. `redis.url` leads to one server that takes changes, by itself or through [Sentinel](#sentinel). The managed Redis of cloud providers usually
-  has such an address too.

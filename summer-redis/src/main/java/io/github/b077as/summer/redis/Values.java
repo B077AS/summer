@@ -43,10 +43,9 @@ public final class Values<T> {
         Map<K, T> out = new LinkedHashMap<>();
         if (keys.isEmpty()) return out;
         List<K> asked = new ArrayList<>(keys);
-        Object[] command = new Object[asked.size() + 1];
-        command[0] = "MGET";
-        for (int i = 0; i < asked.size(); i++) command[i + 1] = key(asked.get(i));
-        List<?> found = (List<?>) redis.call(command);
+        Object[] at = new Object[asked.size()];
+        for (int i = 0; i < at.length; i++) at[i] = key(asked.get(i));
+        List<?> found = redis.many(at);
         for (int i = 0; i < asked.size(); i++) if (found.get(i) != null) out.put(asked.get(i), read(found.get(i)));
         return out;
     }

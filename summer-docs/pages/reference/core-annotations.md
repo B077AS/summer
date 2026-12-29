@@ -317,7 +317,7 @@ It does not compile on a `private`, `static`, `final` or generic method, in a `f
 
 ## `@Forgets`
 
-After this method, what `@Cached` methods of the same class returned is loaded again. In a transaction: once it has committed.
+After this method, what `@Cached` methods of the same class returned is loaded again. In a transaction: once it has ended, before the listeners of its events run.
 
 **Goes on:** a method of a component. It can be there several times.
 

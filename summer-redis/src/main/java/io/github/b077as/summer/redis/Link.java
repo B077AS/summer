@@ -25,9 +25,9 @@ import java.util.function.Consumer;
 /**
  * Keeps the shared {@link Line} open. When it breaks, what has not been sent waits for the next one, for {@code redis.timeout} at
  * most. While Redis stays away nobody waits: each command fails at once. With {@link Sentinels}, the next one leads to the primary
- * they name by then, and it is left as soon as they name another.
+ * they name by then, and it is left as soon as they name another. A {@link Cluster} has one of these for each of its primaries.
  */
-final class Link implements AutoCloseable {
+final class Link implements Backend {
     private static final System.Logger LOG = System.getLogger("io.github.b077as.summer.redis");
     private static final byte[] PING = Command.encode(16, "PING");
     private static final long QUIET = TimeUnit.SECONDS.toNanos(20);
@@ -44,6 +44,9 @@ final class Link implements AutoCloseable {
     private final Target target;
     private final Sentinels sentinels;
     private final boolean allowPlaintext;
+    private final Runnable trouble;
+    /** No longer a primary of the Cluster: what waits for a connection goes elsewhere, and none is opened. */
+    private volatile boolean retired;
     private final SSLSocketFactory tls;
     private final long timeout;
     private final int longest;
@@ -78,7 +81,11 @@ final class Link implements AutoCloseable {
     final LongAdder connections = new LongAdder();
     final LongAdder moves = new LongAdder();
 
-    Link(Target target, SSLSocketFactory tls, Duration timeout, int longest, boolean allowPlaintext) {
+    Link(Target target, SSLSocketFactory tls, Duration timeout, int longest, boolean allowPlaintext) { this(target, tls, timeout, longest, allowPlaintext, null); }
+
+    /** @param trouble null, or for a server of a Cluster: called when it cannot be reached or the connection ends */
+    Link(Target target, SSLSocketFactory tls, Duration timeout, int longest, boolean allowPlaintext, Runnable trouble) {
+        this.trouble = trouble;
         this.target = target;
         this.tls = tls;
         this.timeout = timeout.toNanos();
@@ -88,16 +95,22 @@ final class Link implements AutoCloseable {
                 (to, thread, pushed) -> raw(to, thread, pushed, () -> { }), this::said, this::leaving);
     }
 
-    long timeout() { return timeout; }
+    @Override public long timeout() { return timeout; }
+
+    @Override public long failures() { return failures.sum(); }
+
+    @Override public long connections() { return connections.sum(); }
+
+    @Override public long moves() { return moves.sum(); }
 
     int longest() { return longest; }
 
-    long waiting() {
+    @Override public long pending() {
         Line now = line;
         return now == null ? 0 : now.waiting();
     }
 
-    boolean connected() {
+    @Override public boolean connected() {
         Line now = line;
         return now != null && now.open();
     }
@@ -111,42 +124,107 @@ final class Link implements AutoCloseable {
 
     // ---------------------------------------------------------------- asking
 
+    /** The command was not sent: this server is no longer the one for it. */
+    static final class Elsewhere extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        Elsewhere() { super(null, null, false, false); }
+    }
+
+    /** What {@link #submit} sent, to wait for. */
+    static final class Sent {
+        private Line line;
+        private Line.Call call;
+        private final byte[] command;
+        private final int answers;
+        private final long deadline;
+
+        private Sent(byte[] command, int answers, long deadline) {
+            this.command = command;
+            this.answers = answers;
+            this.deadline = deadline;
+        }
+    }
+
+    /** Sends without waiting. Then {@link #await}, on the same thread. */
+    Sent submit(byte[] command, int answers, long deadline) throws Elsewhere {
+        Sent sent = new Sent(command, answers, deadline);
+        if (heldUntil != 0) held(deadline);
+        send(sent);
+        return sent;
+    }
+
+    private void send(Sent sent) throws Elsewhere {
+        while (true) {
+            Line now = current(sent.deadline);
+            try {
+                sent.call = now.submit(sent.command, sent.answers, sent.deadline);
+                sent.line = now;
+                return;
+            } catch (Line.NotSent again) {
+                // over the next one
+            }
+        }
+    }
+
     /** Answers as they came, the errors among them included. */
-    Object[] ask(byte[] command, int answers) {
+    Object[] await(Sent sent) throws Elsewhere {
+        while (true) {
+            try {
+                Object[] got = sent.line.await(sent.call);
+                // the server was made a replica: by now its name, or Sentinel, may lead to the new primary
+                // any of them: in a block the first answer is that of MULTI, which a replica takes
+                if (replica(got)) sent.line.fail(new IOException("the server is a replica now"));
+                return got;
+            } catch (Line.NotSent again) {
+                send(sent);
+            }
+        }
+    }
+
+    private static boolean replica(Object[] answers) {
+        for (Object each : answers) if (each instanceof Answers.Refused refused && refused.text().startsWith("READONLY")) return true;
+        return false;
+    }
+
+    /** Sends commands as bytes and waits for their answers. */
+    Object[] send(byte[] command, int answers, long deadline) throws Elsewhere { return await(submit(command, answers, deadline)); }
+
+    private Object[] counted(byte[] command, int answers) {
         calls.increment();
         try {
-            long deadline = System.nanoTime() + timeout;
-            if (heldUntil != 0) held(deadline);
-            while (true) {
-                Line now = current(deadline);
-                try {
-                    Object[] got = now.ask(command, answers, deadline);
-                    // the server was made a replica: by now its name, or Sentinel, may lead to the new primary
-                    if (got[0] instanceof Answers.Refused refused && refused.text().startsWith("READONLY")) now.fail(new IOException("the server is a replica now"));
-                    return got;
-                } catch (Line.NotSent again) {
-                    // over the next one
-                }
-            }
+            return send(command, answers, System.nanoTime() + timeout);
+        } catch (Elsewhere gone) {      // only a server of a Cluster is retired
+            failures.increment();
+            throw new RedisException(closed ? "the application is closing: Redis takes no more commands" : "this server of the Redis Cluster is no primary any more: try again");
         } catch (RuntimeException e) {
             failures.increment();
             throw e;
         }
     }
 
-    Object one(Object... command) { return Answers.text(ask(Command.encode(longest, command), 1)[0]); }
+    @Override public Object ask(Object[] command) { return counted(Command.encode(longest, command), 1)[0]; }
 
-    private Line current(long deadline) {
+    @Override public Object[] together(List<Object[]> commands) { return counted(Command.encode(longest, commands), commands.size()); }
+
+    @Override public Object[] atomic(List<Object[]> commands) { return together(commands); }
+
+    @Override public List<Link> parts() { return List.of(this); }
+
+    private Line current(long deadline) throws Elsewhere {
         Line now = line;
         if (now != null && now.open()) return now;
         lock.lock();
         try {
             while (true) {
+                if (retired && (line == null || !line.open())) throw new Elsewhere();
                 if (closed) throw new RedisException("the application is closing: Redis takes no more commands");
                 now = line;
                 if (now != null && now.open()) return now;
-                connect();
-                long left = Math.min(deadline, downSince + timeout) - System.nanoTime();
+                // one that just broke: ended() has not said so yet, and the time without one begins now
+                long since = now != null ? System.nanoTime() : downSince;
+                if (now == null) connect();
+                long left = Math.min(deadline, since + timeout) - System.nanoTime();
                 if (left <= 0) throw new RedisException("Redis " + server() + " cannot be reached" + reason(lastError), lastError);
                 try {
                     changed.awaitNanos(left);
@@ -165,7 +243,7 @@ final class Link implements AutoCloseable {
     // ---------------------------------------------------------------- connecting
 
     /** At the start: one attempt, and what is wrong with it. */
-    void first() {
+    @Override public void first() {
         lock.lock();
         try {
             if (closed || line != null && line.open()) return;
@@ -181,12 +259,21 @@ final class Link implements AutoCloseable {
 
     /** With the lock: has somebody connect, if nobody does. */
     private void connect() {
-        if (connecting || closed) return;
+        if (connecting || closed || retired) return;
         connecting = true;
         if (sentinels != null) sentinels.watch();
         start("summer-redis-connect", () -> {
             int failed = 0;
-            while (!closed) {
+            while (true) {
+                lock.lock();
+                try {
+                    if (closed || retired) {
+                        connecting = false;     // or one that is revived could never connect again
+                        return;
+                    }
+                } finally {
+                    lock.unlock();
+                }
                 try {
                     opened(open());
                     return;
@@ -201,6 +288,7 @@ final class Link implements AutoCloseable {
                         lock.unlock();
                     }
                     if (first && !closed) LOG.log(System.Logger.Level.WARNING, "Redis " + server() + " cannot be reached, trying again" + reason(e));
+                    if (trouble != null && !closed) trouble.run();
                     long pause = Math.min(LONGEST_PAUSE, 50L << Math.min(failed++, 6));
                     // servers that lost it together come back one by one
                     pause(TimeUnit.MILLISECONDS.toNanos(ThreadLocalRandom.current().nextLong(pause / 2, pause + 1)));
@@ -287,8 +375,10 @@ final class Link implements AutoCloseable {
         }
         if (!ours) return;
         Follower follows = follower;
-        if (follows != null) follows.lost.run();
+        // one that leads to no primary stays silent: it would tell again what the primaries tell, its own writes too
+        if (follows != null && !retired) follows.lost.run();
         if (!closed) LOG.log(System.Logger.Level.INFO, "the connection to Redis " + server() + " ended" + reason(which.why()));
+        if (trouble != null && !closed) trouble.run();
     }
 
     /**
@@ -498,11 +588,14 @@ final class Link implements AutoCloseable {
         }
         if (!(hello instanceof Map<?, ?> about)) throw new IOException("the server does not greet as Redis does");
         supported(String.valueOf(about.get("server")), String.valueOf(about.get("version")));
-        if ("cluster".equals(about.get("mode"))) throw new RedisException("it is part of a Redis Cluster, which summer-redis does not work with yet");
+        boolean member = "cluster".equals(about.get("mode"));
+        if (member && trouble == null) throw new RedisException("it is part of a Redis Cluster: redis.url is then redis-cluster://host:6379,host:6379");
+        if (!member && trouble != null) throw new RedisException("it is not part of a Redis Cluster: redis.url is then redis://host:6379");
         if ("sentinel".equals(about.get("mode"))) {
             throw new RedisException("this is Sentinel, not Redis itself: redis.url is then redis-sentinel://host:26379/name");
         }
-        if (!"master".equals(about.get("role"))) {
+        // in a Cluster one that became a replica says where its primary is
+        if (!member && !"master".equals(about.get("role"))) {
             throw new RedisException(sentinels == null ? "it is a replica, which takes no changes: redis.url is the address of the primary"
                     : "Sentinel names " + address + " as primary, and it is a replica: the failover is not over");
         }
@@ -523,7 +616,7 @@ final class Link implements AutoCloseable {
 
     // ---------------------------------------------------------------- being told
 
-    void follow(String prefix, Consumer<List<String>> changed, Runnable lost) {
+    @Override public void follow(String prefix, Consumer<List<String>> changed, Runnable lost) {
         Line now;
         lock.lock();
         try {
@@ -536,7 +629,47 @@ final class Link implements AutoCloseable {
         if (now != null && now.open()) tell(now, follower);     // or the next one begins with it
     }
 
-    void failedOver(Runnable then) { failedOver.add(then); }
+    @Override public void failedOver(Runnable then) { failedOver.add(then); }
+
+    Address address() { return target.server(); }
+
+    /** Ends the connections that wait: the server is no primary any more, nothing will come there. */
+    void dropWaiting() {
+        for (Line each : own) each.fail(new IOException("the server is no primary any more"));
+    }
+
+    /** Connects in the background, if not connected. */
+    void warm() {
+        lock.lock();
+        try {
+            if (line == null || !line.open()) connect();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Its server is no primary any more. */
+    void retire() {
+        lock.lock();
+        try {
+            retired = true;
+            changed.signalAll();
+            hurry.signalAll();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** It is a primary again. */
+    void revive() {
+        if (!retired) return;
+        lock.lock();        // or the thread that connects could be about to stop
+        try {
+            retired = false;
+        } finally {
+            lock.unlock();
+        }
+    }
 
     private void tell(Line line, Follower follows) {
         try {
@@ -554,7 +687,7 @@ final class Link implements AutoCloseable {
 
     private void pushed(List<Object> message) {
         Follower follows = follower;
-        if (follows == null || message.size() < 2 || !"invalidate".equals(Answers.text(message.getFirst()))) return;
+        if (follows == null || retired || message.size() < 2 || !"invalidate".equals(Answers.text(message.getFirst()))) return;
         if (!(message.get(1) instanceof List<?> keys)) {        // null: the whole database was emptied
             follows.lost.run();
             return;
@@ -566,72 +699,84 @@ final class Link implements AutoCloseable {
 
     // ---------------------------------------------------------------- waiting
 
-    RedisLink.Waiting waiting(java.util.Set<RedisLink.Waiting> all) {
-        return new RedisLink.Waiting() {
-            private volatile Line mine;
-            private volatile boolean over;
+    @Override public Waits waiting(Set<RedisLink.Waiting> all) { return new Waits(all); }
 
-            @Override public Object call(Duration longestWait, Object... command) {
-                Line now = mine;
-                try {
-                    Address primary = at;
-                    if (now == null || !now.open() || sentinels != null && primary != null && !primary.equals(now.to)) {
-                        drop(new IOException("another is needed"));
-                        if (over || closed) throw new RedisException("this connection to Redis is closed");
-                        now = open();
-                        mine = now;
-                    }
-                    if (over) throw new RedisException("this connection to Redis is closed");
-                    Object answer = now.ask(Command.encode(longest, command), 1, System.nanoTime() + longestWait.toNanos() + timeout)[0];
-                    if (answer instanceof Answers.Refused refused) throw Answers.error(refused);
-                    return Answers.text(answer);
-                } catch (IOException | Line.NotSent e) {
-                    drop(e);
-                    throw new RedisException("cannot reach Redis " + server() + reason(e), e);
-                } catch (RedisException e) {
-                    drop(e);
-                    throw e;
-                } finally {
-                    if (over) drop(new IOException("closed"));
+    /** A connection of its own, for commands that wait. For one thread at a time. */
+    final class Waits implements RedisLink.Waiting {
+        private final Set<RedisLink.Waiting> all;
+        private volatile Line mine;
+        private volatile boolean over;
+
+        private Waits(Set<RedisLink.Waiting> all) { this.all = all; }
+
+        @Override public Object call(Duration longestWait, Object... command) {
+            Object answer = answer(longestWait, Command.encode(longest, command));
+            if (answer instanceof Answers.Refused refused) throw Answers.error(refused);
+            return Answers.text(answer);
+        }
+
+        /** As it came, an error included. */
+        Object answer(Duration longestWait, byte[] command) {
+            Line now = mine;
+            try {
+                Address primary = at;
+                if (now == null || !now.open() || sentinels != null && primary != null && !primary.equals(now.to)) {
+                    drop(new IOException("another is needed"));
+                    if (over || closed) throw new RedisException("this connection to Redis is closed");
+                    now = open();
+                    mine = now;
                 }
+                if (over) throw new RedisException("this connection to Redis is closed");
+                Object got = now.ask(command, 1, System.nanoTime() + longestWait.toNanos() + timeout)[0];
+                if (got instanceof Answers.Refused) drop(new IOException("refused"));
+                return got;
+            } catch (IOException | Line.NotSent e) {
+                drop(e);
+                if (trouble != null && !closed) trouble.run();
+                throw new RedisException("cannot reach Redis " + server() + reason(e), e);
+            } catch (RedisException e) {
+                drop(e);
+                throw e;
+            } finally {
+                if (over) drop(new IOException("closed"));
             }
+        }
 
-            private Line open() throws IOException {
-                Address to = target.server();
-                if (sentinels != null) {
-                    Line shared = line;
-                    if (shared != null && shared.open()) to = shared.to;
-                    else to = named(sentinels.primary());
-                }
-                Line[] self = new Line[1];
-                Line fresh = raw(to, "summer-redis-wait", message -> { }, () -> {
-                    if (self[0] != null) own.remove(self[0]);
-                });
-                self[0] = fresh;
-                own.add(fresh);
-                if (!fresh.open()) own.remove(fresh);       // it ended before it was there
-                boolean ready = false;
-                try {
-                    greet(fresh);
-                    ready = true;
-                    return fresh;
-                } finally {
-                    if (!ready) fresh.fail(new IOException("not ready"));
-                }
+        private Line open() throws IOException {
+            Address to = target.server();
+            if (sentinels != null) {
+                Line shared = line;
+                if (shared != null && shared.open()) to = shared.to;
+                else to = named(sentinels.primary());
             }
+            Line[] self = new Line[1];
+            Line fresh = raw(to, "summer-redis-wait", message -> { }, () -> {
+                if (self[0] != null) own.remove(self[0]);
+            });
+            self[0] = fresh;
+            own.add(fresh);
+            if (!fresh.open()) own.remove(fresh);       // it ended before it was there
+            boolean ready = false;
+            try {
+                greet(fresh);
+                ready = true;
+                return fresh;
+            } finally {
+                if (!ready) fresh.fail(new IOException("not ready"));
+            }
+        }
 
-            private void drop(Throwable why) {
-                Line now = mine;
-                mine = null;
-                if (now != null) now.fail(why);
-            }
+        private void drop(Throwable why) {
+            Line now = mine;
+            mine = null;
+            if (now != null) now.fail(why);
+        }
 
-            @Override public void close() {
-                over = true;
-                all.remove(this);
-                drop(new IOException("closed"));
-            }
-        };
+        @Override public void close() {
+            over = true;
+            all.remove(this);
+            drop(new IOException("closed"));
+        }
     }
 
     @Override public void close() {

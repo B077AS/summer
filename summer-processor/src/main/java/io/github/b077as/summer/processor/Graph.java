@@ -1124,8 +1124,10 @@ final class Graph {
     private void sort() {
         Map<Node, Boolean> state = new HashMap<>();   // false: on the current path, true: done
         // Http.build() looks these up through Container.current instead of being injected with them: build them first
-        // LogBridge first of all: what a constructor logs through java.util.logging has to arrive
-        for (String name : List.of("io.github.b077as.summer.starter.LogBridge", "io.github.b077as.summer.client.Transport.Factory", Routes.WEB + "JsonCodec")) {
+        // LogBridge first of all: what a constructor logs through java.util.logging has to arrive. And Redis: who was made first is
+        // stopped last, and what @Forgets tells it while the application stops has to get there
+        for (String name : List.of("io.github.b077as.summer.starter.LogBridge", "io.github.b077as.summer.client.Transport.Factory", Routes.WEB + "JsonCodec",
+                "io.github.b077as.summer.redis.Redis")) {
             TypeElement lookedUp = elements.getTypeElement(name);
             if (lookedUp != null) for (Node b : candidates(lookedUp.asType())) visit(b, state, new ArrayDeque<>());
         }

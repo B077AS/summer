@@ -77,18 +77,18 @@ final class Subclass {
                 out.append("        return ").append(cached.field()).append(".get(() -> ").append(call).append(key.equals("()") ? "" : ", " + key.substring(1, key.length() - 1)).append(");\n    }\n");
                 continue;
             }
-            StringBuilder body = new StringBuilder();
+            // inside the transaction, so that what is forgotten is forgotten when it ends, before what waits for its commit
+            StringBuilder body = new StringBuilder("        ").append(nothing ? "" : "return ").append(call).append(";\n");
+            List<Caching.Forgotten> forgotten = node.forgetting.get(m);
+            if (forgotten != null) body = forgetting(body.toString(), forgotten);
             if (node.transactional.contains(m)) {
                 boolean readOnly = Annotations.value(Annotations.find(m, TX), "readOnly") == Boolean.TRUE;
-                body.append("        ").append(nothing ? "" : "return ").append(Rows.PACKAGE).append("Transaction.call(").append(readOnly).append(limits(graph, m)).append(", () -> {\n            ")
-                        .append(nothing ? "" : "return ").append(call).append(";\n")
+                out.append("        ").append(nothing ? "" : "return ").append(Rows.PACKAGE).append("Transaction.call(").append(readOnly).append(limits(graph, m)).append(", () -> {\n")
+                        .append(body.toString().indent(4))
                         .append(nothing ? "            return null;\n" : "").append("        });\n");
             } else {
-                body.append("        ").append(nothing ? "" : "return ").append(call).append(";\n");
+                out.append(body);
             }
-            List<Caching.Forgotten> forgotten = node.forgetting.get(m);
-            if (forgotten == null) out.append(body);
-            else forgetting(out, body.toString(), forgotten);
             out.append("    }\n");
         }
         out.append("}\n");
@@ -109,7 +109,8 @@ final class Subclass {
     }
 
     /** What is in {@code body}, and then what is forgotten, whatever it ended with. */
-    private static void forgetting(StringBuilder out, String body, List<Caching.Forgotten> forgotten) {
+    private static StringBuilder forgetting(String body, List<Caching.Forgotten> forgotten) {
+        StringBuilder out = new StringBuilder();
         out.append("        Throwable failed_ = null;\n        try {\n").append(body.indent(4)).append("        } catch (Throwable error_) {\n            failed_ = error_;\n            throw error_;\n")
                 .append("        } finally {\n            io.github.b077as.summer.core.Cache.forgetting(failed_, () -> {\n");
         for (Caching.Forgotten f : forgotten) {
@@ -118,6 +119,7 @@ final class Subclass {
             out.append(f.cached().field()).append(f.arguments() == null ? ".forgetAll()" : ".forget(" + f.arguments() + ")").append(";\n");
         }
         out.append("            });\n        }\n");
+        return out;
     }
 
     private static String limits(Graph graph, ExecutableElement m) {

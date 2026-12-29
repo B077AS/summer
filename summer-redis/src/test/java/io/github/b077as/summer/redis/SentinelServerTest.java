@@ -165,18 +165,23 @@ class SentinelServerTest {
                     return null;
                 }));
             }
-            Thread.sleep(500);
-            long began = System.nanoTime();
-            trouble.run();
-            long until = System.nanoTime() + 30_000_000_000L;
-            while (primaryPort() == before) {
-                assertTrue(System.nanoTime() < until, "no failover");
-                Thread.sleep(10);
+            long began, switched;
+            try {
+                Thread.sleep(500);
+                began = System.nanoTime();
+                trouble.run();
+                long until = System.nanoTime() + 30_000_000_000L;
+                while (primaryPort() == before) {
+                    assertTrue(System.nanoTime() < until, "no failover");
+                    Thread.sleep(10);
+                }
+                switched = System.nanoTime();
+                settled();
+                Thread.sleep(500);
+            } finally {
+                // or a test that fails waits for its writers until it times out
+                running.set(false);
             }
-            long switched = System.nanoTime();
-            settled();
-            Thread.sleep(500);
-            running.set(false);
             for (Future<?> each : all) each.get();
 
             // the longest time in which no write was done, and how much of it was after Sentinel already had the new primary

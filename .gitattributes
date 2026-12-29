@@ -2,5 +2,6 @@
 .github/native/check.sh text eol=lf
 .github/set-version.sh text eol=lf
 .github/redis/sentinel.sh text eol=lf
+.github/redis/cluster.sh text eol=lf
 # other frameworks, to compare with: not in the languages that GitHub shows
 benchmarks/** linguist-vendored

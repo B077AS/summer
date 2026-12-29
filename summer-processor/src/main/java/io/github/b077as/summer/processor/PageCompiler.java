@@ -728,6 +728,12 @@ final class PageCompiler {
 
     private void attribute(Element e, String name, String value, Context context) {
         if (name.indexOf('{') >= 0) throw new Problem(template, e.line(), "an attribute name cannot be dynamic");
+        // htmx 2 said with this what htmx 4 says with hx-ignore: without a value it now does nothing
+        String plain = name.toLowerCase(Locale.ROOT).replaceFirst("^data-", "");
+        if ((plain.equals("hx-disable") || plain.startsWith("hx-disable:")) && (value == null || value.isBlank())) {
+            throw new Problem(template, e.line(), "hx-disable says what is switched off while a request runs, such as hx-disable=\"this\". "
+                    + "To have htmx leave an element and all inside alone, use hx-ignore");
+        }
         if (value == null) {
             out(" " + name);
             return;

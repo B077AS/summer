@@ -8,14 +8,20 @@ between versions, and this file says when they do.
 - **`summer-redis`**, for Redis 8.4 and Valkey 9.2 or newer. `redis.values("cart", Cart.class, Duration.ofDays(7))` keeps your records, and `update` changes them
   without losing what another server does at the same moment. There are also counters, sets, rankings, locks, and any command with `redis.run`. It is an own
   client without further libraries. `security.store`, `events.store` and `cache.store` can be `redis`.
-  It works with Redis Sentinel: `redis.url=redis-sentinel://host,host,host/name`.
+  It works with Redis Sentinel (`redis.url=redis-sentinel://host,host,host/name`) and with Redis Cluster (`redis-cluster://host,host,host`).
 - **`@Cached("10m")`** keeps what a method returns, and **`@Forgets`** loads it again when something has changed. In memory, or shared by all servers with
   `cache.store=redis`.
+- **React and Vue front ends:** with `web.spa=true` the static files are the front end: they are public, and a browser that opens one of its
+  addresses gets `index.html`. Files under `web.static.immutable` (`/assets/**` with `web.spa`) are kept by the browser for a year.
+- **Static files are compressed**, with `name.br` or `name.gz` beside a file if the build made them, else compressed once by the server.
+- Behind a proxy that changes `Host`, a request from the application's own pages was taken for one from another site. What the browser says in
+  `Sec-Fetch-Site` counts now.
 - **Security:** Logback 1.6.10 instead of 1.5.38, which had CVE-2026-19880, CVE-2026-104721 and WS-2026-0188. They need a `SiftingAppender` or a
   socket receiver, and Summer sets up neither, but an own `logback.xml` could. SLF4J is 2.0.20.
 - **htmx 4.0.2** instead of 2.0.6, in `/summer/htmx.js`. What an application may have to change:
   - An attribute no longer counts for the elements inside: write `hx-target:inherited="#list"` on the outer one.
   - `hx-delete` no longer sends the form around it: add `hx-include="closest form"`.
+  - `hx-disable` around content that is not trusted becomes `hx-ignore`: `hx-disable` now switches elements off while a request runs. Without a value it fails the build.
   - Events have new names, such as `htmx:after:swap` for `htmx:afterSwap`. The htmx site lists them all.
   - The header `HX-Target` is `section#notes`, not `notes`. An own copy of htmx 2 gets whole pages instead of fragments.
   - "Back" loads the page again. As before, an answer with an error status changes nothing on the page.

@@ -141,7 +141,10 @@ final class StaticFiles {
         Found file = asked == null ? null : find(asked);
         if (file == null) return false;
         if (file.real().size() > 1 && others.stream().anyMatch(file.real().getFirst()::equalsIgnoreCase)) return false;
+        List<String> unpacked = guard == null ? null : packedFrom(file.real());
         if (guard != null) checkRealName(guard, segments, asked, options.spa(), file.real());
+        // a compressed copy is the file itself: who may not read that one may not read this one either
+        if (unpacked != null) guard.checkFile(unpacked.toArray(String[]::new), options.spa());
         long size = file.size();
         var request = exchange.request();
         var response = exchange.response();
@@ -155,7 +158,7 @@ final class StaticFiles {
             if (range == null) encoded = encoded(request.headers().first("Accept-Encoding"), asked, file, options.compressionMinSize());
         }
         String tag = encoded == null ? file.tag() : file.tag().substring(0, file.tag().length() - 1) + "-" + encoded.encoding() + "\"";
-        response.setHeader("ETag", tag).setHeader("Cache-Control", cacheFor(file.real(), guard, options))
+        response.setHeader("ETag", tag).setHeader("Cache-Control", cacheFor(file.real(), unpacked, guard, options))
                 .setHeader("Accept-Ranges", "bytes").setHeader("X-Content-Type-Options", "nosniff");
         String known = request.headers().first("If-None-Match");
         if (known != null && matches(known, tag)) {
@@ -197,6 +200,17 @@ final class StaticFiles {
         return true;
     }
 
+    /** The file that this one is a {@code .gz} or {@code .br} copy of, by its real name, or null. */
+    private List<String> packedFrom(List<String> real) throws IOException {
+        String name = real.getLast();
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".gz") && !lower.endsWith(".br")) return null;
+        List<String> names = new ArrayList<>(real);
+        names.set(names.size() - 1, name.substring(0, name.length() - 3));
+        Found original = find(names);
+        return original == null ? null : original.real();
+    }
+
     private Found find(List<String> names) throws IOException {
         return root != null ? onDisk(names) : inJar(names);
     }
@@ -208,10 +222,12 @@ final class StaticFiles {
     }
 
     /** A year for what has its version in its name. What only some may read is not for a shared cache. */
-    private String cacheFor(List<String> real, Guard guard, WebOptions options) {
+    private String cacheFor(List<String> real, List<String> unpacked, Guard guard, WebOptions options) {
         String path = String.join("/", real);
         if (path.endsWith(".html") || options.immutable().stream().noneMatch(path::startsWith)) return cache;
-        return (guard == null || guard.openFile(real.toArray(String[]::new), options.spa()) ? "public" : "private") + ", max-age=31536000, immutable";
+        boolean open = guard == null || guard.openFile(real.toArray(String[]::new), options.spa())
+                && (unpacked == null || guard.openFile(unpacked.toArray(String[]::new), options.spa()));
+        return (open ? "public" : "private") + ", max-age=31536000, immutable";
     }
 
     private static boolean compressible(String type) {

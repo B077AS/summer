@@ -8,8 +8,8 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * After this method, what a {@link Cached} method of the same class returned is loaded again. In a transaction: once it has
- * committed.
+ * After this method, what a {@link Cached} method of the same class returned is loaded again. In a transaction: once it has ended,
+ * and before what waits for it to commit, such as the listeners of its events.
  * <p>
  * It forgets the result for the same arguments. Each parameter of the cached method is looked for among those of this one, by its
  * name and type, and then inside them: with {@code save(Product product)}, the {@code id} is {@code product.id()}.

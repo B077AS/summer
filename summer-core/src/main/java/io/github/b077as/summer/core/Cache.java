@@ -106,6 +106,8 @@ public final class Cache<T> {
     private final Set<String> owed = new HashSet<>();
     private boolean owedAll;
     private volatile boolean owes;
+    /** All is to be forgotten: set without the lock, which {@link #pay} holds while it waits for Redis. */
+    private final AtomicBoolean primaryChanged = new AtomicBoolean();
 
     final LongAdder hits = new LongAdder();
     final LongAdder sharedHits = new LongAdder();
@@ -200,7 +202,8 @@ public final class Cache<T> {
         }
     }
 
-    private void keep(Object key, Loading mine, Object value, long lasts, long before) {
+    /** @param mine what stands in the map for this load: forgetting takes it away */
+    private void keep(Object key, Object mine, Object value, long lasts, long before) {
         if (nothing(value) || lasts <= 0) return;
         long now = System.nanoTime();
         Entry entry = new Entry(value, now + lasts, now);
@@ -249,13 +252,12 @@ public final class Cache<T> {
 
     // ---------------------------------------------------------------- forgetting
 
-    /** Forgets the result for these arguments: once the transaction at hand has committed, or now. */
+    /** Forgets the result for these arguments: once the transaction at hand has ended, or now. */
     public void forget(Object... arguments) {
         if (caches.off()) return;
-        CurrentTransaction tx = CurrentTransaction.get();
-        Object[] now = arguments.clone();
-        if (tx == null) forgetNow(now);
-        else tx.onCommit(() -> forgetNow(now));
+        // made now: a list could be changed before the transaction ends
+        Object key = caches.redis() == null ? key(arguments) : text(arguments);
+        whenDone(() -> forgetNow(key));
     }
 
     /**
@@ -273,19 +275,26 @@ public final class Cache<T> {
     }
 
     public void forgetAll() {
-        if (caches.off()) return;
-        CurrentTransaction tx = CurrentTransaction.get();
-        if (tx == null) forgetAllNow();
-        else tx.onCommit(this::forgetAllNow);
+        if (!caches.off()) whenDone(this::forgetAllNow);
     }
 
-    private void forgetNow(Object[] arguments) {
+    /**
+     * Now, or once the transaction at hand has ended: before what waits for its commit, such as the listeners of its events, so that
+     * those read what is new. Also if it did not commit: a commit that broke off may have been carried out.
+     */
+    private void whenDone(Runnable forget) {
+        CurrentTransaction tx = CurrentTransaction.get();
+        if (tx == null) forget.run();
+        else tx.onEnd(this, kept -> forget.run());
+    }
+
+    private void forgetNow(Object key) {
         RedisLink redis = caches.redis();
         if (redis == null) {
-            map.remove(key(arguments));
+            map.remove(key);
             return;
         }
-        String text = text(arguments);
+        String text = (String) key;
         map.remove(text);
         try {
             redis.call("DEL", at(redis, text));
@@ -405,15 +414,20 @@ public final class Cache<T> {
             if (json == null) unclaim(redis, at, claim);
         }
         if (json == null) return value;
+        // If something took the mark away, it may have been a forget: who asks now must not wait for what was loaded before it, and gets
+        // something that only holds the place
+        Object place = new Object();
         try {
-            map.putIfAbsent(text, mine);
+            Object held = map.putIfAbsent(text, place) == null ? place : mine;
             String epoch = claim.substring(1, claim.indexOf(' '));
-            if (redis.call("SET", at, epoch + " " + shape + " " + json, "IFEQ", claim, "PX", millis()) != null) keep(text, mine, value, lifetime, before);
+            if (redis.call("SET", at, epoch + " " + shape + " " + json, "IFEQ", claim, "PX", millis()) != null) keep(text, held, value, lifetime, before);
         } catch (RedisLink.Failure e) {
             // the claim ends by itself
         } catch (IllegalArgumentException tooLarge) {
             unclaim(redis, at, claim);
             warn(tooLarge.getMessage());
+        } finally {
+            map.remove(text, place);
         }
         return value;
     }
@@ -477,34 +491,33 @@ public final class Cache<T> {
         caches.owing();
     }
 
-    /** Has all of it forgotten before the next one is read. */
+    /** Has all of it forgotten before the next one is read. It never waits: the new connection to Redis waits for this. */
     void forgetLater() {
+        primaryChanged.set(true);
         empty();
-        lock.lock();
-        try {
-            owedAll = true;
-            owed.clear();
-            owes = true;
-        } finally {
-            lock.unlock();
-        }
     }
 
-    boolean owes() { return owes; }
+    boolean owes() { return owes || primaryChanged.get(); }
 
     /** Forgets in Redis what could not be forgotten while it was away. Nothing is read from there before that. */
     void pay(RedisLink redis) {
-        if (!owes) return;
+        if (!owes()) return;
         lock.lock();
         try {
-            if (!owes) return;
+            if (!owes()) return;
+            owes = true;                // before the next line: who asks in between must wait here
+            if (primaryChanged.getAndSet(false)) {
+                owedAll = true;
+                owed.clear();
+            }
             if (owedAll) {
                 epoch(redis);
                 empty();
             } else {
-                List<Object> command = new ArrayList<>(List.of("DEL"));
-                for (String text : owed) command.add(at(redis, text));
-                redis.call(command.toArray());
+                List<Object[]> forget = new ArrayList<>(owed.size());
+                // one command for each: in a Redis Cluster the keys are on different servers
+                for (String text : owed) forget.add(new Object[] {"DEL", at(redis, text)});
+                redis.together(forget);
                 owed.forEach(map::remove);      // stored since: Redis does not tell us what we do ourselves
             }
             owed.clear();

@@ -210,7 +210,7 @@ For each of the [`@Databases`](data-annotations.md#databases) the same names hav
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `redis.url` | required | where it is: `redis://localhost:6379`, or `rediss://` with encryption. A number after it, such as `/2`, is the database in it. With [Sentinel](../data/redis.md#sentinel), `redis-sentinel://host,host,host/name` |
+| `redis.url` | required | where it is: `redis://localhost:6379`, or `rediss://` with encryption. A number after it, such as `/2`, is the database in it. With [Sentinel](../data/redis.md#sentinel), `redis-sentinel://host,host,host/name`. With [Cluster](../data/redis.md#cluster), `redis-cluster://host,host,host` |
 | `redis.user` | none | the user, if there is another one than `default` |
 | `redis.password` | none | the password |
 | `redis.sentinel.user` | none | the user for the Sentinels, if they ask for another one than `default` |

@@ -61,12 +61,7 @@ class RedisTest {
     }
 
     @AfterEach void clean() {
-        Object cursor = "0";
-        do {
-            List<?> found = (List<?>) redis.run("SCAN", cursor, "MATCH", redis.key("*"), "COUNT", 1000);
-            for (Object key : (List<?>) found.getLast()) redis.run("DEL", key);
-            cursor = found.getFirst();
-        } while (!cursor.equals("0"));
+        redis.scan(redis.key("*"), keys -> keys.forEach(key -> redis.run("DEL", key)));
         redis.close();
         other.close();
     }
@@ -251,7 +246,7 @@ class RedisTest {
         assertEquals("2", redis.run("GET", redis.key("a")), "none of them");
         assertThrows(RedisException.class, () -> redis.run("LPUSH", redis.key("a"), "x"));
         assertEquals(3L, redis.script("return redis.call('INCR', KEYS[1])", List.of(redis.key("a"))));
-        redis.run("SCRIPT", "FLUSH");
+        redis.onEach("SCRIPT", "FLUSH");
         assertEquals(4L, redis.script("return redis.call('INCR', KEYS[1])", List.of(redis.key("a"))));
         redis.check();
         assertNull(redis.forgetful());
@@ -275,12 +270,12 @@ class RedisTest {
         other.run("SET", redis.key("elsewhere"), "theirs");
         for (int i = 0; i < 200 && heard.isEmpty(); i++) Thread.sleep(10);
         assertEquals(List.of(redis.key("cache:2")), List.copyOf(heard));
-        other.run("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes");
+        other.onEach("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes");
         for (int i = 0; i < 200 && heard.size() < 2; i++) Thread.sleep(10);
         assertEquals("lost", List.copyOf(heard).getLast());
         redis.run("PING");
         other.run("SET", redis.key("cache:3"), "theirs");
-        for (int i = 0; i < 200 && heard.size() < 3; i++) Thread.sleep(10);
+        for (int i = 0; i < 200 && !heard.contains(redis.key("cache:3")); i++) Thread.sleep(10);
         assertEquals(redis.key("cache:3"), List.copyOf(heard).getLast(), "on the new connection too");
     }
 

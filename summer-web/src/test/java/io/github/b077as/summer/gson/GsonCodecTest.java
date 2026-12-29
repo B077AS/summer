@@ -27,6 +27,18 @@ class GsonCodecTest {
     public record Outer(String name, Inner inner, List<Inner> all) { }
 
     /** It was null, and a 500 in the route that asked for its value. */
+    public record Order(int quantity, Optional<String> note) { }
+
+    @Test void aNumberThatDoesNotFitARecordWithOptionalsIsRefused() {
+        for (String quantity : List.of("4294967297", "1.5", "1e400")) {
+            for (String note : List.of("", ",\"note\":\"x\"")) {
+                String json = "{\"quantity\":" + quantity + note + "}";
+                assertThrows(RuntimeException.class, () -> codec.read(bytes(json), Order.class), json);
+            }
+        }
+        assertEquals(new Order(3, Optional.empty()), codec.read(bytes("{\"quantity\":3}"), Order.class));
+    }
+
     @Test void anOptionalThatIsNotThereIsEmpty() {
         assertEquals(new Item("a", Optional.empty(), List.of()), codec.read(bytes("{\"name\":\"a\",\"tags\":[]}"), Item.class));
         assertEquals(new Item("a", Optional.empty(), null), codec.open("{\"payload\":{\"name\":\"a\"}}").read("payload", Item.class));
