@@ -53,6 +53,12 @@ public interface RedisLink {
      */
     void follow(String prefix, Consumer<List<String>> changed, Runnable lost);
 
+    /**
+     * Calls {@code then} when the server behind this one is another than before, as after a failover: what was written last may be
+     * missing on it. Called before anything is sent to the new one.
+     */
+    void failedOver(Runnable then);
+
     /** Whether there is a connection right now. */
     boolean connected();
 

@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** What the client does with servers that are hostile, slow or gone. */
 @Timeout(60)
 class ClientTest {
-    private static Redis redis(String url, long millis) { return new Redis(url, "", "", Duration.ofMillis(millis), "", "1MB", "", false); }
+    private static Redis redis(String url, long millis) { return new Redis(url, "", "", Duration.ofMillis(millis), "", "1MB", "", false, "", ""); }
 
     private static Object read(String answer) throws IOException {
         return new Answers(new ByteArrayInputStream(answer.getBytes(StandardCharsets.UTF_8)), 1000).next();
@@ -137,7 +137,7 @@ class ClientTest {
         redis("redis://:pw@localhost", 1000).close();
         redis("rediss://:pw@redis.example.com", 1000).close();
         redis("redis://redis.example.com", 1000).close();
-        new Redis("redis://:pw@redis.example.com", "", "", Duration.ofSeconds(1), "", "1MB", "", true).close();
+        new Redis("redis://:pw@redis.example.com", "", "", Duration.ofSeconds(1), "", "1MB", "", true, "", "").close();
     }
 
     @Test void onlyServersThatKnowTheCommands() {
@@ -177,7 +177,7 @@ class ClientTest {
 
     @Test void thePasswordAndTheDatabaseAreSaidFirst() throws IOException {
         try (var server = new FakeServer((command, out, socket) -> null);
-             Redis redis = new Redis(server.url() + "/4", "me", "pw", Duration.ofSeconds(1), "app:", "1MB", "", false)) {
+             Redis redis = new Redis(server.url() + "/4", "me", "pw", Duration.ofSeconds(1), "app:", "1MB", "", false, "", "")) {
             redis.values("cart", String.class, Duration.ofSeconds(5)).put(7, "x");
             assertEquals(List.of(List.of("HELLO", "3", "AUTH", "me", "pw"), List.of("SELECT", "4"), List.of("SET", "app:cart:7", "\"x\"", "PX", "5000")), server.commands);
         }

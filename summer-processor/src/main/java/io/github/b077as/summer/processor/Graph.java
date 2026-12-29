@@ -598,7 +598,7 @@ final class Graph {
         }
         Set<String> names = new LinkedHashSet<>();
         for (String name : Annotations.strings(declared, "value")) {
-            if (!name.matches("[a-z][a-z0-9]*") || Set.of("url", "user", "password", "timeout", "prefix", "redis", "memory", "database", "main").contains(name)) {
+            if (!name.matches("[a-z][a-z0-9]*") || Set.of("url", "user", "password", "timeout", "prefix", "sentinel", "redis", "memory", "database", "main").contains(name)) {
                 error(app, "@RedisServers: \"" + name + "\" is not a name for a server: lower case letters and digits, and not a redis.* property, memory or database");
             } else if (databaseNames.contains(name)) {
                 error(app, "@RedisServers: \"" + name + "\" is one of @Databases already, and a setting such as security.store has to tell them apart");

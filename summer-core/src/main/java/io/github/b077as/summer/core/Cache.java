@@ -477,6 +477,19 @@ public final class Cache<T> {
         caches.owing();
     }
 
+    /** Has all of it forgotten before the next one is read. */
+    void forgetLater() {
+        empty();
+        lock.lock();
+        try {
+            owedAll = true;
+            owed.clear();
+            owes = true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
     boolean owes() { return owes; }
 
     /** Forgets in Redis what could not be forgotten while it was away. Nothing is read from there before that. */

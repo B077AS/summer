@@ -54,6 +54,8 @@ import java.util.function.Consumer;
  * command: {@link #run}. All threads share one connection, and commands that come together are sent together. For more than one
  * server, {@link RedisServers}.
  * <p>
+ * With {@code redis.url=redis-sentinel://host,host,host/name} it follows the primary that Redis Sentinel names.
+ * <p>
  * Redis takes no part in a transaction ({@code @Tx}): what is done here stays done. {@code Transaction.afterCommit} waits for the
  * commit.
  */
@@ -78,11 +80,17 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
                  @Config("redis.timeout") @Default("2s") Duration timeout, @Config("redis.prefix") @Default("") String prefix,
                  @Config("redis.max-value") @Default("1MB") String maxValue,
                  @Config("redis.trust-certificates") @Default("") String trust,
-                 @Config("redis.allow-plaintext") @Default("false") boolean allowPlaintext) {
-        Address address = Address.of(url, user, password);
-        if (!address.tls() && !address.password().isEmpty() && !address.here() && !allowPlaintext) {
-            throw new IllegalArgumentException("redis.url: the password would go to another machine unencrypted. Use rediss://, or set "
-                    + "redis.allow-plaintext=true if nobody else can listen on that network");
+                 @Config("redis.allow-plaintext") @Default("false") boolean allowPlaintext,
+                 @Config("redis.sentinel.user") @Default("") String sentinelUser,
+                 @Config("redis.sentinel.password") @Default("") String sentinelPassword) {
+        Target target = Target.of(url, user, password, sentinelUser, sentinelPassword);
+        for (Address address : target.sentinel() ? target.sentinels() : List.of(target.server())) {
+            // the password of Redis goes to where the Sentinels are, or further
+            String sent = address.password().isEmpty() ? target.server().password() : address.password();
+            if (!address.tls() && !sent.isEmpty() && !address.here() && !allowPlaintext) {
+                throw new IllegalArgumentException("redis.url: the password would go to another machine unencrypted. Use "
+                        + (target.sentinel() ? "rediss-sentinel://" : "rediss://") + ", or set redis.allow-plaintext=true if nobody else can listen on that network");
+            }
         }
         if (timeout.toMillis() < 10 || timeout.toMinutes() > 10) throw new IllegalArgumentException("redis.timeout: from 10ms to 10m");
         long longest;
@@ -95,13 +103,13 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
         if (longest < 256 * 1024 || longest > Answers.LARGEST) throw new IllegalArgumentException("redis.max-value: from 256KB to 64MB");
         this.prefix = prefix;
         Command.utf8(prefix);
-        this.link = new Link(address, address.tls() ? sockets(trust) : null, timeout, (int) longest);
+        this.link = new Link(target, target.server().tls() ? sockets(trust) : null, timeout, (int) longest, allowPlaintext);
         for (int i = 0; i < turns.length; i++) turns[i] = new ReentrantLock();
     }
 
     /** For code that does not use the container. */
     public static Redis at(String url) {
-        Redis redis = new Redis(url, "", "", Duration.ofSeconds(2), "", "1MB", "", false);
+        Redis redis = new Redis(url, "", "", Duration.ofSeconds(2), "", "1MB", "", false, "", "");
         boolean ready = false;
         try {
             redis.ready();
@@ -112,7 +120,7 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
         }
     }
 
-    private static SSLSocketFactory sockets(String pem) {
+    static SSLSocketFactory sockets(String pem) {
         if (pem.isEmpty()) return (SSLSocketFactory) SSLSocketFactory.getDefault();
         try (InputStream in = Files.newInputStream(Path.of(pem))) {
             KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
@@ -337,6 +345,8 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
 
     @Override public boolean connected() { return link.connected(); }
 
+    @Override public void failedOver(Runnable then) { link.failedOver(then); }
+
     @Override public void lasting(String what) { lasting.add(what); }
 
     /** Why it may drop what is there, or null. */
@@ -370,9 +380,11 @@ public final class Redis implements RedisLink, HealthCheck, Measured, AutoClosea
     @Override public void measure(Metrics metrics) {
         metrics.describe("redis_failures_total", "commands without an answer: Redis was away or too slow");
         metrics.describe("redis_connections_total", "how often the shared connection was opened");
+        metrics.describe("redis_primary_changes_total", "how often Sentinel named another primary");
         metrics.describe("redis_waiting", "commands whose answer has not come yet");
         metrics.counter("redis_failures", link.failures::sum, "server", server);
         metrics.counter("redis_connections", link.connections::sum, "server", server);
+        metrics.counter("redis_primary_changes", link.moves::sum, "server", server);
         metrics.gauge("redis_waiting", link::waiting, "server", server);
         timer = metrics.timer("redis", "server", server);
     }

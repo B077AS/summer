@@ -58,6 +58,8 @@ public final class Caches implements Measured {
         all.values().forEach(this::check);
         if (redis != null) {
             redis.follow(redis.key(PREFIX), this::changed, () -> all.values().forEach(Cache::empty));
+            // what was forgotten last may be there again: nothing from before counts
+            redis.failedOver(() -> all.values().forEach(Cache::forgetLater));
             LOG.log(System.Logger.Level.INFO, "cache: shared with the other servers through Redis");
         }
         off = false;

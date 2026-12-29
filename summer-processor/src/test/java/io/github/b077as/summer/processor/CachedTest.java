@@ -517,6 +517,38 @@ public class CachedTest {
         }
     }
 
+    /** What was forgotten just before a failover can be there again on the new primary: so nothing from before counts there. */
+    @Test void afterAFailoverNothingFromBeforeCounts() throws Exception {
+        String url = redis();
+        Assumptions.assumeTrue(url.startsWith("redis-sentinel://"), "no Sentinel given");
+        Compile c = compile(REDIS_APP, PRODUCT, SHOP, COLOR).expectSuccess();
+        try (Container a = server(c, prefix())) {
+            Object first = call(c, a, "Shop", "product", 1L);
+            LOADS.set(0);
+            failOver(url);
+            for (int i = 0; i < 2000 && LOADS.get() == 0; i++) {
+                assertEquals(first, call(c, a, "Shop", "product", 1L));
+                Thread.sleep(10);
+            }
+            assertEquals(1, LOADS.get(), "loaded again, once");
+            call(c, a, "Shop", "product", 1L);
+            assertEquals(1, LOADS.get());
+        }
+    }
+
+    /** Asks the first Sentinel of the URL to make a replica the primary. It refuses for a while after the last time. */
+    private static void failOver(String url) throws Exception {
+        String[] first = url.substring(url.indexOf("//") + 2).split("[,/]")[0].split(":");
+        for (int i = 0; i < 60; i++) {
+            try (var socket = new java.net.Socket(first[0], Integer.parseInt(first[1]))) {
+                socket.getOutputStream().write("SENTINEL FAILOVER mymaster\r\n".getBytes());
+                if (socket.getInputStream().read() == '+') return;
+            }
+            Thread.sleep(500);
+        }
+        throw new AssertionError("Sentinel does not fail over");
+    }
+
     /** A server read the old value, another changed it, and the first is slow to store. */
     @Test void aLoadThatAnotherServerOvertakesIsNotKept() throws Exception {
         redis();
@@ -671,7 +703,7 @@ public class CachedTest {
 
     @ParameterizedTest @ValueSource(strings = {"rename", "clear"})
     void withoutRedisTheMethodRunsAndNothingOldStays(String how) throws Exception {
-        redis();
+        Assumptions.assumeFalse(redis().startsWith("redis-sentinel://"), "the wire is put before one server");
         Compile c = compile(REDIS_APP, PRODUCT, SHOP, COLOR).expectSuccess();
         String prefix = prefix();
         try (Wire wire = new Wire(); Container a = server(c, prefix, "redis.url", wire.url(), "redis.timeout", "300ms"); Container b = server(c, prefix)) {

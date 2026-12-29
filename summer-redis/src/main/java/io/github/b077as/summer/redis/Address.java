@@ -34,11 +34,14 @@ record Address(String host, int port, boolean tls, String user, String password,
         return new Address(host, uri.getPort() < 0 ? 6379 : uri.getPort(), tls, user, password, path.isEmpty() ? 0 : Integer.parseInt(path));
     }
 
-    private static String decoded(String text) { return URLDecoder.decode(text.replace("+", "%2B"), StandardCharsets.UTF_8); }
+    static String decoded(String text) { return URLDecoder.decode(text.replace("+", "%2B"), StandardCharsets.UTF_8); }
 
     private static IllegalArgumentException wrong(String more) {
         return new IllegalArgumentException("redis.url is redis://host:6379, or rediss://host:6379 with TLS" + more);
     }
+
+    /** The same login and database on another server. */
+    Address at(String otherHost, int otherPort) { return new Address(otherHost, otherPort, tls, user, password, database); }
 
     /** Whether what is sent there stays on this machine. */
     boolean here() { return host.equalsIgnoreCase("localhost") || host.equals("::1") || host.equals("0:0:0:0:0:0:0:1") || host.matches("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}"); }

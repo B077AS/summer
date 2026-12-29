@@ -210,9 +210,11 @@ For each of the [`@Databases`](data-annotations.md#databases) the same names hav
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `redis.url` | required | where it is: `redis://localhost:6379`, or `rediss://` with encryption. A number after it, such as `/2`, is the database in it |
+| `redis.url` | required | where it is: `redis://localhost:6379`, or `rediss://` with encryption. A number after it, such as `/2`, is the database in it. With [Sentinel](../data/redis.md#sentinel), `redis-sentinel://host,host,host/name` |
 | `redis.user` | none | the user, if there is another one than `default` |
 | `redis.password` | none | the password |
+| `redis.sentinel.user` | none | the user for the Sentinels, if they ask for another one than `default` |
+| `redis.sentinel.password` | none | the password of the Sentinels. It is not that of Redis |
 | `redis.timeout` | `2s` | how long to wait for an answer, and for a connection |
 | `redis.prefix` | none | stands before every key, so that several applications can share one Redis |
 | `redis.max-value` | `1MB` | how large one value may be, from `256KB` to `64MB` |

@@ -75,7 +75,7 @@ class RedisStoresTest {
     }
 
     private Redis redis() {
-        Redis redis = new Redis(url(), "", "", Duration.ofSeconds(5), prefix, "1MB", "", false);
+        Redis redis = new Redis(url(), "", "", Duration.ofSeconds(5), prefix, "1MB", "", false, "", "");
         open.add(redis);
         return redis;
     }

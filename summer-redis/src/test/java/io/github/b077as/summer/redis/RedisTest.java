@@ -52,7 +52,7 @@ class RedisTest {
 
     private static Redis open() {
         return new Redis(System.getProperty("summer.test.redis"), "", "", Duration.ofSeconds(5), "test-" + ProcessHandle.current().pid() + ":", "1MB",
-                System.getProperty("summer.test.redis.trust", ""), false);
+                System.getProperty("summer.test.redis.trust", ""), false, "", "");
     }
 
     @BeforeEach void connect() {

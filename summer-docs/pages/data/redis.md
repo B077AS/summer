@@ -239,6 +239,44 @@ Jobs and second factors stay in the database: they must not get lost.
 
 A full Redis drops something, if `maxmemory-policy` lets it. For a cache that is right, for sessions it is not. The log warns you at the start. Then use two servers.
 
+## Sentinel
+
+One server can die. With replicas that copy it, and Redis Sentinel watching them, another one takes over. Name the Sentinels instead of the server:
+
+```properties
+redis.url=redis-sentinel://sentinel1:26379,sentinel2:26379,sentinel3:26379/mymaster
+redis.password=${REDIS_PASSWORD}
+redis.sentinel.password=${SENTINEL_PASSWORD}
+```
+
+`mymaster` is the name that follows `sentinel monitor` in the settings of Sentinel. List all your Sentinels: only those are asked. The port is 26379 if you leave it out, a database goes after the name
+(`/mymaster/2`), and `rediss-sentinel://` is encrypted.
+
+Your code stays as it is. Values, counters, locks, sessions, caches and events go to the new primary, and are told by it what changed.
+
+| What happens | What your application sees |
+|---|---|
+| The primary dies or stops answering | Commands fail until Sentinel has a new one. How long that takes is `down-after-milliseconds` of Sentinel, 30 seconds if you do not set it |
+| Sentinel is told to fail over, as for maintenance | Commands wait about a second, then run on the new primary |
+| One Sentinel is down, or behind | Nothing. All are asked at once, and the newest answer counts |
+
+When the primary changes, the results that [`@Cached`](caching.md) kept in Redis are loaded again.
+
+> [!WARNING]
+> Redis answers before the replicas have a change. So what a primary took just before it died can be missing on the new one. With `security.store=redis` that can bring back a session that was
+> logged out a moment before. `min-replicas-to-write 1` and `min-replicas-max-lag 10` on your Redis servers keep this short.
+
+If you give Sentinel users of its own, the one for your application needs:
+
+```text
+ACL SETUSER app on >password +auth +hello +ping +subscribe +sentinel|master +sentinel|get-master-addr-by-name &+failover-state-send-slaveof-noone &+promoted-slave &+switch-master
+```
+
+Sentinel tells your application the address of the primary as it sees it. So:
+
+- Your application must be able to reach that address. In Docker, set `replica-announce-ip` and `sentinel announce-ip`.
+- With encryption, the certificate of each server must have that address in it. To use names instead of numbers, set `sentinel resolve-hostnames yes` and `sentinel announce-hostnames yes`.
+
 ## Several servers
 
 ```java Shop.java
@@ -287,4 +325,5 @@ With [`summer-monitor`](../live/health-and-metrics.md), `/health` asks Redis too
 ## Limits
 
 - A value has up to 1 MB (`redis.max-value`). Large ones hold up everybody else on the connection.
-- Redis Cluster and Sentinel are not supported. `redis.url` is the address of one server that takes changes. The managed Redis of cloud providers usually has such an address too.
+- Redis Cluster is not supported. `redis.url` leads to one server that takes changes, by itself or through [Sentinel](#sentinel). The managed Redis of cloud providers usually
+  has such an address too.

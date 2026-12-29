@@ -56,7 +56,7 @@ class TlsTest {
     }
 
     private static Redis redis(String url, String trust) {
-        return new Redis(url, "", "secret", Duration.ofSeconds(3), "", "1MB", trust.isEmpty() ? "" : dir.resolve(trust).toString(), false);
+        return new Redis(url, "", "secret", Duration.ofSeconds(3), "", "1MB", trust.isEmpty() ? "" : dir.resolve(trust).toString(), false, "", "");
     }
 
     private static String refused(Redis redis) {

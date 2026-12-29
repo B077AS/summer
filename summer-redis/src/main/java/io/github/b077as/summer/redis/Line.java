@@ -77,6 +77,10 @@ final class Line {
     /** When a question was sent that no thread waits for, or 0. */
     private volatile long pinged;
     private volatile Throwable why;
+    /** Where it leads. */
+    volatile Address to;
+    /** Of the primary it leads to, as Sentinel counts them. */
+    volatile long epoch;
     /** Whether the server says on it what others change. */
     volatile boolean followed;
     /** Whether {@link #check} is called again and again. It wakes who has waited too long, which spares each call a timer of its own. */
@@ -208,7 +212,8 @@ final class Line {
         try {
             while (true) {
                 Object answer = in.next();
-                if (answer instanceof Answers.Push push) {
+                // RESP3 says with such a message that SUBSCRIBE was done: it is the answer to it
+                if (answer instanceof Answers.Push push && (push.content().isEmpty() || !"subscribe".equals(Answers.text(push.content().getFirst())))) {
                     pushed.accept(push.content());
                     continue;
                 }
