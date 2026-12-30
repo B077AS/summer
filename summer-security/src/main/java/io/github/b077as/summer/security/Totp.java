@@ -5,7 +5,6 @@ import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.Provider;
-import io.github.b077as.summer.core.PostInit;
 import io.github.b077as.summer.core.Use;
 import io.github.b077as.summer.web.Conflict;
 import io.github.b077as.summer.web.Unauthorized;
@@ -116,7 +115,7 @@ public class Totp {
         this.enrolPage = enrolPage;
     }
 
-    @PostInit
+    @io.github.b077as.summer.core.Setup     // "Setup" alone is the record below
     public void report() {
         LOG.log(System.Logger.Level.INFO, "security: second factor " + (required ? "required of every user" : "for users who enrol"));
     }

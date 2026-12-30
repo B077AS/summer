@@ -90,9 +90,9 @@ class BuildErrorsTest {
     @Test void membersTheWiringCannotCall() throws IOException {
         fails("A", "no constructor", "@Component public class A { private A() { } }");
         fails("A", "2 constructors", "@Component public class A { public A() { } public A(Main m) { } }");
-        fails("A", "lifecycle method", "@Component public class A { @PostInit private void go() { } }");
+        fails("A", "lifecycle method", "@Component public class A { @Setup private void go() { } }");
         fails("A", "@On takes exactly one parameter", "@Component public class A { @On void on() { } }");
-        fails("A", "take no parameters", "@Component public class A { @PreDispose void stop(int code) { } }");
+        fails("A", "take no parameters", "@Component public class A { @Teardown void stop(int code) { } }");
         fails("A", "static", "@Component public class A { static class Inner { } @Component class B { } }");
     }
 
@@ -113,10 +113,10 @@ class BuildErrorsTest {
         fails("A", "@Catch methods belong in", "public abstract class A { @" + web + "Catch public " + web
                 + "NotFound x(IllegalStateException e) { return null; } }", component);
         fails("A", "@Provide methods belong in a @Module", "public abstract class A { @Provide public Runnable x() { return null; } }",
-                "@Module public class B extends A { @PostInit void go() { } }");
+                "@Module public class B extends A { @Setup void go() { } }");
         fails("A", "nothing would run this", "public abstract class A { @" + jobs + "Every(\"1m\") public abstract void tick(); }",
                 "@Component public class B extends A { public void tick() { } }");
-        for (String[] one : new String[][] {{"@PostInit void go() { }", "@PostInit is for a component"}, {"@On void on(String s) { }", "@On is for a component"},
+        for (String[] one : new String[][] {{"@Setup void go() { }", "@Setup is for a component"}, {"@On void on(String s) { }", "@On is for a component"},
                 {"@Provide Runnable x() { return null; }", "@Provide methods belong in a @Module"},
                 {"@" + web + "Get(\"/x\") String x() { return \"\"; }", "@Get makes a route"},
                 {"@" + jobs + "Every(\"1m\") void tick() { }", "nothing would run this"}}) {
@@ -129,7 +129,7 @@ class BuildErrorsTest {
     /** On the line of the application, not in the generated code. */
     @Test void whatTheGeneratedCodeCannotDoIsSaidWhereItIsWritten() throws IOException {
         fails("A", "cannot throw Throwable", "@Component public class A { public A() throws Throwable { } }");
-        fails("A", "cannot throw Throwable", "@Component public class A { @PostInit void go() throws Throwable { } }");
+        fails("A", "cannot throw Throwable", "@Component public class A { @Setup void go() throws Throwable { } }");
         fails("A", "cannot throw Throwable", "@io.github.b077as.summer.web.Controller public class A {"
                 + " @io.github.b077as.summer.web.Get public String x() throws Throwable { return \"\"; } }");
         fails("A", "a @Module is a singleton", "@Module @PerRequest public class A { @Provide Runnable r() { return null; } }");

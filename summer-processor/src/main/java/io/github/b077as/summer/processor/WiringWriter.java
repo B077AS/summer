@@ -194,7 +194,7 @@ final class WiringWriter {
         return b.typeElement != null && b.typeElement.getQualifiedName().contentEquals(Rows.DB);
     }
 
-    /** The web server: it opens its ports after every {@code @PostInit}. */
+    /** The web server: it opens its ports after every {@code @Setup}. */
     private boolean isServer(Node b) {
         return b.typeElement != null && b.typeElement.getQualifiedName().contentEquals("io.github.b077as.summer.starter.WebServer");
     }

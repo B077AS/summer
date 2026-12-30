@@ -4,7 +4,7 @@ import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.PageRenderer;
-import io.github.b077as.summer.core.PreDispose;
+import io.github.b077as.summer.core.Teardown;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
@@ -296,7 +296,7 @@ public class Mailer {
     }
 
     /** What {@code later} holds gets ten seconds to leave. */
-    @PreDispose
+    @Teardown
     public void stop() {
         background.shutdown();
         try {

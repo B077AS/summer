@@ -158,37 +158,37 @@ public class Customers {
 public class Feed {
     private Thread reader;
 
-    @PostInit
+    @Setup
     void open() {
         reader = Thread.ofVirtual().start(() -> {
             // read until interrupted
         });
     }
 
-    @PreDispose
+    @Teardown
     void close() {
         reader.interrupt();
     }
 }
 ```
 
-`@PostInit` is called when all components exist. What you take in your constructor has started before you. `@PreDispose` is called at the end, in the
-reverse order. A component that is `AutoCloseable` needs no `@PreDispose`: it is closed.
+`@Setup` is called when all components exist. What you take in your constructor has started before you. `@Teardown` is called at the end, in the
+reverse order. A component that is `AutoCloseable` needs no `@Teardown`: it is closed.
 
 If something else has to start before you, although you do not use it, take it in the constructor all the same.
 
-A `@PostInit` can also be interrupted: that happens when the application is stopped while it is still starting. If yours waits for something,
+A `@Setup` can also be interrupted: that happens when the application is stopped while it is still starting. If yours waits for something,
 let the `InterruptedException` through. The shutdown waits 5 seconds for it, then closes what there is.
 
 ## When everything has started
 
-`Started` is an event that is published once: every `@PostInit` has run, the web server listens and the jobs run.
+`Started` is an event that is published once: every `@Setup` has run, the web server listens and the jobs run.
 
 ```java PriceList.java
 @Component
 public class PriceList {
 
-    @PostInit
+    @Setup
     void check() {
         // what has to be right before the first request
     }
@@ -202,7 +202,7 @@ public class PriceList {
 
 | Write it in | When it runs | If it throws |
 |---|---|---|
-| `@PostInit` | before the port opens: no request has arrived yet | the application does not start |
+| `@Setup` | before the port opens: no request has arrived yet | the application does not start |
 | `@On` with `Started` | when the port is open: requests arrive already | the application stops |
 | `@On(async = true)` with `Started` | the same, on a thread of its own | it goes to the log, and the application runs on |
 

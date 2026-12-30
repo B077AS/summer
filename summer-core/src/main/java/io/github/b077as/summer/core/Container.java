@@ -68,7 +68,7 @@ public final class Container implements AutoCloseable {
     private Thread startingThread;
     /** The program was told to stop. */
     private volatile boolean stopRequested;
-    /** From here on what registers a {@code @PostInit} is a lazy component that somebody waits for: all others have. */
+    /** From here on what registers a {@code @Setup} is a lazy component that somebody waits for: all others have. */
     private volatile boolean starting;
     private boolean closed;
     private Thread shutdownHook;
@@ -91,7 +91,7 @@ public final class Container implements AutoCloseable {
 
     /**
      * For library code that an application calls while it is being wired, such as a builder that takes its default from
-     * the application's components. Empty outside component construction and {@code @PostInit} (a request handler, a plain
+     * the application's components. Empty outside component construction and {@code @Setup} (a request handler, a plain
      * {@code main}), and when there is no such component.
      */
     public static <T> Optional<T> current(Class<T> type) {
@@ -111,7 +111,7 @@ public final class Container implements AutoCloseable {
     }
 
     /**
-     * For a component that works in the background, such as a queue reader, to call in its {@code @PostInit} or constructor: the
+     * For a component that works in the background, such as a queue reader, to call in its {@code @Setup} or constructor: the
      * program then stays up until the application is closed, though {@code main} has ended. The web server and the scheduler do.
      * It counts for an application started with {@link Summer#run}, and does nothing anywhere else.
      */
@@ -205,7 +205,7 @@ public final class Container implements AutoCloseable {
         return List.copyOf(out);
     }
 
-    /** Registers a built singleton. An {@link AutoCloseable} component is closed at shutdown unless it has {@code @PreDispose} methods. */
+    /** Registers a built singleton. An {@link AutoCloseable} component is closed at shutdown unless it has {@code @Teardown} methods. */
     public <T> T add(String name, T component, Class<?>... types) {
         if (component == null) throw new WiringException("the factory for component '" + name + "' returned null");
         entries.add(new Entry(name, List.of(types), () -> component));
@@ -284,7 +284,7 @@ public final class Container implements AutoCloseable {
         else phase.add(new Starter(name, task));
     }
 
-    /** Replaces the default close of {@code component} with its {@code @PreDispose} methods, called in the order registered. */
+    /** Replaces the default close of {@code component} with its {@code @Teardown} methods, called in the order registered. */
     public void onStop(Object component, Task task) {
         lifecycle.lock();
         try {
@@ -312,7 +312,7 @@ public final class Container implements AutoCloseable {
 
     // ---------------------------------------------------------------- lifecycle
 
-    /** Runs the {@code @PostInit} methods, then opens the server, then starts the jobs. False if the program was told to stop meanwhile. */
+    /** Runs the {@code @Setup} methods, then opens the server, then starts the jobs. False if the program was told to stop meanwhile. */
     boolean start() {
         events.open(sharedEvents());
         if (cacheOn) caches.open(sharedCaches());
@@ -456,8 +456,8 @@ public final class Container implements AutoCloseable {
     }
 
     /**
-     * Java ends when its hooks have. A start that is still going on is interrupted and waited for, so that no {@code @PreDispose} runs
-     * beside a {@code @PostInit}. If another thread is closing already, that one is waited for, but not for ever: it may be waiting
+     * Java ends when its hooks have. A start that is still going on is interrupted and waited for, so that no {@code @Teardown} runs
+     * beside a {@code @Setup}. If another thread is closing already, that one is waited for, but not for ever: it may be waiting
      * for Java to end.
      */
     private void closeAtExit() {

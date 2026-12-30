@@ -4,7 +4,7 @@ import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Events;
-import io.github.b077as.summer.core.PostInit;
+import io.github.b077as.summer.core.Setup;
 import io.github.b077as.summer.core.Use;
 import io.github.b077as.summer.web.Unauthorized;
 
@@ -43,7 +43,7 @@ public class Logins {
         this.bcrypt = bcrypt;
     }
 
-    @PostInit
+    @Setup
     public void warmUp() {
         // bcrypt once, aside: from the first login on, a failure takes as long as the slower of the two kinds of hash
         if (!bcrypt) return;

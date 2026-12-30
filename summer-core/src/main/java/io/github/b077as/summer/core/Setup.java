@@ -7,4 +7,4 @@ import java.lang.annotation.*;
  * only after all of these: for what comes after that, listen to {@link Started}.
  */
 @Target(ElementType.METHOD) @Retention(RetentionPolicy.CLASS) @Documented
-public @interface PostInit { }
+public @interface Setup { }

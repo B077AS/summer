@@ -541,7 +541,7 @@ public class CachedTest {
                 @Component public class Last {
                     @Cached("1m") public String text() { %1$s.load(); return "x"; }
                     @Forgets("text") public void changed() { }
-                    @PreDispose public void bye() { changed(); }
+                    @Teardown public void bye() { changed(); }
                 }""".formatted(CachedTest.class.getName());
         Compile c = compile(REDIS_APP, last).expectSuccess();
         String prefix = prefix();

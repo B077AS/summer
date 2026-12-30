@@ -98,7 +98,7 @@ public final class Events implements Measured {
 
     public void publish(Object event) {
         if (event == null) throw new NullPointerException("event");
-        if (!open) throw new IllegalStateException("events can be published from @PostInit onwards, not while components are being built");
+        if (!open) throw new IllegalStateException("events can be published from @Setup onwards, not while components are being built");
         Kind<?> kind = kinds.get(event.getClass());
         if (kind == null) {
             deliver(event);

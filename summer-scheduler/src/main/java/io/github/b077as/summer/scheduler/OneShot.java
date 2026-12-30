@@ -76,7 +76,7 @@ public abstract class OneShot<D> implements Later<D> {
 
     private Jobs jobs() {
         if (jobs == null) throw new IllegalStateException(getClass().getSimpleName()
-                + " is not ready: schedule from @PostInit or later, and the application needs @Use(Scheduler.class)");
+                + " is not ready: schedule from @Setup or later, and the application needs @Use(Scheduler.class)");
         return jobs;
     }
 }

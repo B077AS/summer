@@ -3,7 +3,7 @@ package io.github.b077as.summer.security;
 import io.github.b077as.summer.core.Component;
 import io.github.b077as.summer.core.Config;
 import io.github.b077as.summer.core.Default;
-import io.github.b077as.summer.core.PostInit;
+import io.github.b077as.summer.core.Setup;
 import io.github.b077as.summer.http.CidrSet;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.web.Client;
@@ -38,7 +38,7 @@ public class Https {
         this.proxies = Web.proxies(proxies);
     }
 
-    @PostInit
+    @Setup
     public void report() {
         if (!required) LOG.log(System.Logger.Level.WARNING, "security: credentials are accepted over plain HTTP (security.require-https=false)");
     }

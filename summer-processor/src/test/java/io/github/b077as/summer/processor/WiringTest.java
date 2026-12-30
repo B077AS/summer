@@ -125,10 +125,10 @@ class WiringTest {
     @Test void startsInDependencyOrderAndStopsInReverse() throws Exception {
         Compile c = compile(
                 "@Component public class Db implements AutoCloseable { private final Log log; public Db(Log log) { this.log = log; }"
-                        + " @PostInit void open() throws Exception { log.add(\"db start\"); } public void close() { log.add(\"db close\"); } }",
+                        + " @Setup void open() throws Exception { log.add(\"db start\"); } public void close() { log.add(\"db close\"); } }",
                 "@Component public class Web implements AutoCloseable { private final Log log; public Web(Log log, Db db) { this.log = log; }"
-                        + " @PostInit void go() { log.add(\"web start\"); } @PreDispose void halt() { log.add(\"web stop\"); }"
-                        + " public void close() { log.add(\"close must not run when @PreDispose exists\"); } }");
+                        + " @Setup void go() { log.add(\"web start\"); } @Teardown void halt() { log.add(\"web stop\"); }"
+                        + " public void close() { log.add(\"close must not run when @Teardown exists\"); } }");
         Container app = c.app("t.MainWiring").start();
         Object log = c.value(app, "t.Log");
         app.close();
@@ -182,17 +182,17 @@ class WiringTest {
         }
     }
 
-    /** {@code Zed} needs {@code zed}, and {@code Alpha} uses the lazy {@code Heavy} in its own {@code @PostInit}. */
+    /** {@code Zed} needs {@code zed}, and {@code Alpha} uses the lazy {@code Heavy} in its own {@code @Setup}. */
     private Compile lazyInAStart(String zed) throws Exception {
         return compile(
                 "@Component public class Alpha { private final Log log; private final Provider<Heavy> heavy;"
                         + " public Alpha(Log log, Provider<Heavy> heavy) { this.log = log; this.heavy = heavy; }"
-                        + " @PostInit void go() { heavy.get(); log.add(\"alpha start\"); } }",
+                        + " @Setup void go() { heavy.get(); log.add(\"alpha start\"); } }",
                 "public class Heavy implements AutoCloseable { private final Log log; Heavy(Log log) { this.log = log; }"
-                        + " @PostInit void open() { log.add(\"heavy start\"); if (Boolean.getBoolean(\"t.heavy.fails\")) throw new IllegalStateException(\"not reachable\"); }"
+                        + " @Setup void open() { log.add(\"heavy start\"); if (Boolean.getBoolean(\"t.heavy.fails\")) throw new IllegalStateException(\"not reachable\"); }"
                         + " public void close() { log.add(\"heavy close\"); System.setProperty(\"t.heavy.log\", String.join(\",\", log.get())); } }",
                 "@Component public class Zed { private final Log log; public Zed(Log log" + zed + ") { this.log = log; }"
-                        + " @PostInit void open() { log.add(\"zed start\"); } }",
+                        + " @Setup void open() { log.add(\"zed start\"); } }",
                 "@Module public class Heavies { @Provide(lazy = true) public Heavy heavy(Log log, Zed zed) { return new Heavy(log); } }").expectSuccess();
     }
 
@@ -244,7 +244,7 @@ class WiringTest {
         Compile c = compile("@Component public class Heard { public final java.util.List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>(); }",
                 "@Component public class Slow { private final Heard log; public Slow(Heard log) { this.log = log; } @On(async = true) void on(String s) { log.lines.add(s); } }",
                 "@Component public class Last { private final Events events; public Last(Events events) { this.events = events; }"
-                        + " @PreDispose void stop() { events.publish(\"bye\"); } }").expectSuccess();
+                        + " @Teardown void stop() { events.publish(\"bye\"); } }").expectSuccess();
         Container app = c.app("t.MainWiring").start();
         Object log = app.get(c.type("t.Heard"));
         app.close();
@@ -262,7 +262,7 @@ class WiringTest {
                 "@Component public class Publisher { public Publisher(Events events, Log log, First f, Second s) { }"
                         + " }",
                 "@Component public class Fire { private final Events events; public Fire(Events events) { this.events = events; }"
-                        + " @PostInit void go() { events.publish(new Created(\"ann\")); events.publish(\"nobody listens\"); } }");
+                        + " @Setup void go() { events.publish(new Created(\"ann\")); events.publish(\"nobody listens\"); } }");
         Container app = c.app("t.MainWiring").start();
         Object log = c.value(app, "t.Log");
         app.close();   // waits for asynchronous listeners
@@ -358,8 +358,8 @@ class WiringTest {
     }
 
     @Test void lifecycleMethodsOfAnInterfaceAreCalled() throws Exception {
-        Compile c = compile("public interface Loud { Log log(); @PostInit default void hello() { log().add(\"hello\"); }"
-                        + " @On default void heard(Integer i) { log().add(\"i\" + i); } @PreDispose default void bye() { log().add(\"bye\"); } }",
+        Compile c = compile("public interface Loud { Log log(); @Setup default void hello() { log().add(\"hello\"); }"
+                        + " @On default void heard(Integer i) { log().add(\"i\" + i); } @Teardown default void bye() { log().add(\"bye\"); } }",
                 "@Component public record Voice(Log log) implements Loud { }");
         List<?> lines;
         try (Container app = c.app("t.MainWiring").start()) {

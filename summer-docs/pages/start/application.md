@@ -102,17 +102,74 @@ Among what does not compile:
 
 ## What the start does
 
-1. Reads the settings, and checks all of them. If some are wrong, it lists them all and stops.
-2. Creates the components.
-3. Calls their `@PostInit` methods, those that others depend on first.
-4. Opens the port of the web server, then starts the jobs.
-5. Publishes [`Started`](components.md#when-everything-has-started).
+When you run the application, this happens, always in this order:
 
-So no request arrives before every `@PostInit` has run. If you stop the application while it is still starting, a running `@PostInit` is interrupted,
-and the `@PreDispose` methods run all the same.
+```text
+settings → constructors → @Setup → web server → jobs → Started
+```
 
-Then the application runs until it is stopped, with Ctrl+C or by the system. It stops in the reverse order: the server first finishes the
-requests it has, and running jobs get time to end.
+1. **The settings are read** and checked. If some are wrong, all of them are listed, and it stops.
+2. **The components are created.** Their constructors run, and what a constructor takes is created before it. Nothing is running yet: you cannot publish events here.
+   A component from `@Provide(lazy = true)` waits until somebody uses it.
+3. **`@Setup` methods run**, in the same order: what you take in your constructor is ready before you are. The database brings its tables up to date
+   (see [`db.schema`](../data/changing-tables.md)) and tries every query in this step too, before the `@Setup` of whatever takes a repository.
+4. **The web server opens its port.** From here on requests arrive, and `server.port()` has a value.
+5. **[Jobs](../jobs/jobs.md) start.**
+6. The log says how many components started, and how long it took.
+7. **[`Started`](components.md#when-everything-has-started) is published.**
+
+```java Startup.java
+@Component
+public class Startup {
+
+    public Startup() {
+        System.out.println("1. created");
+    }
+
+    @Setup
+    void setup() {
+        System.out.println("2. getting ready: no request can arrive yet");
+    }
+
+    @On
+    void started(Started event) {
+        System.out.println("3. the application is up");
+    }
+
+    @Teardown
+    void teardown() {
+        System.out.println("4. stopping");
+    }
+}
+```
+
+### Where to put what
+
+| You want to | Put it in |
+|---|---|
+| keep what you were given, set up fields | the constructor |
+| open a file or a connection, load data, check that something is right, before anybody can reach you | `@Setup` |
+| do something once the application is up, such as calling your own server | `@On` with `Started` |
+| do something slow that no request has to wait for | `@On(async = true)` with `Started` |
+| clean up at the end | `@Teardown`, or make the component `AutoCloseable` |
+
+### When the start fails
+
+If a constructor or a `@Setup` throws, the application does not start, and what was already created is torn down again. The same happens if you stop the
+application while it is still starting: a running `@Setup` is interrupted, and the shutdown waits 5 seconds for it.
+
+So a `@Teardown` may run although its `@Setup` never did. Write it so that this is no problem.
+
+## What the stop does
+
+The application runs until it is stopped, with Ctrl+C or by the system. Then:
+
+1. **Jobs stop.** No new one starts, and the running ones get 30 seconds (`scheduler.shutdown-wait`). The web server still takes requests meanwhile.
+2. **The components are torn down**, the one that was created last first. So the web server takes no new requests and gives the running ones 10 seconds
+   (`server.shutdown-grace`) before the services and the database that they use are closed.
+
+`@Teardown` is called in the second step, and `close()` on a component that is `AutoCloseable`. Neither runs if the process is killed outright
+(`kill -9`) or the machine loses power, so do not rely on them as the only way to save something.
 
 > [!NOTE]
 > An application with neither a server nor jobs, such as a command line tool, ends when `main` ends.

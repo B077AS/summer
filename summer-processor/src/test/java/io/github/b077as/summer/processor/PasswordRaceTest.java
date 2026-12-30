@@ -149,7 +149,7 @@ class PasswordRaceTest {
                 DATA + "@App @Use({Database.class, FormLogin.class}) public class Main { }",
                 DATA + "@Component public class Accounts implements UserStore { public record Account(String id, String passwordHash, Set<String> roles) implements User { }"
                         + " private final Db db; public Accounts(Db db) { this.db = db; }"
-                        + " @PostInit public void fill() { db.sql(\"create table who (id varchar(9) primary key, hash varchar(200), role varchar(9))\").update();"
+                        + " @Setup public void fill() { db.sql(\"create table who (id varchar(9) primary key, hash varchar(200), role varchar(9))\").update();"
                         + "   db.sql(\"insert into who values ('ann', :h, 'plain')\").bind(\"h\", Passwords.hash(\"secret\")).update(); }"
                         + " public Optional<Account> byId(String id) { return db.sql(\"select id, hash, role from who where id = :id\").bind(\"id\", id)"
                         + "   .list(r -> new Account(r.text(1), r.text(2), Set.of(r.text(3)))).stream().findFirst(); }"
@@ -203,7 +203,7 @@ class PasswordRaceTest {
                     DATA + "@App @Use({Database.class, TokenLogin.class}) public class Main { }",
                     DATA + "@Component public class Accounts implements UserStore { public record Account(String id, String passwordHash) implements User { }"
                             + " private final Db db; public Accounts(Db db) { this.db = db; }"
-                            + " @PostInit public void fill() { db.sql(\"create table who (id varchar(9) primary key, hash varchar(200))\").update();"
+                            + " @Setup public void fill() { db.sql(\"create table who (id varchar(9) primary key, hash varchar(200))\").update();"
                             + "   db.sql(\"insert into who values ('ann', :h)\").bind(\"h\", Passwords.hash(\"secret\")).update(); }"
                             + " public Optional<Account> byId(String id) { return db.sql(\"select id, hash from who where id = :id\").bind(\"id\", id)"
                             + "   .list(r -> new Account(r.text(1), r.text(2))).stream().findFirst(); }"

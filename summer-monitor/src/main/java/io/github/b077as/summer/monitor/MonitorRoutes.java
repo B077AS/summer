@@ -7,7 +7,7 @@ import io.github.b077as.summer.core.Default;
 import io.github.b077as.summer.core.Events;
 import io.github.b077as.summer.core.Measured;
 import io.github.b077as.summer.core.Metrics;
-import io.github.b077as.summer.core.PostInit;
+import io.github.b077as.summer.core.Setup;
 import io.github.b077as.summer.http.Request;
 import io.github.b077as.summer.http.Response;
 import io.github.b077as.summer.http.Status;
@@ -48,7 +48,7 @@ public class MonitorRoutes {
         this.token = secret.isEmpty() ? null : ("Bearer " + secret).getBytes(StandardCharsets.UTF_8);
     }
 
-    @PostInit
+    @Setup
     public void start() {
         for (Measured each : measured) each.measure(metrics);
         events.measure(metrics);
