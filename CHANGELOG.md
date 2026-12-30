@@ -5,6 +5,10 @@ between versions, and this file says when they do.
 
 ## Unreleased
 
+- **Errors in your own JSON.** A `@Catch` method for `HttpError` writes every error of a route in your shape, what Summer throws and what your other methods
+  translate to. `Retry-After` and the other headers of an error are sent although you write the body. An API client is passed on past a method that returns
+  a page. The API description shows your records, and no longer fails the build with a method for `HttpError`. The guides have a page about errors.
+- **Changed:** an exception that nothing catches is answered with `{"status":500,"detail":"something went wrong"}`, not with plain text.
 - **Your SQL files in `db/changes`** are safer:
   - A file that has run and was changed since stops the start. Comments, spacing and line endings do not count. A renamed file does not run again.
   - On MySQL, MariaDB and H2, a file that fails goes on with the statement that failed at the next start. It ran from the top before.

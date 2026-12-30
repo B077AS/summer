@@ -188,7 +188,7 @@ class AccountTest {
             String cookie = cookie(login(h, "ann", "secret"));
             var broken = InProcess.get("/broken").header("Cookie", cookie).send(h);
             assertEquals(500, broken.status());
-            assertEquals("Internal Server Error", broken.text());
+            assertEquals("{\"status\":500,\"detail\":\"something went wrong\"}", broken.text());
             assertEquals("nosniff", broken.header("X-Content-Type-Options"));
             for (var refused : List.of(InProcess.get("/me").send(h), InProcess.get("/nowhere").header("Cookie", cookie).send(h),
                     InProcess.get("/admin").header("Cookie", cookie).send(h))) {

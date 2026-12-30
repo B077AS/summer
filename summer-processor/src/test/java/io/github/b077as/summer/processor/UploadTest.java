@@ -7,6 +7,7 @@ import io.github.b077as.summer.starter.WebServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.Socket;
 import java.net.URI;
@@ -155,6 +156,21 @@ class UploadTest {
                 assertTrue(answer.startsWith("HTTP/1.1 401"), answer);
                 assertTrue(answer.toLowerCase().contains("connection: close"), answer);
             }
+        }
+    }
+
+    @Test void aBodyThatGrowsTooLargeIsA413AlsoWrapped() throws Exception {
+        Compile c = new Compile(dir.resolve("wrapped")).sources("t", "@io.github.b077as.summer.core.App @io.github.b077as.summer.core.Use("
+                        + "io.github.b077as.summer.starter.ServerModule.class) public class Main { }",
+                "import io.github.b077as.summer.web.*; import java.io.*; @Controller public class Api {"
+                        + " @Post(\"/a\") @MaxBody(\"3MB\") long a(InputStream body) {"
+                        + " try { return body.readAllBytes().length; } catch (IOException e) { throw new IllegalStateException(e); } } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").property("server.port", "0").start(); HttpClient client = HttpClient.newHttpClient()) {
+            int port = app.get(WebServer.class).port().orElseThrow();
+            byte[] large = new byte[4 << 20];
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/a"))
+                    .POST(HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(large))).build();
+            assertEquals(413, client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode(), "the client's doing, not a 500");
         }
     }
 

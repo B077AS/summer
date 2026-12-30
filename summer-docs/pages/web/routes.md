@@ -190,7 +190,9 @@ throw new NotFound("there is no note " + id);
 
 The text goes to the client, so write it for them.
 
-Any other exception is a 500. The client only learns that something went wrong; the details are in your log.
+Any other exception is a 500, `{"status":500,"detail":"something went wrong"}`. The details are in your log, not in the answer.
+
+[Errors](errors.md) has the whole story: what Summer answers by itself, and how to answer with your own JSON.
 
 ### Your own exceptions
 

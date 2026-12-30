@@ -70,7 +70,7 @@ public final class TestClient {
             try {
                 RequestScope.run(() -> handler.handle(exchange));
             } catch (Exception e) {
-                // the client sees the same bare 500 as in production; the test output should say why
+                // the client sees the same 500 as in production; the test output should say why
                 LOG.log(System.Logger.Level.ERROR, "the handler failed for " + exchange.request(), e);
                 throw e;
             }

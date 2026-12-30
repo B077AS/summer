@@ -330,6 +330,8 @@ public class Cleaner {
 | `DataException.Conflict` | somebody else has changed the row since you read it. Only with a `@Version` field |
 | `DataException` | everything else, with the SQL |
 
+A client gets a 500 for each of them, until a [`@Catch`](../web/errors.md#your-own-exceptions) method says what it means:
+
 ```java Problems.java
 @Component
 public class Problems {

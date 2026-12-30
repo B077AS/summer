@@ -84,7 +84,8 @@ All annotations are in [OpenAPI annotations](../reference/openapi-annotations.md
 ## Errors
 
 What a route throws is listed when the route says so, with `@throws` or `@Failure`. The status comes from the class: `NotFound` is a 404. A 400 for wrong input,
-a 404 for an empty `Optional`, and a 401 or 403 behind a login are there by themselves.
+a 404 for an empty `Optional`, and a 401 or 403 behind a login are there by themselves. If you answer errors with [your own JSON](errors.md#your-own-json),
+the description shows yours.
 
 ## Title and version
 

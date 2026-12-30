@@ -79,6 +79,29 @@ class OpenApiTest {
         return (T) tree;
     }
 
+    @Test void errorsAreShownAsTheApplicationWritesThem() throws Exception {
+        Compile compile = new Compile(dir.resolve("own"));
+        compile.sources("t", MAIN, CLOSED, MISSING,
+                IMPORTS + "public record ApiError(String code) { }",
+                IMPORTS + "public record Problem(String why) { }",
+                IMPORTS + "@Controller public class Errors {"
+                        + " @Catch Conflict closed(Closed e) { return new Conflict(\"closed\"); }"
+                        + " @Catch ApiError known(HttpError e, Response response) { return new ApiError(\"a\"); }"
+                        + " @Catch Problem crash(Exception e, Response response) { return new Problem(\"b\"); } }",
+                IMPORTS + "@Controller public class Api {\n /** Reads.\n * @throws NoJournal the till has none\n */\n"
+                        + " @Get(\"/{id}\") public Optional<String> read(UUID id) throws Closed { return Optional.empty(); } }").expectSuccess();
+        try (Container app = compile.app("t.MainWiring").start()) {
+            Object spec = Json77.builder().build().read(InProcess.get("/openapi.json").send(app.get(Handler.class)).text(), Object.class);
+            Object read = at(spec, "paths", "/{id}", "get");
+            for (String status : List.of("400", "404", "409")) {
+                assertEquals("#/components/schemas/ApiError", at(read, "responses", status, "content", "application/json", "schema", "$ref"), status);
+            }
+            assertEquals("- Not found\n- `NoJournal`: the till has none", at(read, "responses", "404", "description"));
+            // the application's own Problem does not take the place of Summer's
+            assertEquals("#/components/schemas/Problem_2", at(read, "responses", "500", "content", "application/json", "schema", "$ref"));
+        }
+    }
+
     /** Its licence asks for the text and the notice; so do those of the code inside the script. */
     @Test void swaggerUiComesWithItsLicences() throws Exception {
         for (String file : List.of("/META-INF/licenses/swagger-ui/LICENSE", "/META-INF/licenses/swagger-ui/NOTICE",

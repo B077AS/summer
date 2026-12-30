@@ -191,7 +191,8 @@ final class Schemas {
                 wanted.append(i == 0 ? "Of" : "And").append(simple);
             }
             name = wanted.toString();
-            for (int n = 2; names.containsValue(name); n++) name = wanted + "_" + n;
+            // Problem is the name of Summer's own error body
+            for (int n = 2; name.equals("Problem") || names.containsValue(name); n++) name = wanted + "_" + n;
             names.put(key, name);
             components.put(name, map());   // held while it is being defined
             components.put(name, definer.define(type));

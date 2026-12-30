@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -172,6 +173,54 @@ class RoutesTest {
             var wrongMethod = InProcess.post("/a").send(h);
             assertEquals(405, wrongMethod.status());
             assertEquals("GET", wrongMethod.header("Allow"));
+        }
+    }
+
+    @Test void theApplicationCanWriteEveryErrorItsOwnWay() throws Exception {
+        Compile c = compile("public record ApiError(int code, String message) { }",
+                "public class OutOfStock extends RuntimeException { private static final long serialVersionUID = 1L; }",
+                "public class Busy extends HttpError { private static final long serialVersionUID = 1L;"
+                        + " public Busy() { super(io.github.b077as.summer.http.Status.SERVICE_UNAVAILABLE, \"later\"); }"
+                        + " @Override public java.util.Map<String, String> headers() { return java.util.Map.of(\"Retry-After\", \"7\"); } }",
+                "@Controller public class Api { @Get(\"/busy\") void busy() { throw new Busy(); }"
+                        + " @Get(\"/stock\") void stock() { throw new OutOfStock(); } }",
+                "@Component public class Errors { @Catch Conflict stock(OutOfStock e) { return new Conflict(\"none left\"); }"
+                        + " @Catch ApiError known(HttpError e, Response response) { response.status(e.status());"
+                        + " return new ApiError(e.status().code(), e.getMessage()); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            var busy = InProcess.get("/busy").send(h);
+            assertEquals("{\"code\":503,\"message\":\"later\"}", busy.text());
+            assertEquals("7", busy.header("Retry-After"), "the headers of the error, whoever writes it");
+            var stock = InProcess.get("/stock").send(h);
+            assertEquals(409, stock.status());
+            assertEquals("{\"code\":409,\"message\":\"none left\"}", stock.text(), "translated, then written like the others");
+            assertEquals("{\"code\":404,\"message\":\"no such resource\"}", InProcess.get("/nothing").send(h).text());
+        }
+    }
+
+    @Test void aMethodThatTranslatesItsOwnKindEnds() throws Exception {
+        Compile c = compile("@Controller public class Api { @Get(\"/a\") void a() { throw new Conflict(\"x\"); } }",
+                "@Component public class Errors { @Catch NotFound all(HttpError e) { return new NotFound(\"was \" + e.status().code()); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            var answer = InProcess.get("/a").send(app.get(Handler.class));
+            assertEquals("{\"status\":404,\"detail\":\"was 409\"}", answer.text());
+        }
+    }
+
+    @Test void whatNothingAnswersSaysNothingAboutItself() throws Exception {
+        Compile c = compile("@Controller public class Api { @Get(\"/boom\") String boom(Response response) {"
+                + " response.header(\"Set-Cookie\", \"a=1\"); response.header(\"Set-Cookie\", \"b=2\"); response.header(\"Cache-Control\", \"max-age=60\");"
+                + " throw new IllegalStateException(\"db password is 123\"); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").property("web.cors.origins", "https://app.example").start()) {
+            var answer = InProcess.get("/boom").header("Origin", "https://app.example").send(app.get(Handler.class));
+            assertEquals(500, answer.status());
+            assertEquals("{\"status\":500,\"detail\":\"something went wrong\"}", answer.text());
+            assertEquals("application/problem+json", answer.header("Content-Type"));
+            assertNull(answer.header("Set-Cookie"), "what the route had set is gone");
+            assertNull(answer.header("Cache-Control"));
+            assertEquals("nosniff", answer.header("X-Content-Type-Options"));
+            assertEquals("https://app.example", answer.header("Access-Control-Allow-Origin"), "the other origin can read it");
         }
     }
 

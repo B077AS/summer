@@ -325,14 +325,53 @@ final class ApiSpec {
 
     /** The status an exception ends up as, if it can be told from the types. */
     private Integer status(TypeElement thrown) {
+        Set<String> asked = new LinkedHashSet<>();
+        TypeElement error = thrown;
+        for (String handler; (handler = handlerOf(error, asked)) != null; asked.add(handler)) {
+            TypeMirror returns = routes.caught.get(handler);
+            // a method for one of the framework's errors writes it in another shape and keeps its status; any other sets what it likes
+            if (!isHttpError(returns)) return handler.startsWith(Routes.WEB) ? statusOfError(error.asType()) : null;
+            error = (TypeElement) ((DeclaredType) returns).asElement();
+        }
+        return statusOfError(error.asType());
+    }
+
+    /**
+     * The {@code @Catch} method that answers for an exception, looked for as the router does: the closest type, and not one
+     * already asked. A method that returns a page is not among them, since an API client is passed on.
+     */
+    private String handlerOf(TypeElement thrown, Set<String> asked) {
         boolean http = isA(thrown.asType(), Routes.WEB + "HttpError");
         for (TypeElement c = thrown; c != null; c = c.getSuperclass() instanceof DeclaredType d ? (TypeElement) d.asElement() : null) {
-            String caughtName = c.getQualifiedName().toString();
-            if (routes.caught.containsKey(caughtName)) return statusOfError(routes.caught.get(caughtName));
+            String name = c.getQualifiedName().toString();
+            if (routes.caught.containsKey(name) && !asked.contains(name)) return name;
             // the router looks no further than HttpError for one
-            if (http && caughtName.equals(Routes.WEB + "HttpError")) break;
+            if (http && name.equals(Routes.WEB + "HttpError")) break;
         }
-        return http ? statusOfError(thrown.asType()) : null;
+        return null;
+    }
+
+    private boolean isHttpError(TypeMirror type) {
+        return type.getKind() == TypeKind.DECLARED && isA(type, Routes.WEB + "HttpError");
+    }
+
+    /** Adds the body an answer to this exception has, by media type: problem details, unless a {@code @Catch} writes another. */
+    private void errorBody(TypeElement thrown, Map<String, Set<Object>> content) {
+        Set<String> asked = new LinkedHashSet<>();
+        TypeElement error = thrown;
+        for (String handler; (handler = handlerOf(error, asked)) != null; asked.add(handler)) {
+            TypeMirror returns = routes.caught.get(handler);
+            if (isHttpError(returns)) {
+                error = (TypeElement) ((DeclaredType) returns).asElement();
+                continue;
+            }
+            if (returns.getKind() == TypeKind.VOID) return;      // it writes the answer itself, and nobody knows what
+            boolean text = graph.types.erasure(returns).toString().equals("java.lang.String");
+            content.computeIfAbsent(text ? "text/plain" : "application/json", t -> new LinkedHashSet<>())
+                    .add(text ? map("type", "string") : schemas.of(returns));
+            return;
+        }
+        content.computeIfAbsent("application/problem+json", t -> new LinkedHashSet<>()).add(map("$ref", "#/components/schemas/Problem"));
     }
 
     private Integer statusOfError(TypeMirror type) {
@@ -588,12 +627,27 @@ final class ApiSpec {
         responses.put(success, ok);
 
         Map<Integer, List<String>> errors = new TreeMap<>();
+        // what may be thrown for each status, which says who writes its body
+        Map<Integer, Set<TypeElement>> thrown = new TreeMap<>();
+        if (takesInput) {
         if (takesInput) add(errors, 400, "A value is missing or invalid");
+            thrown(thrown, 400, Routes.WEB + "BadRequest", Routes.WEB + "Invalid");
+        }
         String access = routes.accessKind(controller, method);
-        if (graph.guarded && !access.equals("public")) add(errors, 401, "Not authenticated");
-        if (graph.guarded && access.equals("restricted")) add(errors, 403, "Not allowed");
-        if (optional) add(errors, 404, "Not found");
+        if (graph.guarded && !access.equals("public")) {
+            add(errors, 401, "Not authenticated");
+            thrown(thrown, 401, Routes.WEB + "Unauthorized");
+        }
+        if (graph.guarded && access.equals("restricted")) {
+            add(errors, 403, "Not allowed");
+            thrown(thrown, 403, Routes.WEB + "Forbidden");
+        }
+        if (optional) {
+            add(errors, 404, "Not found");
+            thrown(thrown, 404, Routes.WEB + "NotFound");
+        }
         add(errors, 500, "Internal server error");
+        thrown(thrown, 500, "java.lang.RuntimeException");
 
         Map<String, Failure> failures = new LinkedHashMap<>();
         // what is said for the whole controller, then what the route says in its place
@@ -607,6 +661,7 @@ final class ApiSpec {
         Map<Integer, List<String>> own = new TreeMap<>();
         for (Failure f : failures.values()) {
             add(own, f.status(), "`" + f.type().getSimpleName() + "`" + (f.when().isEmpty() ? "" : ": " + f.when()));
+            thrown.computeIfAbsent(f.status(), s -> new LinkedHashSet<>()).add(f.type());
         }
         own.forEach((status, lines) -> {
             List<String> all = errors.computeIfAbsent(status, s -> new ArrayList<>());
@@ -615,12 +670,22 @@ final class ApiSpec {
         errors.forEach((status, lines) -> {
             if (responses.containsKey(status)) return;
             String description = lines.size() == 1 ? lines.getFirst() : "- " + String.join("\n- ", lines);
-            responses.put(status, map("description", description,
-                    "content", map("application/problem+json", map("schema", map("$ref", "#/components/schemas/Problem")))));
+            Map<String, Set<Object>> bodies = new LinkedHashMap<>();
+            thrown.get(status).forEach(type -> errorBody(type, bodies));
+            Map<String, Object> media = map();
+            bodies.forEach((type, shapes) -> media.put(type,
+                    map("schema", shapes.size() == 1 ? shapes.iterator().next() : map("oneOf", List.copyOf(shapes)))));
+            Map<String, Object> response = map("description", description);
+            if (!media.isEmpty()) response.put("content", media);
+            responses.put(status, response);
         });
         Map<String, Object> out = new LinkedHashMap<>();
         responses.forEach((status, response) -> out.put(String.valueOf(status), response));
         return out;
+    }
+
+    private void thrown(Map<Integer, Set<TypeElement>> thrown, int status, String... types) {
+        for (String type : types) thrown.computeIfAbsent(status, s -> new LinkedHashSet<>()).add(graph.elements.getTypeElement(type));
     }
 
     private static void add(Map<Integer, List<String>> errors, int status, String line) {

@@ -109,6 +109,20 @@ class ErrorPagesTest {
         }
     }
 
+    @Test void anApiClientIsPassedOnToTheNextMethod() throws Exception {
+        Compile c = compile(APP, VIEW, API, BUSY, "public record ApiError(String text) { }", "@Component public class Errors {"
+                + " @Catch Oops gone(NotFound e) { return new Oops(404, \"page\"); }"
+                + " @Catch ApiError all(HttpError e, Response response) { response.status(e.status()); return new ApiError(e.getMessage()); } }").expectSuccess();
+        try (Container app = c.app("t.MainWiring").start()) {
+            Handler h = app.get(Handler.class);
+            assertEquals("<h1>404</h1><p>page</p>", InProcess.get("/nowhere").header("Accept", BROWSER).send(h).text().strip());
+            var script = InProcess.get("/nowhere").header("Accept", "application/json").send(h);
+            assertEquals(404, script.status());
+            assertEquals("{\"text\":\"no such resource\"}", script.text());
+            assertTrue(script.header("Vary").contains("Accept"), "a cache must not hand this to a browser");
+        }
+    }
+
     @Test void theApiDescriptionDoesNotMindThePage() throws Exception {
         Compile c = compile("@App @Use({Pages.class, io.github.b077as.summer.openapi.OpenApi.class}) public class Main { }", VIEW, ERRORS, "@Controller public class Api {"
                 + " /** One.\n * @throws NotFound no such item */ @Get(\"/items/{id}\") String i(int id) { throw new NotFound(\"x\"); } }").expectSuccess();

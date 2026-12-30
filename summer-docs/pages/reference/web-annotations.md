@@ -234,10 +234,11 @@ public record SignUp(
 
 ## `@Catch`
 
-Turns an exception into an answer, for every route. If several methods fit, the closest type is used.
+Turns an exception into an answer, for every route. If several methods fit, the closest type is used. What a method throws is answered by another
+method if one fits. More, and how to answer with your own JSON, in [Errors](../web/errors.md).
 
 **Goes on:** a method of a controller or a component. It takes the exception, and may take `Request` and `Response`. It returns an `HttpError`
-or a page, or it takes `Response` and sets the status itself. **Values:** none.
+or a page, or it takes `Response`, sets the status and returns the body, such as a record of yours. **Values:** none.
 
 ```java Errors.java
 @Component

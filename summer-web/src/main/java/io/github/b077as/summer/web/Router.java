@@ -4,8 +4,10 @@ import io.github.b077as.json.Json77;
 import io.github.b077as.summer.http.BodyException;
 import io.github.b077as.summer.http.Exchange;
 import io.github.b077as.summer.http.Handler;
+import io.github.b077as.summer.http.Headers;
 import io.github.b077as.summer.http.Method;
 import io.github.b077as.summer.http.Request;
+import io.github.b077as.summer.http.Response;
 import io.github.b077as.summer.http.SocketHandler;
 import io.github.b077as.summer.http.Status;
 
@@ -24,6 +26,8 @@ import java.util.TreeSet;
  * one and fills it with the routes of every {@link Controller}. Paths are never normalized: {@code .} and {@code ..} are refused.
  */
 public final class Router implements Handler {
+    private static final System.Logger LOG = System.getLogger(Router.class.getName());
+
     /** The body of a route. */
     @FunctionalInterface
     public interface Route {
@@ -221,59 +225,96 @@ public final class Router implements Handler {
 
     private void serve(Exchange exchange) throws Exception {
         if (Cors.handle(options, exchange)) return;   // a preflight carries no credentials, so no filter sees it
-        ErrorRoute<?>[] gaveUp = new ErrorRoute<?>[1];
+        List<ErrorRoute<?>> asked = new ArrayList<>(0);
         try {
             if (guard == null) {
-                filter(exchange, 0, gaveUp);
+                filter(exchange, 0, asked);
             } else {
-                guard.around(exchange, segments(exchange.request()), () -> filter(exchange, 0, gaveUp));
+                guard.around(exchange, segments(exchange.request()), () -> filter(exchange, 0, asked));
             }
         } catch (Exception e) {
-            failed(exchange, e, gaveUp);
+            try {
+                failed(exchange, e, asked);
+            } catch (Exception unexpected) {
+                broke(exchange, unexpected);
+            }
         }
         if (options.compression()) Compression.apply(options, exchange);
     }
 
-    private void filter(Exchange exchange, int at, ErrorRoute<?>[] gaveUp) throws Exception {
+    private void filter(Exchange exchange, int at, List<ErrorRoute<?>> asked) throws Exception {
         if (at < filters.size()) {
-            filters.get(at).filter(exchange, () -> filter(exchange, at + 1, gaveUp));
+            filters.get(at).filter(exchange, () -> filter(exchange, at + 1, asked));
             return;
         }
         try {
             dispatch(exchange);
         } catch (Exception e) {
-            failed(exchange, e, gaveUp);
+            failed(exchange, e, asked);
         }
     }
 
-    /** @param gaveUp holds the handler that threw, if one did: what it threw passes here again and is not for it */
-    private void failed(Exchange exchange, Exception thrown, ErrorRoute<?>[] gaveUp) throws Exception {
+    /**
+     * Answers with the {@link Catch} method for what was thrown, or with problem details for an {@link HttpError}. Anything
+     * else is thrown on, for the filters to see.
+     *
+     * @param asked the handlers that threw: what comes of them is for another one, so this ends
+     */
+    private void failed(Exchange exchange, Exception thrown, List<ErrorRoute<?>> asked) throws Exception {
         Throwable cause = thrown instanceof UncheckedIOException ? thrown.getCause() : thrown;
         if (cause instanceof BodyException broken) thrown = new HttpError(Status.of(broken.status()), broken.getMessage());
-        ErrorRoute<Exception> route = handlerOf(thrown.getClass());
-        if (route == null || route == gaveUp[0]) {
+        ErrorRoute<Exception> route = handlerOf(thrown.getClass(), asked);
+        if (route == null) {
             if (!(thrown instanceof HttpError e)) throw thrown;
             problem(exchange, e);
             return;
         }
         // whatever body the route had prepared is dropped, and a handler that sets no status does not answer 200
-        exchange.response().status(Status.INTERNAL_SERVER_ERROR).body((byte[]) null);
+        Response response = exchange.response();
+        response.status(Status.INTERNAL_SERVER_ERROR).body((byte[]) null);
         try {
             route.handle(thrown, new Call(exchange, Map.of(), this));
-        } catch (HttpError e) {
-            problem(exchange, e);
         } catch (Exception e) {
-            gaveUp[0] = route;
-            if (e != thrown) e.addSuppressed(thrown);
-            throw e;
+            // thrown again, or turned into another exception: answered as if a route had thrown it
+            asked.add(route);
+            if (e != thrown && !(e instanceof HttpError)) e.addSuppressed(thrown);
+            failed(exchange, e, asked);
+            return;
+        }
+        // Retry-After and the like belong to the answer whoever writes it
+        if (thrown instanceof HttpError e) {
+            e.headers().forEach((name, value) -> {
+                if (!response.headers().contains(name)) response.setHeader(name, value);
+            });
         }
     }
 
+    /**
+     * The 500 for an exception that nothing answers. The client learns only that something went wrong; what the route had
+     * set on the response is dropped, but not what lets a page of another origin read the answer.
+     */
+    private void broke(Exchange exchange, Exception e) throws Exception {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof BodyException) throw e;       // the client's doing: the server answers with its status
+        }
+        LOG.log(System.Logger.Level.WARNING, "handler failed for " + exchange.request() + ": " + e, e);
+        Response response = exchange.response();
+        Headers headers = response.headers();
+        for (int i = headers.size() - 1; i >= 0; i--) {
+            if (i >= headers.size()) continue;            // a name that stood twice took two away
+            String name = headers.nameAt(i);
+            if (!name.regionMatches(true, 0, "Access-Control-", 0, 15) && !name.equalsIgnoreCase("Vary")) headers.remove(name);
+        }
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        problem(exchange, new HttpError(Status.INTERNAL_SERVER_ERROR, "something went wrong"));
+    }
+
     /** The closest declared superclass. A search for an {@link HttpError} ends at {@code HttpError}. */
-    private ErrorRoute<Exception> handlerOf(Class<?> thrown) {
+    private ErrorRoute<Exception> handlerOf(Class<?> thrown, List<ErrorRoute<?>> asked) {
         for (Class<?> type = thrown; type != null; type = type.getSuperclass()) {
             ErrorRoute<Exception> route = catches.get(type);
-            if (route != null || type == HttpError.class) return route;
+            if (route != null && !asked.contains(route)) return route;
+            if (type == HttpError.class) return null;
         }
         return null;
     }

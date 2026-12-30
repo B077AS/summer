@@ -429,7 +429,8 @@ final class Routes {
         String invocation = holder.field + "." + method.getSimpleName() + arguments;
         TypeMirror returns = method.getReturnType();
         boolean page = returns instanceof DeclaredType d && PageCompiler.viewAnnotation(d.asElement()) != null;
-        if (!page) caught.put(thrown.getQualifiedName().toString(), returns);   // API clients do not get the page
+        // for the API description, which is of the main site; API clients do not get the page
+        if (!page && site.isEmpty()) caught.put(thrown.getQualifiedName().toString(), returns);
         String statement;
         if (isA(returns, WEB + "HttpError")) {
             statement = "throw " + invocation + ";";
