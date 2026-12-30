@@ -9,7 +9,9 @@ between versions, and this file says when they do.
   translate to. `Retry-After` and the other headers of an error are sent although you write the body. An API client is passed on past a method that returns
   a page. The API description shows your records, and no longer fails the build with a method for `HttpError`. The guides have a page about errors.
 - **Changed:** an exception that nothing catches is answered with `{"status":500,"detail":"something went wrong"}`, not with plain text.
-- **Your SQL files in `db/changes`** are safer:
+- **Your SQL files** go into `src/main/resources/db/changes` and are part of the jar; before, the folder had to be copied to the server. `db.changes`
+  can still name a folder on disk. Move the files of a `db` folder beside your `pom.xml` to the resources, so that they are in the jar.
+  They are also safer:
   - A file that has run and was changed since stops the start. Comments, spacing and line endings do not count. A renamed file does not run again.
   - On MySQL, MariaDB and H2, a file that fails goes on with the statement that failed at the next start. It ran from the top before.
   - `-- only for existing data` as the first line skips a file on a new database.

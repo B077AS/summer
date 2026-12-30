@@ -112,6 +112,5 @@ Two have none by themselves, because only you can know: how long a query may tak
 - You know which routes are open. A [test](../security/permissions.md#check-it-in-a-test) can tell you.
 - `/docs` is closed or off, unless everybody may see your API.
 - `db.schema` is what you want, and there is a backup of the database. Try once to bring it back.
-- [Your SQL files](../data/changing-tables.md#your-own-sql), if you have any, are on the server: the folder `db/changes` is not inside the jar.
 - `pages.dev` is not set.
 - Somebody sees it when something breaks: read the log, watch the [metrics](health-and-metrics.md), or listen to `JobFailed` and `SecurityEvent`.

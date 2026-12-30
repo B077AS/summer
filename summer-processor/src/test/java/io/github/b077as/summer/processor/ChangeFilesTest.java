@@ -1,13 +1,18 @@
 package io.github.b077as.summer.processor;
 
 import io.github.b077as.summer.core.Container;
+import io.github.b077as.summer.core.Summer;
+import io.github.b077as.summer.core.Wiring;
 import io.github.b077as.summer.data.Db;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -15,6 +20,10 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.Map;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -260,4 +269,71 @@ class ChangeFilesTest {
         String why = refused(c, url);
         assertTrue(why.contains("0001-old.sql") && why.contains("changed"), why);
     }
+
+    // ---- the files the application carries, in src/main/resources/db/changes
+
+    private static final String SEED = "insert into cf_things (id, name) values (1, 'carried');\n";
+
+    private Container startCarried(Compile c, String url) throws Exception {
+        return c.app("t.MainWiring").property("db.url", url).property("db.schema", "apply")
+                .property("db.pending", dir.resolve("pending.sql").toString()).start();
+    }
+
+    @Test void theFilesOfTheResourcesRun() throws Exception {
+        Compile c = app(NAMED);
+        c.resource("db/changes/0001-seed.sql", "\uFEFF" + SEED);
+        c.resource("db/changes/0002-more.sql", "insert into cf_things (id, name) values (2, 'b');\r\n");
+        c.resource("db/changes/notes.txt", "not a change");
+        String url = url("h2");
+        for (int i = 0; i < 2; i++) {
+            try (Container app = startCarried(c, url)) {
+                assertEquals(2, count(app, "select count(*) from cf_things"));
+                assertEquals(2, count(app, "select count(*) from summer_changes"));
+            }
+        }
+    }
+
+    @Test void theFilesInsideAJarRun() throws Exception {
+        Compile c = app(NAMED);
+        c.resource("db/changes/0001-seed.sql", SEED);
+        Path jar = dir.resolve("app.jar");
+        try (var out = new JarOutputStream(Files.newOutputStream(jar)); Stream<Path> all = Files.walk(c.out)) {
+            for (Path file : all.skip(1).toList()) {
+                // as Maven packs them: with an entry for each folder
+                out.putNextEntry(new JarEntry(c.out.relativize(file).toString().replace('\\', '/') + (Files.isDirectory(file) ? "/" : "")));
+                if (Files.isRegularFile(file)) Files.copy(file, out);
+                out.closeEntry();
+            }
+        }
+        try (var loader = new URLClassLoader(new URL[] {jar.toUri().toURL()}, getClass().getClassLoader())) {
+            var wiring = (Wiring) loader.loadClass("t.MainWiring").getConstructor().newInstance();
+            try (Container app = Summer.builder(wiring).environment(Map.of()).directory(dir.resolve("work"))
+                    .property("db.url", url("h2")).property("db.schema", "apply").start()) {
+                assertEquals(1, count(app, "select count(*) from cf_things where name = 'carried'"));
+            }
+        }
+    }
+
+    @Test void theFilesOfALibraryDoNotRun() throws Exception {
+        Compile library = new Compile(dir.resolve("library"));
+        library.resource("db/changes/0001-theirs.sql", "insert into cf_things (id, name) values (9, 'theirs');\n");
+        Compile c = app(NAMED).library(library);
+        try (Container app = startCarried(c, url("h2"))) {
+            assertEquals(0, count(app, "select count(*) from cf_things"));
+        }
+    }
+
+    @Test void twoPlacesThatDisagreeAreRefused() throws Exception {
+        String place = "target/changes-" + System.nanoTime();      // relative: a folder, and the same path in the resources
+        Path folder = Files.createDirectories(Path.of(place));
+        Compile c = app(NAMED);
+        c.resource(place + "/0001-seed.sql", SEED);
+        String url = url("h2");
+        Files.writeString(folder.resolve("0001-seed.sql"), SEED.replace("\n", "\r\n"));
+        start(c, url, "db.changes", place).close();                 // the same files in both are one and the same
+        Files.writeString(folder.resolve("0002-more.sql"), "insert into cf_things (id, name) values (2, 'b');\n");
+        String said = refused(c, url, "db.changes", place);
+        assertTrue(said.contains("keep them in one place"), said);
+    }
+
 }

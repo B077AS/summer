@@ -5,6 +5,7 @@ import io.github.b077as.summer.core.Container;
 import io.github.b077as.summer.core.Summer;
 import io.github.b077as.summer.core.Use;
 import io.github.b077as.summer.data.Database;
+import io.github.b077as.summer.data.Db;
 import io.github.b077as.summer.mail.Mail;
 import io.github.b077as.summer.mail.Mailer;
 import io.github.b077as.summer.monitor.Monitor;
@@ -92,6 +93,10 @@ public class Main {
             var r = send(http, request("/files").header("Content-Type", "multipart/form-data; boundary=XX")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body)));
             expect(r.statusCode() == 200 && r.body().equals("5000000"), r.statusCode() + " " + r.body());
+        });
+        check("change files in the image", () -> {
+            long ran = app.get(Db.class).sql("select count(*) from check_ran").one(Long.class);
+            expect(ran == 1, ran + " rows");
         });
         check("health and metrics", () -> {
             var health = get(http, "/health");

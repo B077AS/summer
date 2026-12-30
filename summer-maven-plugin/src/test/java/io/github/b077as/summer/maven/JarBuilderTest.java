@@ -95,6 +95,16 @@ class JarBuilderTest {
         }
     }
 
+    @Test void changeFilesOfALibraryAreLeftOut() throws IOException {
+        file(classes, "db/changes/0001-mine.sql", "select 1");
+        try (JarFile jar = merged(jar("a", "db/changes/0002-theirs.sql", "drop table x", "db/blog/changes/1.sql", "select 2"))) {
+            assertEquals("select 1", text(jar, "db/changes/0001-mine.sql"));
+            assertNull(text(jar, "db/changes/0002-theirs.sql"));
+            assertNull(text(jar, "db/blog/changes/1.sql"));
+        }
+        assertEquals(2, warnings.size(), warnings.toString());
+    }
+
     @Test void theApplicationWinsOverALibraryAndSaysSo() throws IOException {
         try (JarFile jar = merged(jar("a", "application.properties", "a=library"))) {
             assertEquals("a=app", text(jar, "application.properties"));

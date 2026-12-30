@@ -65,21 +65,29 @@ For these you write the change yourself, in a file. If a file that has not run y
 
 ## Your own SQL
 
-Put a file into the folder `db/changes`, in the folder the application is started from:
+Put a file into `src/main/resources/db/changes`:
 
 ```sql db/changes/0001-fill-color.sql
 update products set color = 'none' where color is null;
 ```
 
-That is all. At the next start it runs, and it never runs again.
+That is all. At the next start it runs, and it never runs again. The file is part of the jar, so it arrives on the server with the application.
 
 A file can hold several statements, separated by `;`. It can be any SQL that your database takes: rows, indexes, views, functions, triggers.
 
 The files run in the order of their names, so begin them with a number: `0001-`, `0002-`. They run after new tables and columns are there, and before anything is removed. So you can
 move data from an old column to a new one.
 
-> [!IMPORTANT]
-> The folder is not inside the jar. Copy it to the server together with the application, or set `db.changes` to where it is.
+### A folder on the server instead
+
+`db.changes` can name a folder on disk, for files that are not built with the application:
+
+```properties
+db.changes=/etc/shop/changes
+```
+
+A relative path is looked up in two places: the folder that the application is started from, and the resources. When the two hold different files, the application does not
+start, so that none is left out without a word. Only your application's own files count: a library in the jar cannot bring SQL with it.
 
 ### Data that only old databases have
 
@@ -95,7 +103,7 @@ On a new database this file is skipped, and counted as done. "New" means that no
 
 ### What has run
 
-Summer writes each file into the table `summer_changes`: its name, and a checksum of its statements. With several databases, each has its own folder (`db/<name>/changes`) and its own table.
+Summer writes each file into the table `summer_changes`: its name, and a checksum of its statements. With several databases, each has its own folder (`db/<name>/changes`, in the resources too) and its own table.
 
 | You | Then |
 |---|---|

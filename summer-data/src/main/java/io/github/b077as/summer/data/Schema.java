@@ -84,6 +84,8 @@ final class Schema {
     private final boolean apply;
     private final boolean drop;
     private final Path changeFiles;
+    private final Class<?> application;
+    private Map<String, String> files;
     private final Path pending;
     private final boolean sqlite;
     private final boolean postgres;
@@ -103,13 +105,14 @@ final class Schema {
     /** What the record says as the statements run. */
     private Map<String, Table> state;
 
-    Schema(Pool pool, List<Model<?>> models, Map<Class<?>, Model<?>> byType, boolean apply, boolean drop, Path changeFiles, Path pending) {
+    Schema(Pool pool, List<Model<?>> models, Map<Class<?>, Model<?>> byType, boolean apply, boolean drop, Path changeFiles, Class<?> application, Path pending) {
         this.pool = pool;
         this.models = models;
         this.byType = byType;
         this.apply = apply;
         this.drop = drop;
         this.changeFiles = changeFiles;
+        this.application = application;
         this.pending = pending;
         this.sqlite = pool.sqlite();
         this.postgres = pool.kind().equals("jdbc:postgresql");
@@ -222,7 +225,8 @@ final class Schema {
     private static String literal(String text) { return "'" + text.replace("'", "''") + "'"; }
 
     void run() {
-        if (models.isEmpty() && !Files.isDirectory(changeFiles)) return;
+        files = ChangeFiles.files(changeFiles, application);
+        if (models.isEmpty() && files.isEmpty()) return;
         try (Connection c = pool.getConnection()) {
             mariadb = mysql && c.getMetaData().getDatabaseProductVersion().contains("MariaDB");
             if (postgres) lock(c);       // one instance at a time
@@ -494,7 +498,7 @@ final class Schema {
         boolean noTables = models.isEmpty() && known.isEmpty() ? there.keySet().stream().allMatch(t -> t.startsWith("summer_"))
                 : ours.noneMatch(t -> t != null && there.containsKey(t));
         Set<String> record = there.get("summer_changes");
-        changes = ChangeFiles.read(changeFiles, c, record, noTables, apply);
+        changes = ChangeFiles.read(files, changeFiles, c, record, noTables, apply);
 
         clashes(known);
         Map<String, Table> target = wanted();
@@ -818,7 +822,7 @@ final class Schema {
         return out;
     }
 
-    private static final String CHANGE_FILE = "write a change file (db.changes, by default db/changes/0001-name.sql) that ";
+    private static final String CHANGE_FILE = "write a change file (src/main/resources/db/changes/0001-name.sql) that ";
 
     private void alter(Connection c, Table t, Model<?> model, Set<String> columns, Table old) throws SQLException {
         t.owned = old != null && old.owned;

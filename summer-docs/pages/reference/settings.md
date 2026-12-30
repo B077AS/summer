@@ -196,7 +196,7 @@ With [Jackson or Gson](../web/json.md#jackson) these have no effect.
 | `db.password` | none | the password |
 | `db.schema` | `check` | what happens when the tables do not fit your classes. `check`: write down what is missing and do not start. `apply`: change the tables. `off`: do not look |
 | `db.schema-drop` | `false` | with `apply`: also remove columns and tables that your classes no longer have, **with their data** |
-| `db.changes` | `db/changes` | the folder with your own SQL files |
+| `db.changes` | `db/changes` | where your own SQL files are: in `src/main/resources`, or a folder on disk |
 | `db.pending` | `db/pending.sql` | the file where `check` writes what is missing |
 | `db.pool.size` | `10` | connections at the same time |
 | `db.pool.wait` | `5s` | how long to wait for a free one |

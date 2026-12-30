@@ -228,6 +228,7 @@ final class WiringWriter {
         boolean routing = b.kind != Node.Kind.JOBS;
         if (!routing) jobs(b);
         if (isDb(b)) {
+            methods.append("        component.application(").append(simpleName()).append(".class);\n");
             Set<TypeElement> rows = new LinkedHashSet<>(graph.rows);
             rows.addAll(graph.repositories.rows);
             for (var row : rows) methods.append("        ").append(Rows.generatedName(graph.env, row)).append(".register(component);\n");

@@ -62,6 +62,8 @@ public class Db {
     private final boolean drop;
     private final Path changes;
     private final Path pending;
+    /** Whose resources may hold change files; null without the container. */
+    private Class<?> application;
     /** Seconds that a statement may take, or 0 for as long as it wants. A transaction can have its own. */
     private final int limit;
     private final Map<Class<?>, Reader<?>> readers = new ConcurrentHashMap<>();
@@ -103,6 +105,9 @@ public class Db {
 
     private <T> void basic(Class<T> type, Reader<T> reader) { readers.put(type, reader); }
 
+    /** For the generated wiring: the change files of this application's resources are run. */
+    public void application(Class<?> application) { this.application = application; }
+
     /** For the generated wiring: how a record is read, and from which columns. */
     public <T> void register(Class<T> type, Reader<T> reader, String... columns) {
         readers.put(type, reader);
@@ -126,7 +131,7 @@ public class Db {
         if (tablesReady) return;
         synchronized (this) {
             if (tablesReady) return;
-            if (!mode.equals("off")) new Schema(pool, List.copyOf(models.values()), models, mode.equals("apply"), drop, changes, pending).run();
+            if (!mode.equals("off")) new Schema(pool, List.copyOf(models.values()), models, mode.equals("apply"), drop, changes, application, pending).run();
             tablesReady = true;
         }
     }

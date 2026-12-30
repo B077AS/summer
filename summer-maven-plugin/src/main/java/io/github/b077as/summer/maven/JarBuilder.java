@@ -217,6 +217,11 @@ final class JarBuilder {
             for (ZipEntry e : Collections.list(jar.entries())) {
                 String name = e.getName();
                 if (e.isDirectory() || isDropped(name)) continue;
+                // only the application's own change files run on its database: in one jar these would count as its own
+                if (PrepareMojo.CHANGE_FILE.matcher(name).matches()) {
+                    warn.accept(library.name() + " has " + name + ", which is left out: change files are run from the application itself only");
+                    continue;
+                }
                 Matcher versioned = VERSIONED.matcher(name);
                 if (versioned.matches()) {
                     // Without the attribute Java never looked at them, and the merged jar has it. And a class that something

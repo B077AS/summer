@@ -1,8 +1,14 @@
 package io.github.b077as.summer.data;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.JarURLConnection;
+import java.net.URISyntaxException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -12,18 +18,21 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * The application's own SQL files, in {@code db/changes}. Each runs once. What {@code summer_changes} keeps of one is its
+ * The application's own SQL files, in {@code db/changes} of its resources or in a folder. Each runs once. What {@code summer_changes} keeps of one is its
  * name, a checksum of its statements, and, when it failed where that cannot be taken back, how many of them had run.
  */
 final class ChangeFiles {
@@ -59,8 +68,12 @@ final class ChangeFiles {
     /** Whether an earlier start of a new database did not come to its end. */
     boolean unfinished;
 
-    /** @param columns those of {@code summer_changes}, or null if there is no such table */
-    static ChangeFiles read(Path folder, Connection c, Set<String> columns, boolean noTables, boolean apply) throws SQLException {
+    /**
+     * @param files   as {@link #files} gives them
+     * @param folder  what a message names them by
+     * @param columns those of {@code summer_changes}, or null if there is no such table
+     */
+    static ChangeFiles read(Map<String, String> files, Path folder, Connection c, Set<String> columns, boolean noTables, boolean apply) throws SQLException {
         ChangeFiles out = new ChangeFiles();
         Map<String, Ran> ran = new LinkedHashMap<>();
         if (columns != null) {
@@ -80,10 +93,9 @@ final class ChangeFiles {
         }
         out.unfinished = ran.containsKey(NEW);
         out.fresh = noTables || apply && out.unfinished;
-        Map<String, Path> files = files(folder);
         for (var file : files.entrySet()) {
             String name = file.getKey();
-            String text = text(file.getValue());
+            String text = file.getValue();
             List<String> statements = statements(text);
             Ran had = ran.get(name);
             if (had == null) {
@@ -141,26 +153,83 @@ final class ChangeFiles {
 
     private static String literal(String text) { return "'" + text.replace("'", "''") + "'"; }
 
-    /** By name, the same on every system. */
-    private static Map<String, Path> files(Path folder) {
-        if (!Files.isDirectory(folder)) return Map.of();
-        try (Stream<Path> all = Files.list(folder)) {
-            return all.filter(p -> p.getFileName().toString().endsWith(".sql"))
-                    .sorted(java.util.Comparator.comparing(p -> p.getFileName().toString()))
-                    .collect(Collectors.toMap(p -> p.getFileName().toString(), p -> p, (a, b) -> a, LinkedHashMap::new));
+    /**
+     * The files of a new start, by name: those of the folder, or else those the application carries under the same path,
+     * which is how they are in its jar. Without the mark that Windows editors put first, and with one kind of line ending,
+     * so that both systems run the same.
+     *
+     * @param application the class whose own resources count, never those of a library; null for the folder only
+     */
+    static Map<String, String> files(Path folder, Class<?> application) {
+        try {
+            Map<String, String> onDisk = new TreeMap<>();
+            if (Files.isDirectory(folder)) listed(folder, onDisk);
+            Map<String, String> carried = carried(folder, application);
+            if (!onDisk.isEmpty() && !carried.isEmpty() && !onDisk.equals(carried)) {
+                throw new DataException("there are change files in the folder " + folder.toAbsolutePath() + " and in the application, "
+                        + "and they are not the same: keep them in one place (src/main/resources/db/changes is part of the jar)");
+            }
+            return onDisk.isEmpty() ? carried : onDisk;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        } catch (URISyntaxException e) {
+            throw new IllegalStateException(e);
         }
     }
 
-    /** Without the mark that Windows editors put first, and with one kind of line ending, so that both systems run the same. */
-    private static String text(Path file) {
-        try {
-            String text = Files.readString(file, StandardCharsets.UTF_8);
-            return (text.startsWith("\uFEFF") ? text.substring(1) : text).replace("\r\n", "\n");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+    private static Map<String, String> carried(Path folder, Class<?> application) throws IOException, URISyntaxException {
+        Map<String, String> out = new TreeMap<>();
+        if (application == null || folder.isAbsolute()) return out;
+        String path = folder.normalize().toString().replace('\\', '/');
+        ClassLoader loader = application.getClassLoader();
+        String type = application.getName().replace('.', '/') + ".class";
+        URL own = loader.getResource(type);
+        // a native image has no class files, and like a merged jar it is one place
+        String root = own == null ? null : own.toString().substring(0, own.toString().length() - type.length());
+        for (URL found : Collections.list(loader.getResources(path))) {
+            if (root == null || found.toString().startsWith(root)) listed(found, out);
         }
+        return out;
+    }
+
+    /** The {@code .sql} files right in a folder of the class path: a directory, a jar, or what a native image has. */
+    private static void listed(URL folder, Map<String, String> out) throws IOException, URISyntaxException {
+        switch (folder.getProtocol()) {
+            case "file" -> listed(Path.of(folder.toURI()), out);
+            case "jar" -> {
+                JarURLConnection connection = (JarURLConnection) folder.openConnection();
+                connection.setUseCaches(false);      // or closing it takes the jar from whoever else reads it
+                try (JarFile jar = connection.getJarFile()) {
+                    String entry = connection.getEntryName();
+                    String prefix = entry.endsWith("/") ? entry : entry + "/";
+                    for (JarEntry file : Collections.list(jar.entries())) {
+                        String name = file.getName();
+                        if (!name.startsWith(prefix) || !name.endsWith(".sql") || name.indexOf('/', prefix.length()) >= 0) continue;
+                        try (InputStream in = jar.getInputStream(file)) {
+                            out.put(name.substring(prefix.length()), text(in.readAllBytes()));
+                        }
+                    }
+                }
+            }
+            default -> {
+                try (FileSystem _ = FileSystems.newFileSystem(folder.toURI(), Map.of())) {
+                    listed(Path.of(folder.toURI()), out);
+                }
+            }
+        }
+    }
+
+    private static void listed(Path folder, Map<String, String> out) throws IOException {
+        try (Stream<Path> all = Files.list(folder)) {
+            for (Path file : all.filter(p -> p.getFileName().toString().endsWith(".sql")).toList()) {
+                out.put(file.getFileName().toString(), text(Files.readAllBytes(file)));
+            }
+        }
+    }
+
+    private static String text(byte[] bytes) {
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        return (text.startsWith("\uFEFF") ? text.substring(1) : text).replace("\r\n", "\n");
     }
 
     /** The line of the record that a file without one had before: its statements, under a name no file has any more. */
