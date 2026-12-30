@@ -95,7 +95,7 @@ final class Schema {
     private static final String MYSQL_LOCK = "concat('summer_', left(database(), 50))";
 
     private final List<Step> first = new ArrayList<>();
-    private final List<String> data = new ArrayList<>();
+    private ChangeFiles changes;
     private final List<Step> last = new ArrayList<>();
     private final List<String> refused = new ArrayList<>();
     private final List<String> kept = new ArrayList<>();
@@ -489,22 +489,12 @@ final class Schema {
         }
         Map<String, Table> known = read(recorded);
         state = read(recorded);
-        List<String> applied = new ArrayList<>();
-        if (there.containsKey("summer_changes")) {
-            try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("select name from summer_changes")) {
-                while (r.next()) applied.add(r.getString(1));
-            }
-        }
-        for (Path file : files()) {
-            String name = file.getFileName().toString();
-            if (applied.contains(name)) continue;
-            try {
-                data.addAll(statements(Files.readString(file, StandardCharsets.UTF_8)));
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-            data.add("insert into summer_changes (name) values (" + literal(name) + ")");
-        }
+        // whether there is any data to correct: none of the application's tables, nor one it had before
+        Stream<String> ours = Stream.concat(known.keySet().stream(), models.stream().flatMap(m -> Stream.of(m.table(), m.was())));
+        boolean noTables = models.isEmpty() && known.isEmpty() ? there.keySet().stream().allMatch(t -> t.startsWith("summer_"))
+                : ours.noneMatch(t -> t != null && there.containsKey(t));
+        Set<String> record = there.get("summer_changes");
+        changes = ChangeFiles.read(changeFiles, c, record, noTables, apply);
 
         clashes(known);
         Map<String, Table> target = wanted();
@@ -557,27 +547,40 @@ final class Schema {
         if (!kept.isEmpty()) LOG.log(System.Logger.Level.WARNING, "no longer in the application, and kept (db.schema-drop=true removes them): " + String.join(", ", kept));
 
         String now = write(target);
-        List<String> all = new ArrayList<>(first.stream().map(Step::sql).toList());
-        all.addAll(data);
-        last.forEach(s -> all.add(s.sql()));
+        // the record of an earlier version lacks columns
+        List<String> missing = record == null ? List.of() : Stream.of("checksum varchar(64)", "stopped integer")
+                .filter(column -> !record.contains(column.substring(0, column.indexOf(' ')))).toList();
         // the record alone being behind is nothing the application needs: check mode lets it start
-        if (all.isEmpty() && (now.equals(recorded) || !apply)) return;
+        if (first.isEmpty() && changes.pending.isEmpty() && last.isEmpty()
+                && (!apply || now.equals(recorded) && changes.record.isEmpty() && missing.isEmpty() && !changes.unfinished)) return;
 
         List<String> bookkeeping = new ArrayList<>();
         if (!there.containsKey("summer_schema")) {
             bookkeeping.add("create table summer_schema (id integer primary key, model " + (mysql ? "longtext" : "text") + " not null)" + options());
         }
-        if (!there.containsKey("summer_changes")) bookkeeping.add("create table summer_changes (name varchar(200) primary key)" + options());
+        if (record == null) bookkeeping.add("create table summer_changes (name varchar(200) primary key, checksum varchar(64), stopped integer)" + options());
+        missing.forEach(column -> bookkeeping.add("alter table summer_changes add column " + column));
+        bookkeeping.addAll(changes.record);
         if (!apply) {
             List<String> script = new ArrayList<>(bookkeeping);
-            script.addAll(all);
+            first.forEach(s -> script.add(s.sql()));
+            for (ChangeFiles.Change change : changes.pending) {
+                script.addAll(change.todo());
+                script.add(change.record(change.statements().size(), change.recorded()));
+            }
+            last.forEach(s -> script.add(s.sql()));
+            if (changes.unfinished) script.add(changes.endNew());
             script.add("delete from summer_schema");
             script.add("insert into summer_schema (id, model) values (1, " + literal(now) + ")");
             StringBuilder text = new StringBuilder("-- Review, then run against the database (or start once with db.schema=apply).\n");
             if (sqlite) text.append("pragma foreign_keys = off;\n");
             if (mysql) text.append(Pool.MYSQL_MODE).append(";\n");
             text.append(sqlite || postgres ? "begin;\n" : "");
-            script.forEach(s -> text.append(s).append(";\n"));
+            for (String sql : script) {
+                // their clients would cut a trigger or a procedure apart at its own semicolons
+                if (mysql && sql.contains(";") && ChangeFiles.routine(sql)) text.append("delimiter //\n").append(sql).append("//\ndelimiter ;\n");
+                else text.append(sql).append(";\n");
+            }
             text.append(sqlite || postgres ? "commit;\n" : "");
             if (sqlite) text.append("pragma foreign_keys = on;\n");
             try {
@@ -626,13 +629,12 @@ final class Schema {
         try {
             if (whole) c.setAutoCommit(false);
             for (String sql : bookkeeping) step(c, sql);
+            boolean marked = changes.fresh && !whole;
+            if (marked && !changes.unfinished) step(c, changes.startNew());
             for (Step s : first) step(c, s, whole);
-            if (!data.isEmpty()) {
+            if (!changes.pending.isEmpty()) {
                 c.setAutoCommit(false);         // a file that only changes rows runs whole or not at all, everywhere
-                for (String sql : data) {
-                    step(c, sql);
-                    if (!whole && sql.startsWith("insert into summer_changes ")) c.commit();
-                }
+                for (ChangeFiles.Change change : changes.pending) run(c, change, whole);
                 changed(c);
                 if (!whole) {
                     c.setAutoCommit(true);
@@ -641,6 +643,7 @@ final class Schema {
             }
             for (Step s : last) step(c, s, whole);
             record(c, now);
+            if (marked) step(c, changes.endNew());
             if (sqlite && rebuilt) {
                 try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("pragma foreign_key_check")) {
                     if (r.next()) throw new DataException("the change would leave rows of " + r.getString(1) + " pointing nowhere");
@@ -658,6 +661,53 @@ final class Schema {
                 execute(c, "pragma foreign_keys = on");
             }
         }
+    }
+
+    /** Statements that commit nothing by themselves, anywhere. */
+    private static final Pattern ROWS = Pattern.compile("(?i)[\\s(]*(insert|update|delete|merge|replace|with|select|set)\\b");
+    private static final Pattern SETTING = Pattern.compile("(?i)(set|use)\\b");
+
+    /**
+     * One change file. Where the whole run is one transaction, its line in the record is written at the end. Elsewhere it is
+     * written before and after each statement that may commit, so that a start after a failure goes on where this one stopped.
+     */
+    private void run(Connection c, ChangeFiles.Change change, boolean whole) throws SQLException {
+        List<String> statements = change.statements();
+        boolean recorded = change.recorded();
+        int saved = change.done();
+        // what was set for the session is gone with it
+        for (int i = 0; i < change.done(); i++) if (SETTING.matcher(statements.get(i)).lookingAt()) execute(c, statements.get(i));
+        for (int i = change.done(); i < statements.size(); i++) {
+            String sql = statements.get(i);
+            boolean commits = !whole && !ROWS.matcher(sql).lookingAt();
+            if (commits && i > saved) {         // it may commit what came before, and this has to be part of that
+                execute(c, change.record(i, recorded));
+                recorded = true;
+            }
+            log(sql);
+            try {
+                execute(c, sql);
+            } catch (SQLException e) {
+                DataException refusal = DataException.of(sql, e);
+                throw new DataException(changeFiles.resolve(change.name()) + ", statement " + (i + 1) + " of " + statements.size() + ": "
+                        + refusal.getMessage() + (whole ? "\nNothing was changed: correct it and start again."
+                        : "\nCorrect it and start again: what has run is not run again.")
+                        + (changes.fresh ? " This database is new: if the file only corrects data that an older version left, make "
+                        + "\"-- only for existing data\" its first line." : ""), refusal.getCause());
+            }
+            if (commits) {
+                execute(c, change.record(i + 1, recorded));
+                recorded = true;
+                saved = i + 1;
+                c.commit();
+            }
+        }
+        if (!recorded || saved < statements.size()) execute(c, change.record(statements.size(), recorded));
+        if (!whole) c.commit();
+    }
+
+    private static void log(String sql) {
+        LOG.log(System.Logger.Level.INFO, "schema: " + (sql.length() > 300 ? sql.substring(0, 60) + "..." : sql));
     }
 
     private void step(Connection c, Step s, boolean whole) throws SQLException {
@@ -686,7 +736,7 @@ final class Schema {
     }
 
     private void step(Connection c, String sql) {
-        LOG.log(System.Logger.Level.INFO, "schema: " + (sql.length() > 300 ? sql.substring(0, 60) + "..." : sql));
+        log(sql);
         try {
             execute(c, sql);
         } catch (SQLException e) {
@@ -715,7 +765,7 @@ final class Schema {
     /** Whether a change file that has yet to run has a statement about this column: what Summer will not do itself is then taken as done by it. */
     private boolean handled(String table, String column) {
         Pattern both = Pattern.compile("(?is)(?=.*\\b" + Pattern.quote(table) + "\\b).*\\b" + Pattern.quote(column) + "\\b.*");
-        return data.stream().anyMatch(s -> !s.startsWith("insert into summer_changes ") && both.matcher(s).matches());
+        return changes.statements().anyMatch(s -> both.matcher(s).matches());
     }
 
     /** Columns whose type a change file is to change, and how the database described them before. */
@@ -1020,7 +1070,7 @@ final class Schema {
         }
         if (to == last) {       // and the indexes that a change file makes before that
             Pattern index = Pattern.compile("(?is)create\\s+(unique\\s+)?index\\b.*?\\bon\\s+[\"`]?" + Pattern.quote(t.name) + "\\b.*");
-            for (String sql : data) if (index.matcher(sql).matches()) theirs.add(sql);
+            changes.statements().filter(sql -> index.matcher(sql).matches()).forEach(theirs::add);
         }
         List<String> into = new ArrayList<>();
         List<String> from = new ArrayList<>();
@@ -1055,54 +1105,5 @@ final class Schema {
         if (from.equals(to)) return sql;
         return Pattern.compile("(?i)'[^']*'|\\b" + Pattern.quote(from) + "\\b").matcher(sql)
                 .replaceAll(m -> java.util.regex.Matcher.quoteReplacement(m.group().startsWith("'") ? m.group() : to));
-    }
-
-    // ---- change files
-
-    private List<Path> files() {
-        if (!Files.isDirectory(changeFiles)) return List.of();
-        try (Stream<Path> all = Files.list(changeFiles)) {
-            return all.filter(p -> p.getFileName().toString().endsWith(".sql")).sorted().toList();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    /** Splits a script at the semicolons that are not inside quotes, comments or {@code $$}. */
-    static List<String> statements(String script) {
-        List<String> out = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
-        int i = 0;
-        while (i < script.length()) {
-            char c = script.charAt(i);
-            int end = -1;
-            if (c == '\'' || c == '"' || c == '`') {
-                end = script.indexOf(c, i + 1);
-                end = end < 0 ? script.length() : end + 1;
-            } else if (script.startsWith("--", i)) {
-                end = script.indexOf('\n', i);
-                i = end < 0 ? script.length() : end;
-                continue;
-            } else if (script.startsWith("/*", i)) {
-                end = script.indexOf("*/", i + 2);
-                i = end < 0 ? script.length() : end + 2;
-                continue;
-            } else if (c == '$' && NamedSql.dollarQuoted(script, i) > 0) {
-                end = NamedSql.dollarQuoted(script, i);
-            }
-            if (end >= 0) {
-                current.append(script, i, end);
-                i = end;
-            } else if (c == ';') {
-                if (!current.toString().isBlank()) out.add(current.toString().strip());
-                current.setLength(0);
-                i++;
-            } else {
-                current.append(c);
-                i++;
-            }
-        }
-        if (!current.toString().isBlank()) out.add(current.toString().strip());
-        return out;
     }
 }

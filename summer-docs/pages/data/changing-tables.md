@@ -5,13 +5,18 @@ position: 320
 description: Your classes change, and the tables follow. What Summer does by itself, what it asks you, and how to write it in SQL.
 ---
 
-When the application starts, Summer compares your classes with the tables. `db.schema` says what happens then:
+There are two ways the tables change, and you do not need another tool for either:
+
+- **By itself.** When the application starts, Summer compares your classes with the tables and makes the difference.
+- **[Your own SQL](#your-own-sql),** for what a comparison cannot know, such as how to turn one value into another. You put it in a file, and it runs once.
+
+`db.schema` says what happens at the start:
 
 | `db.schema` | If something is different |
 |---|---|
 | `check`, the default | nothing is changed. The SQL is written to `db/pending.sql`, and the application does not start |
-| `apply` | the tables are changed |
-| `off` | Summer does not look |
+| `apply` | the tables are changed, and your files run |
+| `off` | Summer does not look, and no file runs |
 
 Use `apply` while you develop. In production there are two good ways: `apply` as well, if you like it simple. Or `check`, if somebody should read the SQL first and run it.
 
@@ -20,8 +25,10 @@ Use `apply` while you develop. In production there are two good ways: `apply` as
 | You | Then |
 |---|---|
 | add a class, a field, an `@Index` or a `@Link` | it is added. A field that may not be empty needs `@Default`, if there are rows |
-| add a value to an enum | it is allowed |
+| [rename](#rename-something) a class, a field or a value of an enum | it is renamed, and the data stays, if you say what it was called |
 | remove a field or a class | **the data stays.** It is only deleted with `db.schema-drop=true` |
+| add a value to an enum | it is allowed |
+| remove a value of an enum | it is removed, if no row has it. Else the application does not start |
 | make a field longer or larger | it is changed |
 
 ```java Product.java
@@ -51,26 +58,85 @@ It never guesses when data could be lost. These stop the start, with a message:
 - a type that becomes smaller, or a different one
 - a field that may no longer be empty, while there are empty ones
 - `@Unique` on a column that has the same value twice
+- a removed enum value that rows still have
 - other `@Id` fields
 
-For these you write a change yourself.
+For these you write the change yourself, in a file. If a file that has not run yet names the table and the column, Summer believes that you have taken care of it.
 
 ## Your own SQL
 
-Put a file into the folder `db/changes`, next to the application:
+Put a file into the folder `db/changes`, in the folder the application is started from:
 
 ```sql db/changes/0001-fill-color.sql
 update products set color = 'none' where color is null;
 ```
 
-Each file runs once, in the order of the names. It runs after new columns are there and before anything is removed. So you can move data from an old column to a new one.
+That is all. At the next start it runs, and it never runs again.
 
-If a file names the table and the column that Summer has refused to change, it believes that you have taken care of it.
+A file can hold several statements, separated by `;`. It can be any SQL that your database takes: rows, indexes, views, functions, triggers.
+
+The files run in the order of their names, so begin them with a number: `0001-`, `0002-`. They run after new tables and columns are there, and before anything is removed. So you can
+move data from an old column to a new one.
+
+> [!IMPORTANT]
+> The folder is not inside the jar. Copy it to the server together with the application, or set `db.changes` to where it is.
+
+### Data that only old databases have
+
+A new database, on a new computer or in a test, gets its tables from your classes as they are today. Your files run on it too, so that it has its views and its first rows.
+A file that only corrects old data has nothing to do there, and would even fail if it reads a column that you have removed since. Say so in its first line:
+
+```sql db/changes/0002-split-name.sql
+-- only for existing data
+update customers set first_name = name where first_name is null;
+```
+
+On a new database this file is skipped, and counted as done. "New" means that none of the tables of your classes is there.
+
+### What has run
+
+Summer writes each file into the table `summer_changes`: its name, and a checksum of its statements. With several databases, each has its own folder (`db/<name>/changes`) and its own table.
+
+| You | Then |
+|---|---|
+| change a statement of a file that has run, or add one | the application does not start, and says which file. Put it back, and write a new file |
+| change only comments, blank lines, indentation or line endings | nothing happens |
+| rename a file that has run | it does not run again, and the log says so |
+| delete a file that has run everywhere | nothing happens. Old files do not have to stay for ever |
+
+While you develop, you may want a file to run once more. Delete its line in `summer_changes`.
+
+### When a file fails
+
+The application does not start, and the message names the file and the statement. Correct it and start again.
+
+| Database | What is left of the failed start |
+|---|---|
+| PostgreSQL, SQLite | nothing. All of it is taken back, the changes to your tables too |
+| MySQL, MariaDB, H2 | a file that only changes rows is taken back whole. A change to the structure, such as `create table`, cannot be taken back, so Summer keeps count: the next start goes on with the statement that failed |
+
+In the second case, correct the statement that failed, or those after it, and leave the ones that ran as they are.
+
+### Triggers and procedures
+
+A trigger or a procedure has semicolons of its own. Summer keeps what is between `begin` and `end` together, so you write it as your database wants it:
+
+```sql db/changes/0003-changed-at.sql
+create trigger orders_changed after update of total on orders
+begin
+    update orders set changed_at = current_timestamp where id = new.id;
+end;
+```
+
+This one is for SQLite. MySQL asks for more rights to make triggers than an application usually has: see its manual.
+
+### What does not work
+
+On PostgreSQL all files run in one transaction. Statements that refuse to be in one, such as `create index concurrently` or `vacuum`, cannot be in a file.
 
 ## Several servers
 
-They can start at the same time: on PostgreSQL one of them changes the tables, and the others wait.
+They can start at the same time: on PostgreSQL, MySQL and MariaDB one of them changes the tables, and the others wait.
 
 > [!WARNING]
-> On MySQL, MariaDB and H2, a change to a table cannot be taken back. If a change fails halfway, repair the cause and start again: Summer goes on from there. Make a backup before
-> large changes, on any database.
+> On MySQL, MariaDB and H2, a change to the structure of a table cannot be taken back. Make a backup before large changes, on any database.

@@ -5,6 +5,12 @@ between versions, and this file says when they do.
 
 ## Unreleased
 
+- **Your SQL files in `db/changes`** are safer:
+  - A file that has run and was changed since stops the start. Comments, spacing and line endings do not count. A renamed file does not run again.
+  - On MySQL, MariaDB and H2, a file that fails goes on with the statement that failed at the next start. It ran from the top before.
+  - `-- only for existing data` as the first line skips a file on a new database.
+  - Triggers and procedures with `begin ... end` are no longer cut apart at their semicolons. A byte order mark, which some Windows editors write, is no longer an error.
+  - `summer_changes` gets two columns by itself at the first start.
 - **Renamed:** `@Start` is now `@PostInit`, and `@Stop` is now `@PreDispose`. Change the annotations and their imports.
 - **`Started`**, an event for what needs a running application: `@On void ready(Started event)`.
 - The web server opens its port only when every `@PostInit` has run, so `server.port()` is empty during `@PostInit`. Jobs start after it.
