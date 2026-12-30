@@ -106,7 +106,7 @@ You need JDK 25 and Maven 3.9+. This makes a new project and runs it:
 
 ```
 mvn archetype:generate -B -DarchetypeGroupId=io.github.b077as.summer -DarchetypeArtifactId=summer-archetype \
-    -DarchetypeVersion=0.1.0 -DgroupId=com.example -DartifactId=my-app
+    -DarchetypeVersion=0.2.0 -DgroupId=com.example -DartifactId=my-app
 cd my-app
 mvn summer:dev         # run it, with live reload
 mvn package            # target/my-app.jar
@@ -118,7 +118,7 @@ Or write the `pom.xml` yourself:
 <parent>
     <groupId>io.github.b077as.summer</groupId>
     <artifactId>summer-app</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
     <relativePath/>
 </parent>
 

@@ -76,7 +76,7 @@ If you have a parent of your own, take these three parts:
         <dependency>
             <groupId>io.github.b077as.summer</groupId>
             <artifactId>summer-bom</artifactId>
-            <version>0.1.0</version>
+            <version>0.2.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -100,7 +100,7 @@ If you have a parent of your own, take these three parts:
                     <path>
                         <groupId>io.github.b077as.summer</groupId>
                         <artifactId>summer-processor</artifactId>
-                        <version>0.1.0</version>
+                        <version>0.2.0</version>
                     </path>
                 </annotationProcessorPaths>
             </configuration>
@@ -108,7 +108,7 @@ If you have a parent of your own, take these three parts:
         <plugin>
             <groupId>io.github.b077as.summer</groupId>
             <artifactId>summer-maven-plugin</artifactId>
-            <version>0.1.0</version>
+            <version>0.2.0</version>
             <executions>
                 <execution>
                     <goals>

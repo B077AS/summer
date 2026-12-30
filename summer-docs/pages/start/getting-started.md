@@ -15,7 +15,7 @@ description: Create a project, run it, and write a small JSON API with a test. I
 Go to the folder where your projects are, and run this on one line:
 
 ```sh
-mvn archetype:generate -B -DarchetypeGroupId=io.github.b077as.summer -DarchetypeArtifactId=summer-archetype -DarchetypeVersion=0.1.0 -DgroupId=com.example -DartifactId=my-app
+mvn archetype:generate -B -DarchetypeGroupId=io.github.b077as.summer -DarchetypeArtifactId=summer-archetype -DarchetypeVersion=0.2.0 -DgroupId=com.example -DartifactId=my-app
 ```
 
 > [!NOTE]
@@ -45,7 +45,7 @@ This is all of it:
     <parent>
         <groupId>io.github.b077as.summer</groupId>
         <artifactId>summer-app</artifactId>
-        <version>0.1.0</version>
+        <version>0.2.0</version>
         <relativePath/>
     </parent>
 

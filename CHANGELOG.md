@@ -3,7 +3,7 @@
 All published versions of Summer, newest first. Every module has the same version number. Summer is early software (version 0.x): things can still change
 between versions, and this file says when they do.
 
-## Unreleased
+## 0.2.0
 
 - **Errors in your own JSON.** A `@Catch` method for `HttpError` writes every error of a route in your shape, what Summer throws and what your other methods
   translate to. `Retry-After` and the other headers of an error are sent although you write the body. An API client is passed on past a method that returns
