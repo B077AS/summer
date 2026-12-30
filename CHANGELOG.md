@@ -9,6 +9,9 @@ between versions, and this file says when they do.
   translate to. `Retry-After` and the other headers of an error are sent although you write the body. An API client is passed on past a method that returns
   a page. The API description shows your records, and no longer fails the build with a method for `HttpError`. The guides have a page about errors.
 - **Changed:** an exception that nothing catches is answered with `{"status":500,"detail":"something went wrong"}`, not with plain text.
+- **Changes to tables that are in use.** A change waits 2 seconds for a lock (`db.schema-lock-timeout`), then steps back and tries again, so that it
+  does not hold up everyone behind it. On PostgreSQL, a new `@Index` or `@Unique` on a table with rows is built `concurrently`, and your SQL files may
+  use `create index concurrently`.
 - **Your SQL files** go into `src/main/resources/db/changes` and are part of the jar; before, the folder had to be copied to the server. `db.changes`
   can still name a folder on disk. Move the files of a `db` folder beside your `pom.xml` to the resources, so that they are in the jar.
   They are also safer:

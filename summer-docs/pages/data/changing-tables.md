@@ -120,7 +120,7 @@ The application does not start, and the message names the file and the statement
 
 | Database | What is left of the failed start |
 |---|---|
-| PostgreSQL, SQLite | nothing. All of it is taken back, the changes to your tables too |
+| PostgreSQL, SQLite | nothing. All of it is taken back, the changes to your tables too. An index that is built [while the application writes](#indexes-are-built-while-the-application-writes) is the exception |
 | MySQL, MariaDB, H2 | a file that only changes rows is taken back whole. A change to the structure, such as `create table`, cannot be taken back, so Summer keeps count: the next start goes on with the statement that failed |
 
 In the second case, correct the statement that failed, or those after it, and leave the ones that ran as they are.
@@ -140,7 +140,41 @@ This one is for SQLite. MySQL asks for more rights to make triggers than an appl
 
 ### What does not work
 
-On PostgreSQL all files run in one transaction. Statements that refuse to be in one, such as `create index concurrently` or `vacuum`, cannot be in a file.
+On PostgreSQL the files run in a transaction, so `vacuum`, which refuses to be in one, cannot be in a file.
+
+## Tables that are in use
+
+While you deploy, the old application is often still working with the tables. Two things keep a change from stopping it.
+
+### It does not wait long for a lock
+
+A change to a table has to wait until the statements that use the table are done, and everything that comes after it waits behind the change. So Summer waits 2 seconds, steps back to let the
+others through, and tries again with a pause in between. After 10 tries, about a minute, the start fails and says so. Mostly a transaction that was left open is in the way.
+
+`db.schema-lock-timeout` sets how long one try waits. This is for PostgreSQL, MySQL and MariaDB.
+
+### Indexes are built while the application writes
+
+On PostgreSQL, a plain `create index` holds back every insert and update until the index is there. When you add `@Index` or `@Unique` to a table that has rows, Summer builds the index
+`concurrently`, after the other changes are in. MySQL and MariaDB let the application write by themselves.
+
+In a file of your own, write it yourself:
+
+```sql db/changes/0004-orders-by-day.sql
+create index concurrently if not exists orders_by_day on orders (day);
+```
+
+With `if not exists`, it does not matter if a start was stopped while the index was being built. `drop index concurrently if exists` and `reindex ... concurrently` work too.
+
+PostgreSQL takes such a statement only outside a transaction. Summer commits what ran before it, runs it alone, and goes on. So for this start a failure no longer takes everything back: the next
+start goes on where this one stopped. Give the index a name. When a build fails, PostgreSQL leaves an unusable index behind, and Summer drops it by that name.
+
+The same holds for a new `@Unique` over values that repeat: the start fails, the other changes are in, and the index is built once the rows are corrected.
+
+### What stays slow
+
+A change that rewrites a big table, such as another type for a column, keeps it locked for as long as it works. And on PostgreSQL, what a start has locked stays locked until its
+transaction ends, so a new column followed by a long `update` of the same table keeps that table busy. Correct many rows in pieces, in a [job](../jobs/jobs.md).
 
 ## Several servers
 

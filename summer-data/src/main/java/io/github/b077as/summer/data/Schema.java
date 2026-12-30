@@ -11,6 +11,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -95,6 +97,8 @@ final class Schema {
     private boolean mariadb;
 
     private static final String MYSQL_LOCK = "concat('summer_', left(database(), 50))";
+    /** How often a start tries again when something else holds a lock. */
+    private static final int ATTEMPTS = 10;
 
     private final List<Step> first = new ArrayList<>();
     private ChangeFiles changes;
@@ -102,10 +106,18 @@ final class Schema {
     private final List<String> refused = new ArrayList<>();
     private final List<String> kept = new ArrayList<>();
     private boolean rebuilt;
+    /** PostgreSQL: indexes on tables that have rows, built once the rest is committed, while the application writes on. */
+    private final List<Build> builds = new ArrayList<>();
+    /** PostgreSQL: something of this start is committed already. */
+    private boolean partly;
+    /** How long a statement waits for a lock that something else holds. Zero: as long as the database has it. */
+    private final Duration patience;
+
+    private record Build(String table, Index index) { }
     /** What the record says as the statements run. */
     private Map<String, Table> state;
 
-    Schema(Pool pool, List<Model<?>> models, Map<Class<?>, Model<?>> byType, boolean apply, boolean drop, Path changeFiles, Class<?> application, Path pending) {
+    Schema(Pool pool, List<Model<?>> models, Map<Class<?>, Model<?>> byType, boolean apply, boolean drop, Path changeFiles, Class<?> application, Path pending, Duration patience) {
         this.pool = pool;
         this.models = models;
         this.byType = byType;
@@ -114,6 +126,7 @@ final class Schema {
         this.changeFiles = changeFiles;
         this.application = application;
         this.pending = pending;
+        this.patience = patience;
         this.sqlite = pool.sqlite();
         this.postgres = pool.kind().equals("jdbc:postgresql");
         this.mysql = pool.mysql();
@@ -234,8 +247,16 @@ final class Schema {
                 throw new DataException("another instance has been changing the schema for 5 minutes");
             }
             try {
-                sync(c);
+                if (apply) limit(c);
+                attempts(c);
             } finally {
+                if (apply && !patience.isZero()) {
+                    if (postgres) {
+                        if (!c.getAutoCommit()) c.setAutoCommit(true);
+                        execute(c, "reset lock_timeout");
+                    }
+                    if (mysql) execute(c, "set session lock_wait_timeout = default");
+                }
                 if (mysql) execute(c, "do release_lock(" + MYSQL_LOCK + ")");
                 if (postgres) {
                     if (!c.getAutoCommit()) c.setAutoCommit(true);
@@ -247,6 +268,61 @@ final class Schema {
         }
     }
 
+    /**
+     * What waits for a lock holds back everyone who comes after it, so it does not wait long: it gives way, and tries again a
+     * little later. H2 and SQLite have limits of their own.
+     */
+    private void limit(Connection c) throws SQLException {
+        if (patience.isZero()) return;
+        if (postgres) execute(c, "set lock_timeout = " + Math.max(1, patience.toMillis()));
+        if (mysql) execute(c, "set session lock_wait_timeout = " + Math.max(1, Db.seconds(patience)));
+    }
+
+    private void attempts(Connection c) throws SQLException {
+        Schema attempt = this;
+        for (int tried = 1; ; tried++) {
+            try {
+                attempt.sync(c);
+                return;
+            } catch (SQLException | DataException e) {
+                if (!apply || !inUse(e)) throw e;
+                if (tried == ATTEMPTS) {
+                    throw new DataException(e.getMessage() + "\nSomething else held a lock at each of " + ATTEMPTS + " tries, mostly a "
+                            + "transaction that stays open. Start again, or set db.schema-lock-timeout", e);
+                }
+                LOG.log(System.Logger.Level.WARNING, "schema: something else holds a lock, trying again (" + tried + " of " + ATTEMPTS + ")");
+                pause(patience.multipliedBy(Math.min(tried, 5)).dividedBy(2));
+                attempt = again();      // from what the database and its record say now
+            }
+        }
+    }
+
+    private Schema again() {
+        Schema next = new Schema(pool, models, byType, apply, drop, changeFiles, application, pending, patience);
+        next.files = files;
+        next.mariadb = mariadb;
+        return next;
+    }
+
+    private boolean inUse(Throwable thrown) {
+        for (Throwable e = thrown; e != null; e = e.getCause()) {
+            if (!(e instanceof SQLException s)) continue;
+            // no lock in time, or a deadlock
+            if (postgres && ("55P03".equals(s.getSQLState()) || "40P01".equals(s.getSQLState()))) return true;
+            if (mysql && (s.getErrorCode() == 1205 || s.getErrorCode() == 1213)) return true;
+        }
+        return false;
+    }
+
+    private static void pause(Duration time) {
+        try {
+            Thread.sleep(time);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DataException("interrupted while waiting to change the schema", e);
+        }
+    }
+
     private static void lock(Connection c) throws SQLException {
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
         while (true) {
@@ -255,12 +331,7 @@ final class Schema {
                 if (r.getBoolean(1)) return;
             }
             if (System.nanoTime() > deadline) throw new DataException("another instance has been changing the schema for 5 minutes");
-            try {
-                Thread.sleep(200);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new DataException("interrupted while waiting to change the schema", e);
-            }
+            pause(Duration.ofMillis(200));
         }
     }
 
@@ -555,7 +626,7 @@ final class Schema {
         List<String> missing = record == null ? List.of() : Stream.of("checksum varchar(64)", "stopped integer")
                 .filter(column -> !record.contains(column.substring(0, column.indexOf(' ')))).toList();
         // the record alone being behind is nothing the application needs: check mode lets it start
-        if (first.isEmpty() && changes.pending.isEmpty() && last.isEmpty()
+        if (first.isEmpty() && changes.pending.isEmpty() && last.isEmpty() && builds.isEmpty()
                 && (!apply || now.equals(recorded) && changes.record.isEmpty() && missing.isEmpty() && !changes.unfinished)) return;
 
         List<String> bookkeeping = new ArrayList<>();
@@ -573,6 +644,7 @@ final class Schema {
                 script.add(change.record(change.statements().size(), change.recorded()));
             }
             last.forEach(s -> script.add(s.sql()));
+            builds.forEach(b -> script.add(concurrently(b)));     // before the record that names them
             if (changes.unfinished) script.add(changes.endNew());
             script.add("delete from summer_schema");
             script.add("insert into summer_schema (id, model) values (1, " + literal(now) + ")");
@@ -583,6 +655,7 @@ final class Schema {
             for (String sql : script) {
                 // their clients would cut a trigger or a procedure apart at its own semicolons
                 if (mysql && sql.contains(";") && ChangeFiles.routine(sql)) text.append("delimiter //\n").append(sql).append("//\ndelimiter ;\n");
+                else if (postgres && alone(sql)) text.append("commit;\n").append(sql).append(";\nbegin;\n");
                 else text.append(sql).append(";\n");
             }
             text.append(sqlite || postgres ? "commit;\n" : "");
@@ -596,7 +669,76 @@ final class Schema {
             throw new DataException("the database is not what the application needs. The statements to review are in "
                     + pending.toAbsolutePath() + " (db.schema=apply runs them at startup)");
         }
-        execute(c, bookkeeping, now);
+        // until they are there, the record must not name the indexes that are built afterwards
+        builds.forEach(b -> target.get(b.table()).indexes.remove(b.index().name()));
+        execute(c, bookkeeping, builds.isEmpty() ? now : write(target));
+        for (Build b : builds) build(c, concurrently(b));
+        if (!builds.isEmpty()) record(c, now);
+    }
+
+    /** Statements that PostgreSQL does not take inside a transaction. */
+    private static final Pattern ALONE = Pattern.compile("(?is)(create\\s+(unique\\s+)?index|drop\\s+index|reindex(\\s*\\([^)]*\\))?\\s+(index|table|schema|database|system)"
+            + "|alter\\s+table\\s+[^;]*?\\bdetach\\s+partition\\s+\\S+)\\s+concurrently\\b.*");
+    private static final String NAME = "(?:\"(?:[^\"]|\"\")*\"|[\\w$]+)";
+    private static final Pattern NEW_INDEX = Pattern.compile("(?is)create\\s+(?:unique\\s+)?index\\s+concurrently\\s+(?:if\\s+not\\s+exists\\s+)?"
+            + "(?!on\\s)(" + NAME + ")\\s+on\\s+(?:only\\s+)?(" + NAME + "(?:\\." + NAME + ")?).*");
+
+    private static boolean alone(String sql) { return ALONE.matcher(sql.strip()).matches(); }
+
+    private String concurrently(Build b) { return createIndex(b.table(), b.index()).replaceFirst("index ", "index concurrently "); }
+
+    /**
+     * Outside a transaction, and without the limit on waiting: it waits for the transactions that are open, and holds nobody
+     * back meanwhile. A build that fails leaves an index that PostgreSQL does not read, but a unique one still checks by, and
+     * whose name is taken: it is cleared away, after this try and before the next one.
+     */
+    private void build(Connection c, String sql) throws SQLException {
+        Matcher index = NEW_INDEX.matcher(sql.strip());
+        boolean named = index.matches();
+        if (named) dropUnusable(c, index.group(2), index.group(1));
+        else if (sql.strip().regionMatches(true, 0, "create", 0, 6)) {
+            throw new DataException("give the index a name (create index concurrently some_name on ...): a build that fails leaves "
+                    + "an unusable index behind, and only by its name can Summer clear it away");
+        }
+        log(sql);
+        execute(c, "set lock_timeout = 0");
+        try {
+            execute(c, sql);
+        } catch (SQLException e) {
+            DataException refusal = refusal(sql, e);
+            // PostgreSQL goes on with a build when the application that asked for it is gone, and it may well have come to its end
+            if ("42P07".equals(e.getSQLState())) {
+                refusal = new DataException(refusal.getMessage() + " (if an earlier start was stopped while it built this index, write "
+                        + "create index concurrently if not exists)", refusal);
+            }
+            if (named) {
+                try {
+                    dropUnusable(c, index.group(2), index.group(1));
+                } catch (SQLException also) {
+                    refusal.addSuppressed(also);
+                }
+            }
+            throw refusal;
+        } finally {
+            execute(c, "reset lock_timeout");
+            limit(c);
+        }
+    }
+
+    private void dropUnusable(Connection c, String table, String name) throws SQLException {
+        String stored = name.startsWith("\"") ? name.substring(1, name.length() - 1).replace("\"\"", "\"") : name.toLowerCase(Locale.ROOT);
+        String found = null;
+        try (PreparedStatement s = c.prepareStatement("select c.oid::regclass::text from pg_index i join pg_class c on c.oid = i.indexrelid "
+                + "where not i.indisvalid and i.indrelid = to_regclass(?) and c.relname = ?")) {
+            s.setString(1, table);
+            s.setString(2, stored);
+            try (ResultSet r = s.executeQuery()) {
+                if (r.next()) found = r.getString(1);
+            }
+        }
+        if (found == null) return;
+        LOG.log(System.Logger.Level.WARNING, "schema: the build of the index " + found + " did not end: it is dropped");
+        execute(c, "drop index concurrently if exists " + found);
     }
 
     private static void renameTable(Map<String, Table> all, String from, String to) {
@@ -630,22 +772,22 @@ final class Schema {
         if (sqlite) execute(c, "pragma foreign_keys = off");
         boolean done = false;
         boolean whole = sqlite || postgres;        // the others commit each schema statement by itself
+        // a file with a statement that runs alone commits what came before it, and the record has to say what that was
+        boolean tracked = !whole || postgres && changes.statements().anyMatch(Schema::alone);
         try {
             if (whole) c.setAutoCommit(false);
             for (String sql : bookkeeping) step(c, sql);
-            boolean marked = changes.fresh && !whole;
+            boolean marked = changes.fresh && tracked;
             if (marked && !changes.unfinished) step(c, changes.startNew());
-            for (Step s : first) step(c, s, whole);
+            for (Step s : first) step(c, s, !tracked);
             if (!changes.pending.isEmpty()) {
                 c.setAutoCommit(false);         // a file that only changes rows runs whole or not at all, everywhere
                 for (ChangeFiles.Change change : changes.pending) run(c, change, whole);
                 changed(c);
-                if (!whole) {
-                    c.setAutoCommit(true);
-                    record(c, write(state));
-                }
+                if (!whole) c.setAutoCommit(true);
+                if (tracked) record(c, write(state));
             }
-            for (Step s : last) step(c, s, whole);
+            for (Step s : last) step(c, s, !tracked);
             record(c, now);
             if (marked) step(c, changes.endNew());
             if (sqlite && rebuilt) {
@@ -683,18 +825,27 @@ final class Schema {
         for (int i = 0; i < change.done(); i++) if (SETTING.matcher(statements.get(i)).lookingAt()) execute(c, statements.get(i));
         for (int i = change.done(); i < statements.size(); i++) {
             String sql = statements.get(i);
-            boolean commits = !whole && !ROWS.matcher(sql).lookingAt();
-            if (commits && i > saved) {         // it may commit what came before, and this has to be part of that
+            boolean alone = postgres && alone(sql);
+            boolean commits = alone || !whole && !ROWS.matcher(sql).lookingAt();
+            // it may commit what came before, and this has to be part of that. One that runs alone is noted before it starts
+            if (commits && (i > saved || alone && !recorded)) {
                 execute(c, change.record(i, recorded));
                 recorded = true;
             }
-            log(sql);
+            if (alone) {
+                c.commit();
+                c.setAutoCommit(true);
+                partly = true;
+            } else {
+                log(sql);
+            }
             try {
-                execute(c, sql);
-            } catch (SQLException e) {
-                DataException refusal = DataException.of(sql, e);
+                if (alone) build(c, sql);
+                else execute(c, sql);
+            } catch (SQLException | DataException e) {
+                DataException refusal = e instanceof SQLException s ? DataException.of(sql, s) : (DataException) e;
                 throw new DataException(changeFiles.resolve(change.name()) + ", statement " + (i + 1) + " of " + statements.size() + ": "
-                        + refusal.getMessage() + (whole ? "\nNothing was changed: correct it and start again."
+                        + refusal.getMessage() + (whole && !partly ? "\nNothing was changed: correct it and start again."
                         : "\nCorrect it and start again: what has run is not run again.")
                         + (changes.fresh ? " This database is new: if the file only corrects data that an older version left, make "
                         + "\"-- only for existing data\" its first line." : ""), refusal.getCause());
@@ -703,7 +854,8 @@ final class Schema {
                 execute(c, change.record(i + 1, recorded));
                 recorded = true;
                 saved = i + 1;
-                c.commit();
+                if (alone) c.setAutoCommit(false);
+                else c.commit();
             }
         }
         if (!recorded || saved < statements.size()) execute(c, change.record(statements.size(), recorded));
@@ -745,13 +897,17 @@ final class Schema {
             execute(c, sql);
         } catch (SQLException e) {
             if ((h2 || mysql) && alreadyDone(sql, e)) return;
-            DataException refusal = DataException.of(sql, e);
-            if (refusal instanceof DataException.Duplicate && sql.startsWith("create unique index ")) {
-                throw new DataException("rows that are there already have the same value where " + sql.substring(sql.indexOf(" on ") + 4)
-                        + " has to be unique: " + CHANGE_FILE + "corrects them", refusal);
-            }
-            throw refusal;
+            throw refusal(sql, e);
         }
+    }
+
+    private static DataException refusal(String sql, SQLException e) {
+        DataException refusal = DataException.of(sql, e);
+        if (refusal instanceof DataException.Duplicate && sql.startsWith("create unique index ")) {
+            return new DataException("rows that are there already have the same value where " + sql.substring(sql.indexOf(" on ") + 4)
+                    + " has to be unique: " + CHANGE_FILE + "corrects them", refusal);
+        }
+        return refusal;
     }
 
     /** Never without a record, not even for a moment: what Summer made would no longer be its own. */
@@ -992,8 +1148,14 @@ final class Schema {
             first.add(on(t.name, mysql ? "drop index " + (mariadb ? "if exists " : "") + q(i.name()) + " on " + q(t.name) : "drop index if exists " + q(i.name()),
                     x -> x.indexes.remove(i.name())));
         }
+        // PostgreSQL builds an index while holding every write back, unless asked to build it beside them
+        boolean beside = postgres && rows > 0 && !partitioned(c, currentName(t.name));
         List<Step> indexes = new ArrayList<>();
-        for (Index i : t.indexes.values()) if (!i.equals(before.get(i.name()))) indexes.add(addIndex(t, i));
+        for (Index i : t.indexes.values()) {
+            if (i.equals(before.get(i.name()))) continue;
+            if (beside) builds.add(new Build(t.name, i));
+            else indexes.add(addIndex(t, i));
+        }
 
         if (old != null && !had.equals(t.keys)) {
             if (sqlite) {
@@ -1016,6 +1178,16 @@ final class Schema {
             return;
         }
         rebuild(c, t, old, columns, renamedColumns, renamedConstants, afterChanges ? last : first);
+    }
+
+    /** Such a table takes no index beside the writing. */
+    private static boolean partitioned(Connection c, String table) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement("select count(*) from pg_class where oid = to_regclass(?) and relkind = 'p'")) {
+            s.setString(1, q(table));
+            try (ResultSet r = s.executeQuery()) {
+                return r.next() && r.getInt(1) > 0;
+            }
+        }
     }
 
     /** The name the table has now, before any statement of this run. */

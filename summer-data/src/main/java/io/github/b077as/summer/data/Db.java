@@ -62,6 +62,7 @@ public class Db {
     private final boolean drop;
     private final Path changes;
     private final Path pending;
+    private final Duration patience;
     /** Whose resources may hold change files; null without the container. */
     private Class<?> application;
     /** Seconds that a statement may take, or 0 for as long as it wants. A transaction can have its own. */
@@ -74,11 +75,14 @@ public class Db {
 
     public Db(Pool pool, @Config("db.schema") @Default("check") String schema, @Config("db.schema-drop") @Default("false") boolean drop,
               @Config("db.changes") @Default("db/changes") String changes, @Config("db.pending") @Default("db/pending.sql") String pending,
-              @Config("db.query.timeout") @Default("0s") Duration timeout) {
+              @Config("db.query.timeout") @Default("0s") Duration timeout,
+              @Config("db.schema-lock-timeout") @Default("2s") Duration lockTimeout) {
         if (!Set.of("check", "apply", "off").contains(schema)) throw new IllegalArgumentException("db.schema is check, apply or off");
         if (timeout.isNegative()) throw new IllegalArgumentException("db.query.timeout is a time such as 30s, or 0s for none");
+        if (lockTimeout.isNegative()) throw new IllegalArgumentException("db.schema-lock-timeout is a time such as 2s, or 0s for none");
         this.pool = pool;
         this.mode = schema;
+        this.patience = lockTimeout;
         this.drop = drop;
         this.changes = Path.of(changes);
         this.pending = Path.of(pending);
@@ -101,7 +105,7 @@ public class Db {
     static int seconds(Duration timeout) { return (int) Math.min(2_000_000, timeout.plusNanos(999_999_999).toSeconds()); }
 
     /** For code that does not use the container. */
-    public static Db of(Pool pool) { return new Db(pool, "off", false, "db/changes", "db/pending.sql", Duration.ZERO); }
+    public static Db of(Pool pool) { return new Db(pool, "off", false, "db/changes", "db/pending.sql", Duration.ZERO, Duration.ZERO); }
 
     private <T> void basic(Class<T> type, Reader<T> reader) { readers.put(type, reader); }
 
@@ -131,7 +135,7 @@ public class Db {
         if (tablesReady) return;
         synchronized (this) {
             if (tablesReady) return;
-            if (!mode.equals("off")) new Schema(pool, List.copyOf(models.values()), models, mode.equals("apply"), drop, changes, application, pending).run();
+            if (!mode.equals("off")) new Schema(pool, List.copyOf(models.values()), models, mode.equals("apply"), drop, changes, application, pending, patience).run();
             tablesReady = true;
         }
     }
