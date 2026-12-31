@@ -115,6 +115,7 @@
                             <deploymentName>Summer ${project.version}</deploymentName>
                             <autoPublish>true</autoPublish>
                             <waitUntil>published</waitUntil>
+                            <checksums>required</checksums>
                         </configuration>
                     </plugin>
                 </plugins>

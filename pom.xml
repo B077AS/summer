@@ -139,9 +139,9 @@
                         <configuration>
                             <publishingServerId>central</publishingServerId>
                             <deploymentName>Summer ${project.version}</deploymentName>
-                            <!-- published at once, without a button to press on central.sonatype.com. The build waits until it is, so a green run means public -->
                             <autoPublish>true</autoPublish>
                             <waitUntil>published</waitUntil>
+                            <checksums>required</checksums>
                         </configuration>
                     </plugin>
                 </plugins>
