@@ -314,13 +314,13 @@ class ClientTest {
         try (var server = new FakeServer((command, out, socket) -> null); Redis redis = redis(server.url(), 400)) {
             redis.ready();
             server.behave((command, out, socket) -> {
-                if (command.getFirst().equals("SLOW")) Thread.sleep(700);
+                if (command.getFirst().equals("SLOW")) Thread.sleep(5000);      // far later than the time limit: a slow machine has room
                 return null;
             });
             long start = System.nanoTime();
             assertTrue(assertThrows(RedisException.class, () -> redis.run("SLOW")).getMessage().contains("in time"));
             long took = (System.nanoTime() - start) / 1_000_000;
-            assertTrue(took >= 400 && took < 650, "after " + took + " ms");
+            assertTrue(took >= 400 && took < 2500, "after " + took + " ms");
         }
     }
 

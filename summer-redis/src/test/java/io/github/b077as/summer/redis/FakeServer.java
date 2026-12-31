@@ -60,6 +60,7 @@ final class FakeServer implements AutoCloseable {
             OutputStream out = socket.getOutputStream();
             while (true) {
                 List<String> command = read(in);
+                if (server.isClosed()) return;     // gone: what still arrives is not answered
                 commands.add(command);
                 String answer = behaviour.answer(command, out, socket);
                 if (answer == null) {
