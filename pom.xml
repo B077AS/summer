@@ -139,9 +139,9 @@
                         <configuration>
                             <publishingServerId>central</publishingServerId>
                             <deploymentName>Summer ${project.version}</deploymentName>
-                            <!-- false: it is uploaded and checked, then waits for "Publish" on central.sonatype.com. For true, also set waitUntil to published -->
-                            <autoPublish>false</autoPublish>
-                            <waitUntil>validated</waitUntil>
+                            <!-- published at once, without a button to press on central.sonatype.com. The build waits until it is, so a green run means public -->
+                            <autoPublish>true</autoPublish>
+                            <waitUntil>published</waitUntil>
                         </configuration>
                     </plugin>
                 </plugins>
