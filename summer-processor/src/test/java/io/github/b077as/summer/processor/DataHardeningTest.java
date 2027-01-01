@@ -198,6 +198,40 @@ class DataHardeningTest {
         }
     }
 
+    /**
+     * At REPEATABLE READ, which is not what Summer sets but an application may, MariaDB since 11.6 refuses to write a row
+     * that has changed since the transaction first read, and rolls all of it back.
+     */
+    @Test void aRowChangedSinceThatIsCaughtIsNotHalfKept() throws Exception {
+        try (Pool pool = Pool.of(url("mariadb"), "", "", 4)) {
+            Db db = Db.of(pool);
+            for (String t : List.of("sn_rows", "sn_log")) db.sql("drop table if exists " + t).update();
+            db.sql("create table sn_rows (id int primary key, x int)").update();
+            db.sql("create table sn_log (half int)").update();
+            db.sql("insert into sn_rows values (1, 0)").update();
+            boolean strict = db.sql("select @@innodb_snapshot_isolation").one(Integer.class) == 1;
+            var refused = new java.util.concurrent.atomic.AtomicBoolean();
+            Transaction.Work work = () -> {
+                db.sql("set transaction isolation level repeatable read").update();
+                db.sql("insert into sn_log values (1)").update();
+                db.sql("select x from sn_rows").one(Integer.class);     // what the transaction sees begins here
+                Transaction.separately(() -> db.sql("update sn_rows set x = 1").update());
+                try {
+                    db.sql("update sn_rows set x = x + 1").update();
+                } catch (DataException e) {
+                    refused.set(true);
+                }
+                db.sql("insert into sn_log values (2)").update();
+            };
+            if (strict) assertThrows(DataException.class, () -> Transaction.run(work));
+            else Transaction.run(work);
+            assertEquals(strict, refused.get());
+            assertEquals(strict ? 0L : 2L, db.sql("select count(*) from sn_log").one(Long.class), "all of it or nothing");
+            assertEquals(0, pool.inUse());
+            for (String t : List.of("sn_rows", "sn_log")) db.sql("drop table " + t).update();
+        }
+    }
+
     /** The same on SQLite, which rolls back when the file cannot grow, and when a statement says so. */
     @Test void aTransactionThatSqliteEndedKeepsNothing() throws Exception {
         try (Pool pool = Pool.of(url("sqlite"), "", "", 2)) {

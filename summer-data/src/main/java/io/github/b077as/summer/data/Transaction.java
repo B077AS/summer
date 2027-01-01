@@ -27,7 +27,9 @@ public final class Transaction {
     private static final System.Logger LOG = System.getLogger(Transaction.class.getName());
     private static final ScopedValue<Context> CURRENT = ScopedValue.newInstance();
     private static final ScopedValue<Integer> LIMIT = ScopedValue.newInstance();
-    private static final String ENDED = "the database ended this transaction after an earlier error (a deadlock, a time limit, a full disk): it is rolled back, and takes no more";
+    private static final String ENDED = "the database ended this transaction after an earlier error (a deadlock, a row changed meanwhile, a time limit, a full disk): it is rolled back, and takes no more";
+    /** MariaDB's ER_CHECKREAD. */
+    private static final int RECORD_CHANGED = 1020;
 
     /** Work that may throw. */
     @FunctionalInterface
@@ -164,14 +166,15 @@ public final class Transaction {
     }
 
     /**
-     * After an error, some databases roll the whole transaction back: MySQL, MariaDB and H2 after a deadlock, SQLite when the disk is
-     * full. If the caller caught it and went on, what came next would be kept without what came before.
+     * After an error, some databases roll the whole transaction back: MySQL, MariaDB and H2 after a deadlock, MariaDB at
+     * REPEATABLE READ when a row to be written has changed since it was first read, SQLite when the disk is full. If the caller
+     * caught it and went on, what came next would be kept without what came before.
      */
     static void failed(Pool pool, SQLException e) {
         Connection c = active() ? CURRENT.get().connections.get(pool) : null;
         if (c == null) return;
         if (!pool.sqlite()) {
-            if ("40001".equals(e.getSQLState())) ended();
+            if ("40001".equals(e.getSQLState()) || pool.mysql() && e.getErrorCode() == RECORD_CHANGED) ended();
             return;
         }
         try {
