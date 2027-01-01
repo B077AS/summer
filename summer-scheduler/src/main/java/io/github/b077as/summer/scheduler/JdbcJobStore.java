@@ -29,6 +29,7 @@ import java.util.stream.IntStream;
 public class JdbcJobStore implements JobStore {
     private static final int TIMEOUT_SECONDS = 10;
     private static final int SQLITE_BUSY = 5;
+    private static final int UNKNOWN_VARIABLE = 1193;
     private static final String BUSY = "scheduler: SQLite has one writer at a time, and another transaction has the file. If it is one on a "
             + "connection of your own, and this is called from it, the job waits for itself: use with(connection), before the transaction reads anything";
     private static final long CLOCK_CHECK_NANOS = 30_000_000_000L;
@@ -36,6 +37,8 @@ public class JdbcJobStore implements JobStore {
     private static final long CLOCK_DOUBT_MILLIS = 20;
     private static final String COLUMNS = "name, job_key, due, schedule, data, paused, requested, owner, lease_until, version, "
             + "revision, attempts, last_error, last_start, last_end, planned";
+
+    private static final String SELECT = "SELECT " + COLUMNS + " FROM summer_jobs WHERE ";
 
     /** In milliseconds since 1970, whatever the session's time zone. */
     private static final String MYSQL_CLOCK = "SELECT TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', UTC_TIMESTAMP(3)) DIV 1000";
@@ -61,6 +64,12 @@ public class JdbcJobStore implements JobStore {
     private final boolean asking;
     private final AtomicBoolean checking = new AtomicBoolean();
     private final boolean mysql;
+    /**
+     * What goes before a statement of ours in a transaction of the caller's, or nothing. MariaDB since 11.6 refuses one that
+     * meets a row changed since the transaction began, and rolls back all of it ({@code innodb_snapshot_isolation}); the
+     * versions in our rows are the check here, so it is off for that one statement.
+     */
+    private final String latest;
     /** A file on this machine: its clock is ours, and it has one writer at a time instead of locks on rows. */
     private final boolean sqlite;
     /** In a transaction of the caller's: something was written that it cannot see, so read what is there now. */
@@ -82,6 +91,7 @@ public class JdbcJobStore implements JobStore {
         if (!mysql && !sqlite && !product.startsWith("PostgreSQL") && !product.startsWith("H2")) {
             throw new IllegalStateException("scheduler: scheduler.store=database works with PostgreSQL, MySQL, MariaDB, SQLite and H2, not with " + product.lines().findFirst().orElse(""));
         }
+        this.latest = mariadb && hasSnapshotIsolation() ? "SET STATEMENT innodb_snapshot_isolation=OFF FOR " : "";
         if (create) {
             create("CREATE TABLE IF NOT EXISTS summer_jobs (name VARCHAR(150) NOT NULL, job_key VARCHAR(200) NOT NULL, due BIGINT, "
                     + "schedule VARCHAR(500), data " + (mysql ? "LONGTEXT" : "VARCHAR") + ", paused BOOLEAN NOT NULL, requested BOOLEAN NOT NULL, "
@@ -99,6 +109,21 @@ public class JdbcJobStore implements JobStore {
         readClock();
         this.outside = this.source == given ? this : new JdbcJobStore(this, null, null, false);
     }
+
+    /** Older servers do not know the setting. */
+    private boolean hasSnapshotIsolation() {
+        return with(connection -> {
+            try (PreparedStatement check = prepare(connection, "SELECT @@innodb_snapshot_isolation"); var _ = limited(check)) {
+                check.executeQuery().close();
+                return true;
+            } catch (SQLException e) {
+                if (e.getErrorCode() != UNKNOWN_VARIABLE) throw e;
+                return false;
+            }
+        });
+    }
+
+    private String inCallers(String sql) { return joined == null ? sql : latest + sql; }
 
     /** For a program that does not use the container. */
     static JdbcJobStore of(DataSource source, boolean create) { return new JdbcJobStore(source, create, ""); }
@@ -123,6 +148,7 @@ public class JdbcJobStore implements JobStore {
         this.outside = this;
         this.asking = asking;
         this.mysql = from.mysql;
+        this.latest = from.latest;
         this.sqlite = from.sqlite;
         this.offset = from.offset;
         this.checked = from.checked;
@@ -189,7 +215,7 @@ public class JdbcJobStore implements JobStore {
         if (joined != null && sqlite) with(connection -> update(connection, "UPDATE summer_jobs SET version = version WHERE 1 = 0"));
         if (joined == null || !mysql) return select(one, name, key).stream().findFirst();
         if (!current && select(one, name, key).isEmpty()) return Optional.empty();
-        return select(one + " FOR UPDATE", name, key).stream().findFirst();
+        return with(connection -> query(connection, inCallers(SELECT + one + " FOR UPDATE"), name, key)).stream().findFirst();
     }
 
     @Override public boolean insert(JobRow row) {
@@ -197,7 +223,7 @@ public class JdbcJobStore implements JobStore {
             // in a transaction of the caller's, a duplicate must not spoil it: PostgreSQL would refuse all that follows
             Savepoint before = connection.getAutoCommit() ? null : connection.setSavepoint();
             try {
-                update(connection, "INSERT INTO summer_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                update(connection, inCallers("INSERT INTO summer_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
                         row.name(), row.key(), millis(row.due()), row.schedule(), row.data(), row.paused(), row.requested(), row.owner(),
                         millis(row.leaseUntil()), row.version(), row.revision(), row.attempts(), row.lastError(), millis(row.lastStart()),
                         millis(row.lastEnd()), millis(row.planned()));
@@ -302,7 +328,7 @@ public class JdbcJobStore implements JobStore {
     private boolean write(String sql, Object... values) {
         return with(connection -> {
             try {
-                return update(connection, sql, values) == 1;
+                return update(connection, inCallers(sql), values) == 1;
             } catch (SQLException e) {
                 if (joined == null && lostRace(e)) return false;
                 throw e;
@@ -375,7 +401,11 @@ public class JdbcJobStore implements JobStore {
     private List<JobRow> select(String where, Object... values) { return with(connection -> select(connection, where, values)); }
 
     private static List<JobRow> select(Connection connection, String where, Object... values) throws SQLException {
-        try (PreparedStatement statement = prepare(connection, "SELECT " + COLUMNS + " FROM summer_jobs WHERE " + where, values);
+        return query(connection, SELECT + where, values);
+    }
+
+    private static List<JobRow> query(Connection connection, String sql, Object... values) throws SQLException {
+        try (PreparedStatement statement = prepare(connection, sql, values);
              var _ = limited(statement); ResultSet rows = statement.executeQuery()) {
             List<JobRow> out = new ArrayList<>();
             while (rows.next()) {

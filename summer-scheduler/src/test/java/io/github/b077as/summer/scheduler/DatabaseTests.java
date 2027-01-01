@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -192,6 +193,29 @@ abstract class DatabaseTests extends JobsTest {
         }
         jobs.advance(Duration.ZERO);
         assertEquals(3, probe.seen.size());
+    }
+
+    /** The same for a job that was changed, not ended: what the transaction did before must not be lost with it. */
+    @Test void aTransactionThatBeganEarlierMayChangeJobsThatHaveChangedSince() throws SQLException {
+        Probe probe = new Probe();
+        Jobs jobs = manual(store(), r -> r.oneShot("close", Closure.class, JobOptions.NONE, probe));
+        assumeTrue(!url.startsWith("jdbc:sqlite"), "nobody else writes while a transaction of SQLite does");
+        Instant later = jobs.now().plus(Duration.ofHours(1));
+        probe.at("moved", later, new Closure("moved", 1));
+        probe.at("cancelled", later, new Closure("cancelled", 1));
+        try (Connection c = new TestDb(url).getConnection(); Statement s = c.createStatement()) {
+            c.setAutoCommit(false);
+            s.executeQuery("SELECT COUNT(*) FROM summer_jobs").close();
+            probe.with(c).at("mine", later, new Closure("mine", 1));
+            probe.at("moved", later.plusSeconds(60), new Closure("moved", 2));
+            probe.at("cancelled", later.plusSeconds(60), new Closure("cancelled", 2));
+            probe.with(c).at("moved", later.plusSeconds(120), new Closure("moved", 3));
+            assertTrue(probe.with(c).cancel("cancelled"));
+            c.commit();
+        }
+        assertEquals(Optional.of(JobState.WAITING), probe.state("mine"));
+        assertEquals(Optional.of(JobState.WAITING), probe.state("moved"));
+        assertEquals(Optional.empty(), probe.state("cancelled"));
     }
 
     @Test void aTableOfTheFirstVersionGainsTheNewColumnAndKeepsItsRows() throws SQLException {
