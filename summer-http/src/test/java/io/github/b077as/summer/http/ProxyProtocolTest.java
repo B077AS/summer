@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 
 import javax.net.ssl.SSLSocket;
 import java.io.IOException;
@@ -12,7 +13,6 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -30,8 +30,8 @@ class ProxyProtocolTest {
     private Path dir;
     private TestCerts certs;
 
-    @BeforeAll void certs() throws Exception {
-        dir = Files.createTempDirectory("summer-proxy-test");
+    @BeforeAll void certs(@TempDir Path temp) throws Exception {
+        dir = temp;
         certs = TestCerts.create(dir);
     }
 

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -36,8 +37,8 @@ class TlsTest {
     TestCerts certs;
     private final List<HttpServer> servers = new ArrayList<>();
 
-    @BeforeAll void certs() throws Exception {
-        dir = Files.createTempDirectory("summer-tls-test");
+    @BeforeAll void certs(@TempDir Path temp) throws Exception {
+        dir = temp;
         certs = TestCerts.create(dir);
         certs.writePem("server", "server.pem", "server-key.pem");
         certs.writePem("other", "other.pem", "other-key.pem");

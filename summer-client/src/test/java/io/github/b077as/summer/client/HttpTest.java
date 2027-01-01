@@ -11,6 +11,7 @@ import io.github.b077as.summer.web.JsonCodec;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -93,8 +94,8 @@ class HttpTest {
     }
 
     @BeforeAll
-    void start() throws Exception {
-        Path store = Files.createTempDirectory("summer-client-test").resolve("k.p12");
+    void start(@TempDir Path temp) throws Exception {
+        Path store = temp.resolve("k.p12");
         String keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString();
         Process made = new ProcessBuilder(keytool, "-genkeypair", "-alias", "s", "-keyalg", "EC", "-groupname", "secp256r1",
                 "-dname", "CN=localhost", "-ext", "SAN=dns:localhost", "-validity", "2", "-keystore", store.toString(),
